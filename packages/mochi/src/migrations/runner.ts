@@ -3,7 +3,7 @@ import type { Database } from 'bun:sqlite';
 import { toPosixPath } from '../utils';
 import { logger } from '../utils/log';
 import { dialectFor, sqliteTrackingTableSql } from './dialects';
-import { describeMismatch, historyMismatch, type AppliedHistoryRow } from './historyMismatch';
+import { historyMismatch, mismatchWarning, type AppliedHistoryRow } from './historyMismatch';
 import { loadMigrationFiles, parseMigrationSources } from './loadMigrationFiles';
 import type { MochiMigrationFile, MochiMigrationSource } from './loadMigrationFiles';
 import { isValidStorage } from './storage';
@@ -82,7 +82,7 @@ export async function runMigrations(opts: RunMigrationsOptions): Promise<Applied
       if (opts.tolerateHistoryMismatch) {
         const mismatch = historyMismatch(applied, files);
         if (mismatch) {
-          logger.warn(`${await describeMismatch(mismatch, label)} Some features might not work correctly. Skipping ${label}migrations for this database.`);
+          logger.warn(mismatchWarning(mismatch, label));
           return [];
         }
       }
@@ -171,6 +171,8 @@ export interface RunSqliteMigrationsSyncOptions {
   sources: MochiMigrationSource[];
   table: string;
   label: string;
+  /** As `RunMigrationsOptions.tolerateHistoryMismatch`: warn and apply nothing when the file's history does not match `sources`. */
+  tolerateHistoryMismatch?: boolean;
 }
 
 /**
@@ -178,11 +180,21 @@ export interface RunSqliteMigrationsSyncOptions {
  * synchronous API can migrate in its constructor, including a `:memory:` database no second connection could reach.
  */
 export function runSqliteMigrationsSync(db: Database, opts: RunSqliteMigrationsSyncOptions): AppliedMigration[] {
+  if (!TABLE_NAME_PATTERN.test(opts.table)) {
+    throw new Error(`runSqliteMigrationsSync({ table }): "${opts.table}" is not a valid table name.`);
+  }
   const label = `${opts.label} `;
   const files = parseMigrationSources(opts.dir, opts.sources);
   const table = `"${opts.table}"`;
   db.run(sqliteTrackingTableSql(table));
   const applied = queryOnce<AppliedHistoryRow>(db, `SELECT id, name, hash FROM ${table} ORDER BY id`);
+  if (opts.tolerateHistoryMismatch) {
+    const mismatch = historyMismatch(applied, files);
+    if (mismatch) {
+      logger.warn(mismatchWarning(mismatch, label));
+      return [];
+    }
+  }
   assertAppliedPrefix(applied, files, opts.dir, label);
 
   const result: AppliedMigration[] = [];
@@ -204,7 +216,11 @@ export function runSqliteMigrationsSync(db: Database, opts: RunSqliteMigrationsS
       db.run('COMMIT');
     } catch (err) {
       if (db.inTransaction) {
-        db.run('ROLLBACK');
+        try {
+          db.run('ROLLBACK');
+        } catch {
+          // Cleanup must never mask the migration error that is already propagating.
+        }
       }
       logger.error(`${label}migration failed: ${m.filename}`);
       throw err;

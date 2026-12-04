@@ -31,7 +31,14 @@ export class SqliteNonceStore implements NonceStore {
     try {
       // Wait briefly for a sibling process migrating the same file (the wait blocks, hence 1s), then let consume fail fast as before.
       this.db.run('PRAGMA busy_timeout = 1000');
-      runSqliteMigrationsSync(this.db, { dir: 'mochi-framework/captcha', sources: CAPTCHA_SQLITE_MIGRATIONS, table: 'mochi_migrations_captcha', label: 'captcha' });
+      runSqliteMigrationsSync(this.db, {
+        dir: 'mochi-framework/captcha',
+        sources: CAPTCHA_SQLITE_MIGRATIONS,
+        table: 'mochi_migrations_captcha',
+        label: 'captcha',
+        // A newer release may already have migrated this file; refusing it would take captcha down on a rollback.
+        tolerateHistoryMismatch: true,
+      });
       this.db.run('PRAGMA busy_timeout = 0');
     } catch (err) {
       this.db.close();

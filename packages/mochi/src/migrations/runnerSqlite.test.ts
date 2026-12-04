@@ -2,7 +2,8 @@ import { describe, expect, test, beforeEach, afterAll, spyOn } from 'bun:test';
 import { SQL } from 'bun';
 import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { runMigrations } from './runner';
+import { Database } from 'bun:sqlite';
+import { runMigrations, runSqliteMigrationsSync } from './runner';
 
 const root = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-migrate-sqlite-'));
 let dir: string;
@@ -229,5 +230,40 @@ describe('runMigrations (sqlite)', () => {
     await runMigrations({ storage: { type: 'sqlite', path: db }, dir, table: 'custom_migrations' });
     expect((await rows('SELECT id FROM custom_migrations')).map((r) => r.id)).toEqual([1]);
     await expect(runMigrations({ storage: { type: 'sqlite', path: db }, dir, table: 'bad"name' })).rejects.toThrow(/not a valid table name/);
+  });
+});
+
+describe('runSqliteMigrationsSync', () => {
+  const sources = [{ filename: '1_a.sql', contents: 'CREATE TABLE a (x integer);' }];
+  const options = { dir: 'mochi-framework/test', sources, table: 'mochi_migrations_test', label: 'test' };
+  const tables = (db: Database) => (db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[]).map((row) => row.name);
+
+  test('is as strict about history as the async runner unless told to tolerate a mismatch', () => {
+    const db = new Database(':memory:');
+    try {
+      expect(runSqliteMigrationsSync(db, options).map((m) => m.id)).toEqual([1]);
+      db.run("INSERT INTO mochi_migrations_test (id, name, hash) VALUES (2, 'b', 'abc')");
+      expect(() => runSqliteMigrationsSync(db, options)).toThrow('The database has 2 applied test migration(s) but only 1 file(s) exist');
+
+      const warn = spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        expect(runSqliteMigrationsSync(db, { ...options, tolerateHistoryMismatch: true })).toEqual([]);
+        expect(warn.mock.calls.flat().join(' ')).toContain('Database test migration is at version 2 ("b") but you are booting an older version');
+      } finally {
+        warn.mockRestore();
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+  test('rejects a tracking table name that is not an identifier before touching the database', () => {
+    const db = new Database(':memory:');
+    try {
+      expect(() => runSqliteMigrationsSync(db, { ...options, table: 'x" (y); CREATE TABLE injected (z); --' })).toThrow('is not a valid table name');
+      expect(tables(db)).toEqual([]);
+    } finally {
+      db.close();
+    }
   });
 });

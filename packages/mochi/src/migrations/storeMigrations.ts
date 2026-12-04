@@ -1,5 +1,5 @@
 import type { SQL } from 'bun';
-import { describeMismatch, historyMismatch, type AppliedHistoryRow } from './historyMismatch';
+import { historyMismatch, mismatchWarning, type AppliedHistoryRow } from './historyMismatch';
 import { logger } from '../utils/log';
 
 /** First half of the two-key advisory lock ('moch' in ASCII); the second half is derived from the set's tracking table. */
@@ -46,7 +46,7 @@ const quote = (identifier: string): string => `"${identifier.replaceAll('"', '""
 
 // With a history this version does not know, usually a newer release's, nothing is safe to apply on top: warn and
 // apply nothing, as the startup run does for framework migrations, so an older release keeps working during a rollback.
-async function pendingAfter(applied: AppliedHistoryRow[], set: StoreMigrationSet, migrations: StoreMigration[]): Promise<StoreMigration[]> {
+function pendingAfter(applied: AppliedHistoryRow[], set: StoreMigrationSet, migrations: StoreMigration[]): StoreMigration[] {
   const known = migrations.map((migration) => ({ id: migration.id, hash: hashOf(migration), filename: `${migration.id}_${migration.name}.sql` }));
   const mismatch = historyMismatch(
     applied.map((row) => ({ ...row, id: Number(row.id) })),
@@ -55,8 +55,7 @@ async function pendingAfter(applied: AppliedHistoryRow[], set: StoreMigrationSet
   if (!mismatch) {
     return migrations.slice(applied.length);
   }
-  const label = `${set.label} `;
-  logger.warn(`${await describeMismatch(mismatch, label)} Some features might not work correctly. Skipping ${label}migrations for this database.`);
+  logger.warn(mismatchWarning(mismatch, `${set.label} `));
   return [];
 }
 
@@ -66,7 +65,7 @@ async function applyPending(tx: SQL, tracking: string, set: StoreMigrationSet, e
     await tx.unsafe(`CREATE TABLE ${tracking} (id integer PRIMARY KEY, name text NOT NULL, hash text NOT NULL, applied_at ${appliedAt})`);
   }
   const applied = (await tx.unsafe(`SELECT id, name, hash FROM ${tracking} ORDER BY id`)) as AppliedHistoryRow[];
-  const pending = await pendingAfter(applied, set, migrations);
+  const pending = pendingAfter(applied, set, migrations);
   for (const migration of pending) {
     await tx.unsafe(migration.sql);
     await tx.unsafe(`INSERT INTO ${tracking} (id, name, hash) VALUES ($1, $2, $3)`, [migration.id, migration.name, hashOf(migration)]);
@@ -103,7 +102,7 @@ async function applySqlite(sql: SQL, set: StoreMigrationSet): Promise<StoreMigra
   // A fully migrated file is only read, so a warm boot never queues behind a peer's write lock.
   if (await tracked()) {
     const applied = (await sql.unsafe(`SELECT id, name, hash FROM ${tracking} ORDER BY id`)) as AppliedHistoryRow[];
-    if ((await pendingAfter(applied, set, set.sqlite)).length === 0) {
+    if (pendingAfter(applied, set, set.sqlite).length === 0) {
       return { applied: [], qualify: quote };
     }
   }

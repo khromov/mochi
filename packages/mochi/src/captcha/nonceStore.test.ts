@@ -1,4 +1,4 @@
-import { describe, expect, test, afterAll } from 'bun:test';
+import { describe, expect, test, afterAll, spyOn } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { Database } from 'bun:sqlite';
@@ -104,7 +104,7 @@ describe('SqliteNonceStore migrations', () => {
     return rows;
   };
 
-  test('applied migrations keep their hashes, since a changed one fails every upgraded nonce file', () => {
+  test('applied migrations keep their hashes, since a changed one stops every upgraded nonce file from migrating further', () => {
     const hashes = CAPTCHA_SQLITE_MIGRATIONS.map((m) => new Bun.CryptoHasher('sha256').update(m.contents.replace(/\r\n/g, '\n')).digest('hex'));
     expect(hashes).toEqual(['207a5e9f60e09aacf146eb3ed7f560f6b8a268610aed242baebfc145685c9e2f']);
   });
@@ -135,13 +135,42 @@ describe('SqliteNonceStore migrations', () => {
     const corrupt = path.join(dir, 'corrupt.sqlite');
     writeFileSync(corrupt, 'not a database '.repeat(20));
     expect(() => new SqliteNonceStore(corrupt)).toThrow('file is not a database');
+  });
 
-    const tampered = path.join(dir, 'tampered.sqlite');
-    sqliteStore(tampered);
-    const db = new Database(tampered);
+  test('a nonce file a newer release has migrated further opens with one warning and keeps its spent nonces', () => {
+    const file = path.join(dir, 'ahead.sqlite');
+    const newer = sqliteStore(file);
+    expect(newer.consume('spent', future())).toBe(true);
+    const db = new Database(file);
+    db.run("INSERT INTO mochi_migrations_captcha (id, name, hash) VALUES (2, 'from_the_future', 'abc')");
+    db.close();
+
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const older = sqliteStore(file);
+      expect(older.consume('spent', future())).toBe(false);
+      expect(older.consume('fresh', future())).toBe(true);
+      expect(warn.mock.calls.flat().join(' ')).toContain('Database captcha migration is at version 2 ("from_the_future") but you are booting an older version');
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('a nonce file whose applied migration differs opens with a warning instead of failing', () => {
+    const file = path.join(dir, 'changed.sqlite');
+    sqliteStore(file).consume('spent', future());
+    const db = new Database(file);
     db.run("UPDATE mochi_migrations_captcha SET hash = 'x'");
     db.close();
-    expect(() => new SqliteNonceStore(tampered)).toThrow('changed since it was applied');
+
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(sqliteStore(file).consume('spent', future())).toBe(false);
+      expect(warn.mock.calls.flat().join(' ')).toContain('Database captcha migration 1 ("nonces") does not match the "1_nonces.sql"');
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   test('a :memory: store gets its schema on its own handle', () => {
