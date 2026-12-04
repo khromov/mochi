@@ -430,7 +430,7 @@ export class PostgresStorage extends SqlCacheStorage {
     if (!isValidStorage({ type: 'postgres', url: trimmedUrl })) {
       throw new Error('PostgresStorage: expected a `postgres://` or `postgresql://` connection `url`.');
     }
-    const { options: connection, key } = parsePostgresUrl(trimmedUrl);
-    super({ type: 'postgres', key, options: connection }, 'PostgresStorage', options);
+    const { options: connection, key, host } = parsePostgresUrl(trimmedUrl);
+    super({ type: 'postgres', key, options: connection, host }, 'PostgresStorage', options);
   }
 }

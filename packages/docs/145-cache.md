@@ -237,7 +237,7 @@ On Postgres both tables are created in the connection's current schema (the firs
 
 #### Connections
 
-Every `SqliteStorage` / `PostgresStorage` on the same database shares one client, however many instances and namespaces there are. For Postgres that is a pool of at most 4 connections, closed after 30 seconds without use. `await storage.dispose()` stops the instance's background sweeper and releases its share; the client closes when the last instance has released it. After a dev-server reload, the new copy takes the previous copy's sweeper and share over the first time it is used.
+Every `SqliteStorage` / `PostgresStorage` on the same database shares one client, however many instances and namespaces there are. For Postgres that is a pool of at most 4 connections (the [`cache:postgresPoolSize`](/docs/extensions/#cachepostgrespoolsize) filter changes that), closed after 30 seconds without use. `await storage.dispose()` stops the instance's background sweeper and releases its share; the client closes when the last instance has released it. After a dev-server reload, the new copy takes the previous copy's sweeper and share over the first time it is used.
 
 `PostgresStorage` uses no session state: single statements without named prepared statements, and one transaction for its schema. It therefore works through a transaction-mode connection pooler such as PgBouncer — unlike [database migrations](/docs/database-migrations/#concurrency), which need a direct connection.
 
@@ -245,10 +245,12 @@ What the URL names — database, user, host, port — always applies, even when 
 
 #### When the database is slow or unreachable
 
-A cache must not hold a request up, so both backends give up early and let `MochiCache` treat the call as a miss (see the `cache:error` event below). `consoleLogger()` prints the failure that starts a cool-off, not every call refused during it:
+A cache must not hold a request up, so both backends give up early and let `MochiCache` treat the call as a miss (see the `cache:error` event below). `consoleLogger()` warns about the failure that starts a cool-off and logs the calls refused during it at `debug`:
 
 - **Postgres** — connecting may take 5 seconds, the first use (which also creates or checks the tables) 10 seconds, and one statement 5 seconds. After such a failure every call fails immediately for 5 seconds, then a single call tries the database again. A statement that timed out may be waiting on a dead connection, so that retry runs on a new pool.
 - **SQLite** — a statement waits at most 250 ms for another process's write lock, because SQLite waits by blocking the whole server. After a busy write, writes fail immediately for 1 second; reads carry on, since WAL readers never wait for the writer. Opening the file may wait up to 5 seconds for another process that is creating it; an open that fails is tried again after 5 seconds.
+
+The statement limit and the cool-off are the defaults of the [`cache:statementTimeoutMs`](/docs/extensions/#cachestatementtimeoutms) and [`cache:cooldownMs`](/docs/extensions/#cachecooldownms) filters.
 
 The sweep, `clearItems()` and `purgeOnInit` delete entries 1,000 at a time and yield in between, so a large backlog does not hold a lock, or the server, for long. An entry written while `clearItems()` runs may survive it. `SqliteStorage` needs a file system that supports WAL mode.
 

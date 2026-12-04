@@ -7,6 +7,7 @@ import { MochiCache } from './cache';
 import { SqliteStorage } from './cache-storage';
 import { sqlCacheTuning } from './sql-backend';
 import { mochiEvents } from '../events';
+import { initExtensions } from '../extensions';
 
 // Lock contention between processes: every test here holds or races for the SQLite write lock from a second process,
 // so they are slower than, and kept apart from, the rest of the SqliteStorage suite.
@@ -31,6 +32,7 @@ function makeStorage(options: Partial<ConstructorParameters<typeof SqliteStorage
 
 afterEach(async () => {
   mochiEvents.all.clear();
+  initExtensions({});
   Object.assign(sqlCacheTuning, tuningDefaults);
   for (const storage of created) {
     await storage.dispose();
@@ -201,6 +203,33 @@ describe('SqliteStorage under cross-process lock contention', () => {
     // Had the failed sweep left the gate as it found it, this write would wait on the lock again instead of being refused.
     await expect(storage.setItem('k', entry)).rejects.toThrow(/failing fast/);
     expect(await storage.getItem('old')).toEqual(entry);
+    expect(await lock.exited).toBe(0);
+  });
+
+  test('the cache:statementTimeoutMs and cache:cooldownMs filters set how long a write waits for the lock and what follows', async () => {
+    initExtensions({
+      filters: {
+        'cache:statementTimeoutMs': (ms, { storage }) => (storage === 'sqlite' ? 600 : ms),
+        'cache:cooldownMs': (ms, { reason }) => (reason === 'busy' ? 0 : ms),
+      },
+    });
+    const entry = { value: 1, createdAt: 0 };
+    const dbPath = makeDbPath('filters.sqlite');
+    const storage = makeStorage({ path: dbPath });
+    await storage.setItem('warm', entry);
+
+    const lock = await holdWriteLock(dbPath, 3_000);
+    const started = performance.now();
+    await expect(storage.setItem('k', entry)).rejects.toThrow(/locked|busy/i);
+    // The default wait is 250ms; a write cannot give up sooner than the filtered one.
+    expect(performance.now() - started).toBeGreaterThanOrEqual(550);
+    // With no cool-off the next write goes to the lock again instead of being refused.
+    const second = await storage.setItem('k', entry).then(
+      () => 'stored',
+      (err: Error) => err.message,
+    );
+    expect(second).toMatch(/locked|busy/i);
+    expect(second).not.toContain('failing fast');
     expect(await lock.exited).toBe(0);
   });
 

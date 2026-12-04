@@ -5,6 +5,7 @@ import { sqlCacheTuning } from './sql-backend';
 import { startTestPostgres, type TestPostgres } from '../__fixtures__/postgres/startTestPostgres';
 import { startBlackHole, startStartupCapture, startTcpProxy, type TcpProxy } from '../__fixtures__/postgres/tcpProxy';
 import { mochiEvents } from '../events';
+import { initExtensions } from '../extensions';
 
 // How PostgresStorage behaves when the database is slow, silent or refusing: each test waits out a real timeout or
 // cool-off, so they are kept apart from the rest of the PostgresStorage suite.
@@ -21,6 +22,7 @@ beforeAll(async () => {
 
 afterEach(async () => {
   mochiEvents.all.clear();
+  initExtensions({});
   Object.assign(sqlCacheTuning, tuningDefaults);
   for (const proxy of proxies) {
     proxy.stall(false);
@@ -84,6 +86,39 @@ describe('PostgresStorage when the database misbehaves', () => {
     await wait(2_100);
     expect(await cache.fetch('k', () => 'never')).toBe('cached');
     expect(await cache.fetch('k', () => 'never')).toBe('cached');
+  });
+
+  test('the cache:statementTimeoutMs, cache:cooldownMs and cache:postgresPoolSize filters set the limits a client opens with', async () => {
+    const asked: string[] = [];
+    initExtensions({
+      filters: {
+        'cache:statementTimeoutMs': (ms, { storage }) => (asked.push(`timeout:${storage}:${ms}`), 300),
+        'cache:cooldownMs': (ms, { storage, reason }) => (asked.push(`cooldown:${storage}:${reason}:${ms}`), 600),
+        'cache:postgresPoolSize': (size, { host, database }) => (asked.push(`pool:${host}/${database}:${size}`), 2),
+      },
+    });
+    const { proxy, url } = makeProxy();
+    const storage = makeStorage({ url });
+    await Promise.all(Array.from({ length: 16 }, (_, i) => storage.setItem(`k-${i}`, { value: i, createdAt: 0 })));
+    expect(asked.toSorted()).toEqual(['cooldown:postgres:unavailable:5000', 'pool:127.0.0.1/postgres:4', 'timeout:postgres:5000']);
+    expect(proxy.open()).toBe(2);
+
+    proxy.stall(true);
+    const started = performance.now();
+    await expect(storage.getItem('k-1')).rejects.toThrow('statement exceeded 300ms');
+    // The default of five seconds would not be back within two.
+    expect(performance.now() - started).toBeLessThan(2_000);
+    await expect(storage.getItem('k-1')).rejects.toThrow(/failing fast/);
+
+    proxy.stall(false);
+    await wait(700);
+    expect(await storage.getItem('k-1')).toEqual({ value: 1, createdAt: 0 });
+  });
+
+  test('a filter that returns something unusable fails the call and names the filter', async () => {
+    initExtensions({ filters: { 'cache:postgresPoolSize': () => 0 } });
+    const storage = makeStorage();
+    await expect(storage.getItem('k')).rejects.toThrow("The 'cache:postgresPoolSize' filter must return a whole number of connections, 1 or more, but returned 0.");
   });
 
   test('connections that go silent are replaced, so the cache recovers as soon as new ones are answered', async () => {
