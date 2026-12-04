@@ -113,10 +113,17 @@ describe('wire-format snapshots (fixed MOCHI_KEY)', () => {
     expect(decryptImageRequest(encryptImageRequest(r, 'a-original.png'), 'a-original.png')).toEqual(r);
   });
 
-  test('long src exercises the compressed path', () => {
+  // Deflate bytes belong to the Bun release, not the wire format, so the compressed path is pinned for decoding only: one
+  // frozen token per encoder, Bun ≤ 1.4.5's zlib and the rewrite that replaced it (oven-sh/bun#49603).
+  test('long src decodes whichever deflate encoder sealed it', () => {
     installConfig();
     const r = req({ src: 'https://example.com/' + 'segment/'.repeat(40) + 'image.png' });
-    expect(encryptImageRequest(r, 'a-thumbnail.webp')).toBe('Gru2nGPlfktfG2DwYtPNs_JFNbWrV8cNxffQCsSs5v_0vYTorFEekt06uSIsHRfnA6HsKggrWE1DyepylY1q');
-    expect(decryptImageRequest(encryptImageRequest(r, 'a-thumbnail.webp'), 'a-thumbnail.webp')).toEqual(r);
+    const frozen = [
+      'Gru2nGPlfktfG2DwYtPNs_JFNbWrV8cNxffQCsSs5v_0vYTorFEekt06uSIsHRfnA6HsKggrWE1DyepylY1q',
+      'gLtU4vUBCvg6-vKQ85ldpWGaAP4M_uPPpkowcx4UDmbXqOIrSeG6rwIryfGoIoBXCxP4jKVvqMYAXJF9pw',
+    ];
+    for (const token of [...frozen, encryptImageRequest(r, 'a-thumbnail.webp')]) {
+      expect(decryptImageRequest(token, 'a-thumbnail.webp')).toEqual(r);
+    }
   });
 });

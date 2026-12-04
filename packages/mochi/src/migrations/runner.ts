@@ -3,6 +3,7 @@ import type { Database } from 'bun:sqlite';
 import { toPosixPath } from '../utils';
 import { logger } from '../utils/log';
 import { dialectFor, sqliteTrackingTableSql } from './dialects';
+import { describeMismatch, historyMismatch, type AppliedHistoryRow } from './historyMismatch';
 import { loadMigrationFiles, parseMigrationSources } from './loadMigrationFiles';
 import type { MochiMigrationFile, MochiMigrationSource } from './loadMigrationFiles';
 import { isValidStorage } from './storage';
@@ -18,20 +19,20 @@ export interface RunMigrationsOptions {
   table?: string;
   /** Log prefix distinguishing runs, e.g. `'app'` or `'mochi'`. */
   label?: string;
+  /**
+   * For framework-owned migrations: when the database's history does not match `dir` (usually because a newer
+   * mochi-framework release migrated it), warn and apply nothing instead of throwing, so an older release still boots.
+   */
+  tolerateHistoryMismatch?: boolean;
 }
 
 export interface AppliedMigration {
   id: number;
   filename: string;
+  label?: string;
 }
 
-interface AppliedRow {
-  id: number;
-  name: string;
-  hash: string;
-}
-
-function assertAppliedPrefix(applied: AppliedRow[], files: MochiMigrationFile[], dir: string, label: string): void {
+function assertAppliedPrefix(applied: AppliedHistoryRow[], files: MochiMigrationFile[], dir: string, label: string): void {
   if (applied.length > files.length) {
     throw new Error(
       `The database has ${applied.length} applied ${label}migration(s) but only ${files.length} file(s) exist in ${toPosixPath(dir)} — applied migrations are immutable; restore the missing files.`,
@@ -76,7 +77,15 @@ export async function runMigrations(opts: RunMigrationsOptions): Promise<Applied
     const unlock = await dialect.lock?.(sql);
     try {
       const qualifiedTable = await dialect.ensureTable(sql, table);
-      const applied = (await sql.unsafe(`SELECT id, name, hash FROM ${qualifiedTable} ORDER BY id`)) as AppliedRow[];
+      const applied = (await sql.unsafe(`SELECT id, name, hash FROM ${qualifiedTable} ORDER BY id`)) as AppliedHistoryRow[];
+
+      if (opts.tolerateHistoryMismatch) {
+        const mismatch = historyMismatch(applied, files);
+        if (mismatch) {
+          logger.warn(`${await describeMismatch(mismatch, label)} Some features might not work correctly. Skipping ${label}migrations for this database.`);
+          return [];
+        }
+      }
 
       assertAppliedPrefix(applied, files, opts.dir, label);
 
@@ -88,7 +97,7 @@ export async function runMigrations(opts: RunMigrationsOptions): Promise<Applied
 
       // The applied-list above is read before any lock on SQLite, so a racer that just lost the write lock
       // re-checks its migration inside the transaction and skips instead of re-running the SQL.
-      const alreadyApplied = async (conn: SQL, id: number) => ((await conn.unsafe(`SELECT id FROM ${qualifiedTable} WHERE id = $1`, [id])) as AppliedRow[]).length > 0;
+      const alreadyApplied = async (conn: SQL, id: number) => ((await conn.unsafe(`SELECT id FROM ${qualifiedTable} WHERE id = $1`, [id])) as AppliedHistoryRow[]).length > 0;
 
       const result: AppliedMigration[] = [];
       for (const m of pending) {
@@ -132,8 +141,9 @@ export async function runMigrations(opts: RunMigrationsOptions): Promise<Applied
           logger.debug(`${label}migration already applied by a concurrent runner: ${m.filename}`);
           continue;
         }
+        await dialect.afterFile?.(sql);
         logger.info(`applied ${label}migration: ${m.filename}`);
-        result.push({ id: m.id, filename: m.filename });
+        result.push({ id: m.id, filename: m.filename, ...(opts.label ? { label: opts.label } : {}) });
       }
       return result;
     } finally {
@@ -172,7 +182,7 @@ export function runSqliteMigrationsSync(db: Database, opts: RunSqliteMigrationsS
   const files = parseMigrationSources(opts.dir, opts.sources);
   const table = `"${opts.table}"`;
   db.run(sqliteTrackingTableSql(table));
-  const applied = queryOnce<AppliedRow>(db, `SELECT id, name, hash FROM ${table} ORDER BY id`);
+  const applied = queryOnce<AppliedHistoryRow>(db, `SELECT id, name, hash FROM ${table} ORDER BY id`);
   assertAppliedPrefix(applied, files, opts.dir, label);
 
   const result: AppliedMigration[] = [];
