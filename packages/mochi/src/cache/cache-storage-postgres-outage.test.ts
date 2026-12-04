@@ -143,6 +143,49 @@ describe('SqlStorage when the database misbehaves', () => {
     expect(await storage.getItem('k')).toEqual({ value: 1, createdAt: 0 });
   });
 
+  test('the limit on opening covers the migration run too, which ends with it instead of holding its connection', async () => {
+    sqlClientTuning.initTimeoutMs = 600;
+    sqlCacheTuning.unavailableCooldownMs = 10_000;
+    const { proxy, url } = makeProxy();
+    const storage = makeStorage({ url });
+    // The first statement of the open is answered late; everything after it, which is the migration run, never.
+    proxy.stallQueries(true);
+    setTimeout(() => {
+      proxy.stallQueries(false);
+      const poll = setInterval(() => {
+        if (proxy.accepted() >= 2) {
+          clearInterval(poll);
+          proxy.stallQueries(true);
+        }
+      }, 1);
+    }, 300);
+
+    const started = performance.now();
+    await expect(storage.getItem('k')).rejects.toThrow();
+    expect(performance.now() - started).toBeLessThan(1_500);
+    // A run with a full limit of its own would keep its connection for another 300ms.
+    await wait(100);
+    expect(proxy.open()).toBe(0);
+  });
+
+  test('dispose() waits for a pool that was replaced after a timeout, so no connection outlives it', async () => {
+    sqlCacheTuning.queryTimeoutMs = 300;
+    sqlClientTuning.closeTimeoutSeconds = 2;
+    const { proxy, url } = makeProxy();
+    const storage = makeStorage({ url });
+    await Promise.all(Array.from({ length: 16 }, (_, i) => storage.setItem(`k-${i}`, { value: i, createdAt: 0 })));
+    expect(proxy.open()).toBe(sqlClientTuning.poolMax);
+
+    proxy.silence();
+    await expect(storage.getItem('k-1')).rejects.toThrow('statement exceeded 300ms');
+    await storage.dispose();
+    // The proxy sees a socket close a moment after the client closes it; a dispose() that had not waited would be two seconds early.
+    for (let i = 0; i < 50 && proxy.open() > 0; i++) {
+      await wait(10);
+    }
+    expect(proxy.open()).toBe(0);
+  });
+
   test('connections that go silent are replaced, so the cache recovers as soon as new ones are answered', async () => {
     sqlCacheTuning.queryTimeoutMs = 300;
     sqlCacheTuning.unavailableCooldownMs = 500;

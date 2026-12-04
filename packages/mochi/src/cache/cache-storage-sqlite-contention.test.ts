@@ -261,6 +261,42 @@ describe('SqlStorage under cross-process lock contention', () => {
     }
   });
 
+  test('dispose() lets a write that is waiting for the lock finish instead of closing the database under it', async () => {
+    sqlCacheTuning.sqliteBusyTimeoutMs = 5_000;
+    const entry = { value: 1, createdAt: 0 };
+    const dbPath = makeDbPath('dispose-mid-write.sqlite');
+    const storage = makeStorage({ path: dbPath });
+    await storage.setItem('warm', entry);
+
+    const app = new Database(dbPath);
+    try {
+      app.run('BEGIN IMMEDIATE');
+      setTimeout(() => app.run('COMMIT'), 150);
+      const writing = storage.setItem('k', entry);
+      await wait(20);
+      await storage.dispose();
+      await writing;
+      expect(app.query('SELECT count(*) AS n FROM mochi_cache').get()).toEqual({ n: 2 });
+    } finally {
+      app.close();
+    }
+  });
+
+  test('with the cool-off filtered to 0, calls made while another is retrying are not refused', async () => {
+    initExtensions({ filters: { 'cache:cooldownMs': () => 0 } });
+    sqlCacheTuning.sqliteBusyTimeoutMs = 50;
+    const entry = { value: 1, createdAt: 0 };
+    const dbPath = makeDbPath('no-cooldown.sqlite');
+    const storage = makeStorage({ path: dbPath });
+    await storage.setItem('warm', entry);
+
+    const lock = await holdWriteLock(dbPath, 400);
+    await expect(storage.setItem('k', entry)).rejects.toThrow(/locked|busy/i);
+    expect(await lock.exited).toBe(0);
+    const results = await Promise.allSettled([storage.setItem('a', entry), storage.setItem('b', entry), storage.setItem('c', entry)]);
+    expect(results.map((result) => result.status)).toEqual(['fulfilled', 'fulfilled', 'fulfilled']);
+  });
+
   test('a file that still needs its tables fails fast behind another process holding the lock, without stalling for it', async () => {
     sqlClientTuning.sqliteInitBusyTimeoutMs = 200;
     sqlCacheTuning.unavailableCooldownMs = 300;

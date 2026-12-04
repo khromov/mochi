@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { acquireSqlClient, isSqliteBusy, sqlClientStats, sqlTargetFor, type SqlClientHandle, type SqlClientOptions } from './sqlClient';
+import { acquireSqlClient, isSqliteBusy, sqlClientStats, sqlTargetFor, type SqlClientHandle } from './sqlClient';
 
 const dirs: string[] = [];
 const held: SqlClientHandle[] = [];
@@ -14,8 +14,8 @@ function dbFile(name: string): string {
   return join(dir, name);
 }
 
-function acquire(file: string, options?: SqlClientOptions): SqlClientHandle {
-  const client = acquireSqlClient(sqlTargetFor({ type: 'sqlite', path: file }), options);
+function acquire(file: string): SqlClientHandle {
+  const client = acquireSqlClient(sqlTargetFor({ type: 'sqlite', path: file }));
   held.push(client);
   return client;
 }
@@ -45,11 +45,9 @@ describe('the shared SQL client', () => {
     const second = acquire(file);
     expect(second).toBe(first);
     expect(sqlClientStats()).toEqual({ clients: 1, references: 2 });
-    expect(first.isOpen).toBe(false);
 
     // The first use applies the framework's tables.
     expect(await run(first, 'SELECT count(*) AS n FROM mochi_captcha_nonces')).toEqual([{ n: 0 }]);
-    expect(first.isOpen).toBe(true);
 
     await release(first);
     expect(sqlClientStats()).toEqual({ clients: 1, references: 1 });
@@ -61,21 +59,48 @@ describe('the shared SQL client', () => {
     expect(acquire(file)).not.toBe(first);
   });
 
-  test("leaves a SQLite database's journal mode alone until a user asks for WAL, then moves every user to the WAL connection", async () => {
+  test("leaves a SQLite database's journal mode alone until a user asks for WAL, then switches the connection everyone is on", async () => {
     const file = dbFile('wal.sqlite');
-    const plain = acquire(file);
-    const before = await plain.connect();
-    expect(await run(plain, 'PRAGMA journal_mode')).toEqual([{ journal_mode: 'delete' }]);
+    const client = acquire(file);
+    const connection = await client.connect();
+    expect(await run(client, 'PRAGMA journal_mode')).toEqual([{ journal_mode: 'delete' }]);
 
-    const wal = acquire(file, { sqliteWal: true });
-    const after = await wal.connect();
-    expect(after).not.toBe(before);
-    expect(await plain.connect()).toBe(after);
-    expect(await run(plain, 'PRAGMA journal_mode')).toEqual([{ journal_mode: 'wal' }]);
+    await client.sqliteWal(client.connect());
+    expect(await client.connect()).toBe(connection);
+    expect(await run(client, 'PRAGMA journal_mode')).toEqual([{ journal_mode: 'wal' }]);
+    // In WAL mode a write no longer needs an fsync to be safe from corruption.
+    expect(await run(client, 'PRAGMA synchronous')).toEqual([{ synchronous: 1 }]);
+  });
 
-    // A later user that does not ask keeps the connection it finds.
-    acquire(file);
-    expect(await plain.connect()).toBe(after);
+  test('a statement waiting for a lock is not cut off by another user asking for WAL, nor by the last release', async () => {
+    const file = dbFile('in-flight.sqlite');
+    const client = acquire(file);
+    await run(client, 'CREATE TABLE t (x integer)');
+
+    const other = new Database(file);
+    try {
+      other.run('BEGIN IMMEDIATE');
+      setTimeout(() => other.run('COMMIT'), 150);
+      const waiting = run(client, 'INSERT INTO t VALUES (1)', 5_000);
+      await Bun.sleep(20);
+      const switched = client.sqliteWal(client.connect());
+      await waiting;
+      await switched;
+      expect(await run(client, 'SELECT x FROM t')).toEqual([{ x: 1 }]);
+
+      other.run('BEGIN IMMEDIATE');
+      setTimeout(() => other.run('COMMIT'), 150);
+      const last = run(client, 'INSERT INTO t VALUES (2)', 5_000);
+      await Bun.sleep(20);
+      const started = performance.now();
+      await release(client);
+      // The release waited for the statement instead of closing the connection under it.
+      expect(performance.now() - started).toBeGreaterThanOrEqual(80);
+      await last;
+      expect(other.query('SELECT x FROM t ORDER BY x').all()).toEqual([{ x: 1 }, { x: 2 }]);
+    } finally {
+      other.close();
+    }
   });
 
   test('retries a SQLite statement while another connection holds the write lock, without blocking the thread', async () => {

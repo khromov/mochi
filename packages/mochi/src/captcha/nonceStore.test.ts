@@ -156,6 +156,64 @@ describe('SqlNonceStore (sqlite)', () => {
     expect(sqlClientStats()).toEqual(before);
   });
 
+  test('a first consume and a first cache write that start together on a new file both succeed', async () => {
+    for (let round = 0; round < 5; round++) {
+      const storage: MochiStorage = { type: 'sqlite', path: path.join(dir, `cold-${round}.sqlite`) };
+      const store = sqlStore(storage);
+      const cache = new SqlStorage({ storage, purgeInterval: 0 });
+      try {
+        const [consumed] = await Promise.all([store.consume('a', future()), cache.setItem('k', { value: round, createdAt: 0 })]);
+        expect(consumed).toBe(true);
+        expect(await cache.getItem('k')).toEqual({ value: round, createdAt: 0 });
+      } finally {
+        await cache.dispose();
+      }
+    }
+  });
+
+  test('a consume waiting for the lock is not cut off when a cache storage joins the connection', async () => {
+    const file = path.join(dir, 'joined.sqlite');
+    const store = sqlStore({ type: 'sqlite', path: file });
+    expect(await store.consume('first', future())).toBe(true);
+
+    const app = new Database(file);
+    const cache = new SqlStorage({ storage: { type: 'sqlite', path: file }, purgeInterval: 0 });
+    try {
+      app.run('BEGIN IMMEDIATE');
+      setTimeout(() => app.run('COMMIT'), 150);
+      const consuming = store.consume('second', future());
+      await Bun.sleep(20);
+      const [consumed] = await Promise.all([consuming, cache.setItem('k', { value: 1, createdAt: 0 })]);
+      expect(consumed).toBe(true);
+    } finally {
+      app.close();
+      await cache.dispose();
+    }
+  });
+
+  test('close() lets a consume that is under way finish, and leaves no reference behind', async () => {
+    const file = path.join(dir, 'close-mid-consume.sqlite');
+    const before = sqlClientStats();
+    const store = sqlStore({ type: 'sqlite', path: file });
+    expect(await store.consume('first', future())).toBe(true);
+
+    // Held so the consume is still on its first statement when close() arrives.
+    const app = new Database(file);
+    try {
+      app.run('BEGIN IMMEDIATE');
+      setTimeout(() => app.run('COMMIT'), 150);
+      const consuming = store.consume('second', future());
+      await Bun.sleep(20);
+      const closing = store.close();
+      expect(await consuming).toBe(true);
+      await closing;
+    } finally {
+      app.close();
+    }
+    expect(sqlClientStats()).toEqual(before);
+    expect(await store.consume('second', future())).toBe(false);
+  });
+
   test("gets its table from the framework's internal migrations, applied to the file before first use", async () => {
     const file = path.join(dir, 'schema.sqlite');
     await sqlStore({ type: 'sqlite', path: file }).consume('a', future());

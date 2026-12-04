@@ -525,6 +525,19 @@ describe('SqlStorage connections', () => {
     expect(sqlBackendStats()).toEqual({ backends: 1, references: 5 });
   });
 
+  test('a newer copy taking over the only namespace keeps the pool the older one opened', async () => {
+    const { proxy, url } = makeProxy();
+    const older = makeStorage({ url, namespace: 'solo' });
+    await Promise.all(Array.from({ length: 8 }, (_, i) => older.setItem(`k${i}`, { value: i, createdAt: 0 })));
+    const accepted = proxy.accepted();
+
+    const newer = makeStorage({ url, namespace: 'solo' });
+    await Promise.all(Array.from({ length: 8 }, (_, i) => newer.setItem(`k${i}`, { value: i, createdAt: 1 })));
+    // Had the older copy let go first, the pool would have been closed and opened again.
+    expect(proxy.accepted()).toBe(accepted);
+    expect(sqlBackendStats()).toEqual({ backends: 1, references: 1 });
+  });
+
   test('dispose() releases a reference and the last release closes the client', async () => {
     const { proxy, url } = makeProxy();
     const a = makeStorage({ url, namespace: 'a' });

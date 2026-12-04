@@ -5,6 +5,7 @@ import { renderMochiEnvClient, renderMochiEnvServer } from './virtualModuleTempl
 import { clientBuildDefine, registerEsmEnvStrip, registerMochiEnvClient, registerSvelteModuleLoader } from './clientBuildLoaders';
 import { serverOnlyModuleGuard } from './serverOnlyModuleGuard';
 import { officialBackend } from './svelteCompilerBackend';
+import { CACHE_TABLE, CAPTCHA_NONCES_TABLE, INTERNAL_MIGRATIONS } from '../migrations/internal';
 
 const outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-virtual-env-'));
 
@@ -86,7 +87,9 @@ describe('client bundles resolve the virtual module, not utils/env.ts', () => {
   test('client bundles stub SqlStorage without pulling server modules', async () => {
     const out = await buildProbe('sql-cache-stubs', false, `import { SqlStorage } from 'mochi-framework';\nglobalThis.__sqlCacheStubs = [SqlStorage];\n`);
     expect(out).toContain('SqlStorage');
-    expect(out).not.toContain('mochi_migrations_cache');
-    expect(out).not.toContain('CREATE TABLE mochi_cache');
+    // Taken from the server modules themselves, so these cannot go stale and pass for nothing.
+    expect(INTERNAL_MIGRATIONS.sqlite[0]!.contents).toContain(CACHE_TABLE);
+    expect(out).not.toContain(CACHE_TABLE);
+    expect(out).not.toContain(CAPTCHA_NONCES_TABLE);
   });
 });

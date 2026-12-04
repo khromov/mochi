@@ -297,15 +297,19 @@ export class SqlStorage implements Storage {
     }
   }
 
-  private exec<T>(kind: OpKind, op: SqlOp<T>): Promise<T> {
-    // Attached on first use, and again after a newer instance took this one's reference over; never once disposed,
-    // because nothing would release that reference again.
+  // Attached on first use, and again after a newer instance took this one's reference over; never once disposed,
+  // because nothing would release that reference again.
+  private attach(): SqlBackendHandle {
     if (!this.backend) {
       this.assertOpen();
       this.backend = acquireSqlBackend(this.target);
     }
+    return this.backend;
+  }
+
+  private exec<T>(kind: OpKind, op: SqlOp<T>): Promise<T> {
     // A call issued before dispose() still completes on an open database; one that was waiting for it to open does not.
-    return this.backend.run(kind, op, () => this.assertOpen());
+    return this.attach().run(kind, op, () => this.assertOpen());
   }
 
   // Bounded by the newest entry present when the call began, so writers that keep adding entries cannot keep it running.
@@ -370,6 +374,8 @@ export class SqlStorage implements Storage {
     // Read before the flag is set: with no database to default to yet this throws, and a later call has to claim again.
     const key = `${this.target.key}\0${this.namespace}`;
     this.claimed = true;
+    // Before the previous owner lets go, so the client and the failure gate they share are not torn down in between.
+    this.attach();
     sweeperOwners.get(key)?.stop();
     this.sweepKey = key;
     // A superseded instance is usually a dead HMR copy nobody can dispose(), so the takeover also drops its reference
@@ -408,6 +414,10 @@ export class SqlStorage implements Storage {
       } finally {
         if (this.activeSweep === task) {
           this.activeSweep = undefined;
+        }
+        // Superseded while it ran: the reference this sweep took again has nobody left to release it.
+        if (sweeperOwners.get(key) !== this.sweepOwner) {
+          void this.detach();
         }
       }
     };

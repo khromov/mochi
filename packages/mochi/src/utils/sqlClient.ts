@@ -45,11 +45,6 @@ export interface SqlConnection {
   qualify(table: string): string;
 }
 
-export interface SqlClientOptions {
-  /** Keep a SQLite database in WAL mode, which outlives the process; a database nobody asks this for keeps its journal mode. */
-  sqliteWal?: boolean;
-}
-
 export interface StatementLimit {
   /** Postgres: how long the statement may run. SQLite: how long it may wait for another connection's write lock. */
   waitMs: number;
@@ -122,9 +117,11 @@ async function retryWhileBusy<T>(start: () => SqlQuery<T>, waitMs: number): Prom
  */
 class SqlClient {
   private refs = 0;
-  private opened = false;
-  private wal = false;
+  private inFlight = 0;
+  private idleWaiters: (() => void)[] = [];
   private connection?: Promise<SqlConnection>;
+  private walSwitch?: { connecting: Promise<SqlConnection>; done: Promise<void> };
+  private readonly closing = new Set<Promise<void>>();
 
   constructor(private readonly target: SqlTarget) {}
 
@@ -132,20 +129,8 @@ class SqlClient {
     return this.refs;
   }
 
-  /** Whether a statement issued now would run without waiting for the database to open. */
-  get isOpen(): boolean {
-    return this.opened;
-  }
-
-  retain(options: SqlClientOptions): void {
+  retain(): void {
     this.refs++;
-    if (options.sqliteWal && !this.wal && this.target.type === 'sqlite') {
-      this.wal = true;
-      // A connection another feature opened without WAL is replaced, so the switch happens in one place: the open.
-      if (this.connection) {
-        this.abandon(this.connection);
-      }
-    }
   }
 
   /** Drop one reference; the last one closes the client. Resolves once nothing is held open on its behalf. */
@@ -158,9 +143,28 @@ class SqlClient {
     }
     const connection = this.connection;
     this.connection = undefined;
-    this.opened = false;
+    this.walSwitch = undefined;
     const opened = await connection?.catch(() => undefined);
+    // Postgres lets running statements finish before it closes; SQLite closes at once, under a statement that is
+    // between two tries for a busy lock.
+    if (opened?.type === 'sqlite') {
+      await this.drained();
+    }
     await opened?.sql.close({ timeout: sqlClientTuning.closeTimeoutSeconds }).catch(() => {});
+    await Promise.all(this.closing);
+  }
+
+  private drained(): Promise<void> {
+    if (this.inFlight === 0) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((done) => {
+      const timer = setTimeout(done, sqlClientTuning.closeTimeoutSeconds * 1_000);
+      this.idleWaiters.push(() => {
+        clearTimeout(timer);
+        done();
+      });
+    });
   }
 
   /** The open connection, opening it first if needed. A failed open is not remembered, so the next call tries again. */
@@ -172,22 +176,56 @@ class SqlClient {
     if (!this.connection) {
       const attempt = this.target.type === 'sqlite' ? this.openSqlite(this.target.file) : this.openPostgres(this.target.options, this.target.host);
       this.connection = attempt;
-      attempt.then(
-        () => {
-          this.opened = this.connection === attempt;
-        },
-        () => {
-          if (this.connection === attempt) {
-            this.connection = undefined;
-          }
-        },
-      );
+      attempt.catch(() => {
+        if (this.connection === attempt) {
+          this.connection = undefined;
+        }
+      });
     }
     return this.connection;
   }
 
+  /**
+   * Put a SQLite database in WAL mode, which outlives the process, once per connection; a switch that failed is tried
+   * again by the next call. A database nobody asks this for keeps its journal mode. Nothing to do on Postgres.
+   */
+  sqliteWal(connecting: Promise<SqlConnection>): Promise<void> {
+    if (this.target.type !== 'sqlite') {
+      return Promise.resolve();
+    }
+    if (this.walSwitch?.connecting !== connecting) {
+      const file = this.target.file;
+      const done = connecting.then(async ({ sql }) => {
+        await enableWal(sql, file);
+        // Without an fsync per write the lock is held a fraction as long; in WAL mode this risks only the newest writes on power loss, never the file.
+        await sql.unsafe('PRAGMA synchronous = NORMAL');
+      });
+      const started = { connecting, done };
+      this.walSwitch = started;
+      done.catch(() => {
+        if (this.walSwitch === started) {
+          this.walSwitch = undefined;
+        }
+      });
+    }
+    return this.walSwitch.done;
+  }
+
   /** Run one statement on the connection `connect()` returned, within `limit`. */
   async statement<T>(connecting: Promise<SqlConnection>, op: (connection: SqlConnection) => SqlQuery<T>, limit: StatementLimit): Promise<T> {
+    this.inFlight++;
+    try {
+      return await this.run(connecting, op, limit);
+    } finally {
+      if (--this.inFlight === 0) {
+        for (const wake of this.idleWaiters.splice(0)) {
+          wake();
+        }
+      }
+    }
+  }
+
+  private async run<T>(connecting: Promise<SqlConnection>, op: (connection: SqlConnection) => SqlQuery<T>, limit: StatementLimit): Promise<T> {
     const connection = await connecting;
     if (connection.type === 'sqlite') {
       return retryWhileBusy(() => op(connection), limit.waitMs);
@@ -224,8 +262,9 @@ class SqlClient {
       return;
     }
     this.connection = undefined;
-    this.opened = false;
-    void connecting.then(({ sql }) => sql.close({ timeout: sqlClientTuning.closeTimeoutSeconds })).catch(() => {});
+    const closed = connecting.then(({ sql }) => sql.close({ timeout: sqlClientTuning.closeTimeoutSeconds })).catch(() => {});
+    this.closing.add(closed);
+    void closed.then(() => this.closing.delete(closed));
   }
 
   private async openSqlite(file: string): Promise<SqlConnection> {
@@ -235,12 +274,6 @@ class SqlClient {
     mkdirSync(dirname(file), { recursive: true });
     const sql = new SQL({ adapter: 'sqlite', filename: file });
     try {
-      if (this.wal) {
-        await sql.unsafe(`PRAGMA busy_timeout = ${sqlClientTuning.sqliteInitBusyTimeoutMs}`);
-        await enableWal(sql, file);
-        // Without an fsync per write the lock is held a fraction as long; in WAL mode this risks only the newest writes on power loss, never the file.
-        await sql.unsafe('PRAGMA synchronous = NORMAL');
-      }
       await sql.unsafe('PRAGMA busy_timeout = 0');
       return { sql, type: 'sqlite', qualify: (table) => `"${table}"` };
     } catch (err) {
@@ -250,12 +283,13 @@ class SqlClient {
   }
 
   /** Resolves to the schema the framework's tables live in, quoted for use inside an identifier. */
-  private async preparePostgres(sql: SQL, url: string): Promise<string> {
+  private async preparePostgres(sql: SQL, url: string, deadline: number): Promise<string> {
     // Asked on this client first, because its connection timeout is the short one; the answer pins every table to the
     // schema it is created in.
     const rows = (await sql.unsafe(`SELECT coalesce(current_schema(), 'public') AS schema`)) as { schema: string }[];
-    // A no-op for the app's own `storage`, which `Mochi.serve()` migrated at boot; any other database gets the schema here.
-    await ensureInternalMigrations({ type: 'postgres', url }, { timeoutMs: sqlClientTuning.initTimeoutMs });
+    // A no-op for the app's own `storage`, which `Mochi.serve()` migrated at boot; any other database gets the schema
+    // here, in what is left of the limit on opening, so the run ends and frees its connection when the open gives up.
+    await ensureInternalMigrations({ type: 'postgres', url }, { timeoutMs: Math.max(1, deadline - Date.now()) });
     return (rows[0]?.schema ?? 'public').replaceAll('"', '""');
   }
 
@@ -274,6 +308,7 @@ class SqlClient {
       connectionTimeout: sqlClientTuning.connectionTimeoutSeconds,
       prepare: false,
     });
+    const deadline = Date.now() + sqlClientTuning.initTimeoutMs;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const timeout = new Promise<never>((_, reject) => {
@@ -282,7 +317,7 @@ class SqlClient {
           sqlClientTuning.initTimeoutMs,
         );
       });
-      const prepared = this.preparePostgres(sql, options.url);
+      const prepared = this.preparePostgres(sql, options.url, deadline);
       // The loser of the race still settles, once the client below is closed under it.
       prepared.catch(() => {});
       const schema = await Promise.race([prepared, timeout]);
@@ -299,15 +334,15 @@ class SqlClient {
 // Pinned so duplicate bundled copies of the framework (the server runtime and each SSR chunk) share one client per database.
 const clients = pinGlobal('__mochi_sql_clients__', () => new Map<string, SqlClient>());
 
-export type SqlClientHandle = Pick<SqlClient, 'connect' | 'statement' | 'release' | 'isOpen'>;
+export type SqlClientHandle = Pick<SqlClient, 'connect' | 'sqliteWal' | 'statement' | 'release'>;
 
-export function acquireSqlClient(target: SqlTarget, options: SqlClientOptions = {}): SqlClientHandle {
+export function acquireSqlClient(target: SqlTarget): SqlClientHandle {
   let client = clients.get(target.key);
   if (!client) {
     client = new SqlClient(target);
     clients.set(target.key, client);
   }
-  client.retain(options);
+  client.retain();
   return client;
 }
 

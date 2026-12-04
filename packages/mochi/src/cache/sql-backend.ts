@@ -144,7 +144,8 @@ class FailureGate {
       this.probing = false;
     }
     if (typeof outcome === 'object') {
-      this.until[outcome.scope] = Date.now() + outcome.cooldownMs;
+      // No cool-off means no gate at all: even a single probe would refuse the calls made while it runs.
+      this.until[outcome.scope] = outcome.cooldownMs > 0 ? Date.now() + outcome.cooldownMs : 0;
       this.lastError = error;
     } else if (probe && outcome === 'ok') {
       this.until.all = 0;
@@ -163,12 +164,13 @@ class SqlBackend {
   private refs = 0;
   private limits: Limits;
   private limitsFor?: Promise<SqlConnection>;
+  private readyFor?: Promise<SqlConnection>;
   private readonly client: SqlClientHandle;
   private readonly gate = new FailureGate(LABEL);
 
   constructor(private readonly target: SqlTarget) {
     this.limits = defaultLimits(target.type);
-    this.client = acquireSqlClient(target, { sqliteWal: true });
+    this.client = acquireSqlClient(target);
   }
 
   get references(): number {
@@ -198,13 +200,18 @@ class SqlBackend {
     const probe = this.gate.admit(kind);
     let connected = false;
     try {
-      const waited = !this.client.isOpen;
       const connecting = this.client.connect();
+      const waited = this.readyFor !== connecting;
       if (this.limitsFor !== connecting) {
         this.limits = resolveLimits(this.target.type);
         this.limitsFor = connecting;
       }
-      await connecting;
+      if (waited) {
+        await connecting;
+        // The cache's writes are frequent and small, which is what WAL is for; another feature on this connection alone would not switch it.
+        await this.client.sqliteWal(connecting);
+        this.readyFor = connecting;
+      }
       connected = true;
       if (waited) {
         afterOpening?.();

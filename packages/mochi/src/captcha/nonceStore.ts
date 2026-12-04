@@ -43,6 +43,7 @@ class NonceStoreTimeoutError extends Error {
  */
 export class SqlNonceStore implements NonceStore {
   private client?: SqlClientHandle;
+  private readonly consuming = new Set<Promise<boolean>>();
 
   constructor(private readonly storage: MochiStorage) {
     if (!isValidStorage(storage)) {
@@ -51,24 +52,39 @@ export class SqlNonceStore implements NonceStore {
   }
 
   async consume(nonce: string, expiresAt: number): Promise<boolean> {
-    // A token that never expires still has to fit the column.
-    const expires = Number.isFinite(expiresAt) ? Math.ceil(expiresAt) : Number.MAX_SAFE_INTEGER;
-    // Pruning rides on consume rather than a background sweeper: a row is only ever added by a consume, so the table
-    // can't grow while nothing is calling this.
-    await this.statement((table) => `DELETE FROM ${table} WHERE expires_at < $1`, [Date.now()]);
-    const inserted = await this.statement((table) => `INSERT INTO ${table} (nonce, expires_at) VALUES ($1, $2) ON CONFLICT (nonce) DO NOTHING RETURNING nonce`, [nonce, expires]);
-    return inserted.length === 1;
+    const client = (this.client ??= acquireSqlClient(sqlTargetFor(this.storage)));
+    const consumed = this.spend(client, nonce, expiresAt);
+    this.consuming.add(consumed);
+    try {
+      return await consumed;
+    } finally {
+      this.consuming.delete(consumed);
+    }
   }
 
   /** Give the shared database client up, which closes once its last user has. A later consume takes it again. */
   async close(): Promise<void> {
     const client = this.client;
     this.client = undefined;
+    // A consume is two statements; releasing the client between them would refuse a token that was being accepted.
+    await Promise.allSettled(this.consuming);
     await client?.release();
   }
 
-  private statement(text: (table: string) => string, params: (string | number)[]): Promise<unknown[]> {
-    const client = (this.client ??= acquireSqlClient(sqlTargetFor(this.storage)));
+  private async spend(client: SqlClientHandle, nonce: string, expiresAt: number): Promise<boolean> {
+    // A token that never expires still has to fit the column.
+    const expires = Number.isFinite(expiresAt) ? Math.ceil(expiresAt) : Number.MAX_SAFE_INTEGER;
+    // Pruning rides on consume rather than a background sweeper: a row is only ever added by a consume, so the table
+    // can't grow while nothing is calling this.
+    await this.statement(client, (table) => `DELETE FROM ${table} WHERE expires_at < $1`, [Date.now()]);
+    const inserted = await this.statement(client, (table) => `INSERT INTO ${table} (nonce, expires_at) VALUES ($1, $2) ON CONFLICT (nonce) DO NOTHING RETURNING nonce`, [
+      nonce,
+      expires,
+    ]);
+    return inserted.length === 1;
+  }
+
+  private statement(client: SqlClientHandle, text: (table: string) => string, params: (string | number)[]): Promise<unknown[]> {
     const waitMs = this.storage.type === 'postgres' ? nonceStoreTuning.statementTimeoutMs : nonceStoreTuning.sqliteBusyDeadlineMs;
     // Asked for per statement, so one issued after a timeout replaced the connection runs on the new one.
     return client.statement<unknown[]>(client.connect(), ({ sql, qualify }) => sql.unsafe(text(qualify(CAPTCHA_NONCES_TABLE)), params), {

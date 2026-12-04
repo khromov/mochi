@@ -692,6 +692,45 @@ describe('SqlStorage schema', () => {
   });
 });
 
+describe('SqlStorage superseded by a newer copy', () => {
+  test('a copy superseded while its background sweep runs gives up the reference that sweep took again', async () => {
+    sqlCacheTuning.sweepBatchSize = 1;
+    const dbPath = makeDbPath('superseded-sweep.sqlite');
+    const seeded = makeStorage({ path: dbPath, namespace: 'seed' });
+    // Written under the namespace the copies below share, so their sweep has many one-row batches to get through.
+    const old = new SqlStorage({ storage: { type: 'sqlite', path: dbPath }, namespace: 'hmr', maxAge: 60_000, purgeInterval: 0 });
+    created.push(old);
+    for (let i = 0; i < 300; i++) {
+      await old.setItem(`k${i}`, { value: i, createdAt: 0 });
+    }
+    await old.dispose();
+    await wait(20);
+
+    // Nothing disposes this copy, as after a dev reload; its sweeper starts on its first use.
+    const superseded = new SqlStorage({ storage: { type: 'sqlite', path: dbPath }, namespace: 'hmr', maxAge: 5, purgeInterval: 10 });
+    const remaining = async () => (await queryDb<{ n: number }>(dbPath, "SELECT count(*) AS n FROM mochi_cache WHERE namespace = 'hmr'"))[0]!.n;
+    await superseded.getItem('k0');
+    for (let i = 0; i < 400 && (await remaining()) === 300; i++) {
+      await wait(5);
+    }
+    expect(await remaining()).toBeLessThan(300);
+    expect(await remaining()).toBeGreaterThan(0);
+
+    const next = new SqlStorage({ storage: { type: 'sqlite', path: dbPath }, namespace: 'hmr', maxAge: 60_000, purgeInterval: 0 });
+    await next.getItem('k0');
+    for (let i = 0; i < 400 && (await remaining()) > 0; i++) {
+      await wait(5);
+    }
+    expect(await remaining()).toBe(0);
+    await next.dispose();
+    await seeded.dispose();
+    for (let i = 0; i < 100 && sqlBackendStats().references > 0; i++) {
+      await wait(5);
+    }
+    expect(sqlBackendStats()).toEqual({ backends: 0, references: 0 });
+  });
+});
+
 describe('SqlStorage default database', () => {
   // What Mochi.serve({ storage }) and Mochi.worker({ storage }) record at boot.
   const appStorageSlot = pinGlobal<{ storage?: unknown }>('__mochi_app_storage__', () => ({}));
