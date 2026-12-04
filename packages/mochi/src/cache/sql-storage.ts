@@ -1,6 +1,5 @@
-import { resolve } from 'node:path';
 import type { Storage, SweepOptions, SweepResult } from './cache';
-import { acquireSqlBackend, sqlCacheTuning, type OpKind, type SqlBackendHandle, type SqlOp, type SqlTarget } from './sql-backend';
+import { acquireSqlBackend, sqlCacheTuning, type OpKind, type SqlBackendHandle, type SqlOp } from './sql-backend';
 import { assertMaxAge, assertPurgeInterval, assertPurgeOnInit, clampTimerMs, jsonForm } from './storage-common';
 import { mochiEvents } from '../events';
 import { isValidStorage, type MochiStorage } from '../migrations/storage';
@@ -8,7 +7,7 @@ import { getAppStorage } from '../migrations/startup';
 import { isBuildingEntry } from '../utils/buildFlag';
 import { pinGlobal } from '../utils/globalState';
 import { logger } from '../utils/log';
-import { parsePostgresUrl } from '../utils/postgresUrl';
+import { sqlTargetFor, type SqlTarget } from '../utils/sqlClient';
 
 interface SweeperOwner {
   stop(): void;
@@ -16,7 +15,8 @@ interface SweeperOwner {
 
 const sweeperOwners = pinGlobal('__mochi_cache_sweeper_owners__', () => new Map<string, SweeperOwner>());
 
-const COMMON_OPTION_KEYS = new Set(['namespace', 'purgeOnInit', 'purgeInterval', 'maxAge']);
+const LABEL = 'SqlStorage';
+const OPTION_KEYS = new Set(['storage', 'namespace', 'purgeOnInit', 'purgeInterval', 'maxAge']);
 
 interface InlineBinary {
   __mochiBinary: string;
@@ -91,18 +91,23 @@ export function sweepBatchSql(type: SqlTarget['type'], table: string, reportKeys
   return `DELETE FROM ${table} WHERE ${picked} AND +written_at < $4${reportKeys ? ' RETURNING key_json' : ''}`;
 }
 
-function assertAllowedKeys(options: unknown, primaryKey: string, label: string): void {
+function assertAllowedKeys(options: unknown): void {
   if (typeof options !== 'object' || options === null || Array.isArray(options)) {
     return;
   }
   for (const key of Object.keys(options)) {
-    if (key !== primaryKey && !COMMON_OPTION_KEYS.has(key)) {
-      throw new Error(`${label}: unknown option "${key}".`);
+    if (!OPTION_KEYS.has(key)) {
+      throw new Error(`${LABEL}: unknown option "${key}".`);
     }
   }
 }
 
-interface CommonSqlStorageOptions {
+export interface SqlStorageOptions {
+  /**
+   * Another database than the app's: `{ type: 'sqlite', path }` (the file is created along with parent directories if
+   * missing) or `{ type: 'postgres', url }`. Default: the `Mochi.serve({ storage })` database.
+   */
+  storage?: MochiStorage;
   /** Logical keyspace isolating this cache from other `MochiCache` instances sharing the same database. Default `'default'`. */
   namespace?: string;
   /** Delete this namespace's existing entries before serving reads or writes. Default `false`. */
@@ -113,48 +118,24 @@ interface CommonSqlStorageOptions {
   maxAge?: number;
 }
 
-export interface SqliteStorageOptions extends CommonSqlStorageOptions {
-  /**
-   * Another SQLite database than the app's, as `{ type: 'sqlite', path }`; the file is created along with parent
-   * directories if missing. Default: the `Mochi.serve({ storage })` database, which must then be SQLite.
-   */
-  storage?: Extract<MochiStorage, { type: 'sqlite' }>;
-}
-
-export interface PostgresStorageOptions extends CommonSqlStorageOptions {
-  /**
-   * Another Postgres database than the app's, as `{ type: 'postgres', url }`. Default: the `Mochi.serve({ storage })`
-   * database, which must then be Postgres.
-   */
-  storage?: Extract<MochiStorage, { type: 'postgres' }>;
-}
-
-const STORAGE_NAMES = { sqlite: 'SQLite', postgres: 'Postgres' } as const;
-
-// Read on first use rather than in a constructor, which usually runs at module scope before `Mochi.serve()` has set it.
-function appStorage<T extends MochiStorage['type']>(label: string, type: T): Extract<MochiStorage, { type: T }> {
+// Read on first use rather than in the constructor, which usually runs at module scope before `Mochi.serve()` has set it.
+function appStorage(): MochiStorage {
   const storage = getAppStorage();
   if (!storage) {
-    throw new Error(`${label}: no \`storage\` was given, and neither \`Mochi.serve()\` nor \`Mochi.worker()\` has a \`storage\` database to default to.`);
+    throw new Error(`${LABEL}: no \`storage\` was given, and neither \`Mochi.serve()\` nor \`Mochi.worker()\` has a \`storage\` database to default to.`);
   }
-  if (storage.type !== type) {
-    throw new Error(`${label}: no \`storage\` was given, and the app's \`storage\` database is ${STORAGE_NAMES[storage.type]}, not ${STORAGE_NAMES[type]}.`);
-  }
-  return storage as Extract<MochiStorage, { type: T }>;
+  return storage;
 }
 
-function sqliteTarget(path: string): SqlTarget {
-  const file = resolve(path.trim());
-  return { type: 'sqlite', key: `sqlite:${file}`, file };
-}
-
-function postgresTarget(url: string): SqlTarget {
-  const { options, key, host } = parsePostgresUrl(url);
-  return { type: 'postgres', key, options, host };
-}
-
-abstract class SqlCacheStorage implements Storage {
-  protected readonly namespace: string;
+/**
+ * SQL-backed `Storage` for {@link MochiCache}. Keeps its entries in the `mochi_cache` table of the app's
+ * `Mochi.serve({ storage })` database, SQLite or Postgres, or of the one given as `storage`. Keys are isolated by
+ * `namespace` (default `'default'`), so several caches, and on Postgres several server instances, can share one
+ * database. A SQLite database is switched to WAL mode.
+ */
+export class SqlStorage implements Storage {
+  private readonly namespace: string;
+  private readonly override?: MochiStorage;
   private readonly maxAge: number;
   private readonly purgeOnInit: boolean;
   private readonly sweepIntervalMs?: number;
@@ -171,21 +152,25 @@ abstract class SqlCacheStorage implements Storage {
   private disposed = false;
   private resolvedTarget?: SqlTarget;
 
-  protected constructor(
-    private readonly resolveTarget: () => SqlTarget,
-    private readonly label: string,
-    options: CommonSqlStorageOptions,
-  ) {
+  constructor(options: SqlStorageOptions = {}) {
+    assertAllowedKeys(options);
+    const override = options?.storage;
+    if (override !== undefined && !isValidStorage(override)) {
+      throw new Error(
+        `${LABEL}: \`storage\` must be \`{ type: 'sqlite', path }\` with a non-empty file path (":memory:" and "?" URI query strings are not supported; use MemoryStorage for in-memory caching), or \`{ type: 'postgres', url }\` with a \`postgres://\` or \`postgresql://\` connection URL.`,
+      );
+    }
     const namespace = options.namespace ?? 'default';
     if (typeof namespace !== 'string' || namespace.trim().length === 0 || namespace.includes('\0')) {
-      throw new Error(`${label}: namespace must be a non-empty string without null bytes.`);
+      throw new Error(`${LABEL}: namespace must be a non-empty string without null bytes.`);
     }
     const maxAge = options.maxAge ?? 600_000;
     const purgeInterval = options.purgeInterval ?? 60_000;
-    assertMaxAge(label, maxAge);
-    assertPurgeInterval(label, purgeInterval);
-    assertPurgeOnInit(label, options.purgeOnInit);
+    assertMaxAge(LABEL, maxAge);
+    assertPurgeInterval(LABEL, purgeInterval);
+    assertPurgeOnInit(LABEL, options.purgeOnInit);
 
+    this.override = override;
     this.namespace = namespace;
     this.maxAge = maxAge;
     this.purgeOnInit = options.purgeOnInit ?? false;
@@ -194,7 +179,7 @@ abstract class SqlCacheStorage implements Storage {
   }
 
   private get target(): SqlTarget {
-    return (this.resolvedTarget ??= this.resolveTarget());
+    return (this.resolvedTarget ??= sqlTargetFor(this.override ?? appStorage()));
   }
 
   async getItem(key: string): Promise<unknown> {
@@ -250,7 +235,7 @@ abstract class SqlCacheStorage implements Storage {
   /** Delete entries older than `maxAge`. */
   async sweep(now: number = Date.now(), options: SweepOptions = {}): Promise<SweepResult> {
     if (typeof now !== 'number' || !Number.isFinite(now)) {
-      throw new Error(`${this.label}.sweep(): now must be a finite timestamp.`);
+      throw new Error(`${LABEL}.sweep(): now must be a finite timestamp.`);
     }
     if (!Number.isFinite(this.maxAge)) {
       return options.reportKeys ? { removed: 0, removedKeys: [] } : { removed: 0 };
@@ -288,7 +273,7 @@ abstract class SqlCacheStorage implements Storage {
 
   private assertOpen(): void {
     if (this.disposed) {
-      throw new Error(`${this.label} has been disposed.`);
+      throw new Error(`${LABEL} has been disposed.`);
     }
   }
 
@@ -430,39 +415,5 @@ abstract class SqlCacheStorage implements Storage {
     this.intervalTimer = setInterval(tick, this.sweepIntervalMs);
     this.initialTimer.unref?.();
     this.intervalTimer.unref?.();
-  }
-}
-
-/**
- * SQLite-backed `Storage` for {@link MochiCache}. Keeps its entries in the `mochi_cache` table of the app's
- * `Mochi.serve({ storage })` database, or of the one given as `storage`; runs in WAL mode, and isolates keys by
- * `namespace` (default `'default'`) so multiple caches can share one `.db` file.
- */
-export class SqliteStorage extends SqlCacheStorage {
-  constructor(options: SqliteStorageOptions = {}) {
-    assertAllowedKeys(options, 'storage', 'SqliteStorage');
-    const override = options?.storage;
-    if (override !== undefined && !(isValidStorage(override) && override.type === 'sqlite')) {
-      throw new Error(
-        `SqliteStorage: \`storage\` must be \`{ type: 'sqlite', path }\` with a non-empty file path (":memory:" and "?" URI query strings are not supported; use MemoryStorage for in-memory caching).`,
-      );
-    }
-    super(() => sqliteTarget((override ?? appStorage('SqliteStorage', 'sqlite')).path), 'SqliteStorage', options);
-  }
-}
-
-/**
- * Postgres-backed `Storage` for {@link MochiCache}. Keeps its entries in the `mochi_cache` table of the app's
- * `Mochi.serve({ storage })` database, or of the one given as `storage`, and isolates keys by `namespace` (default
- * `'default'`) so multiple caches and server replicas can share one database.
- */
-export class PostgresStorage extends SqlCacheStorage {
-  constructor(options: PostgresStorageOptions = {}) {
-    assertAllowedKeys(options, 'storage', 'PostgresStorage');
-    const override = options?.storage;
-    if (override !== undefined && !(isValidStorage(override) && override.type === 'postgres')) {
-      throw new Error(`PostgresStorage: \`storage\` must be \`{ type: 'postgres', url }\` with a \`postgres://\` or \`postgresql://\` connection URL.`);
-    }
-    super(() => postgresTarget((override ?? appStorage('PostgresStorage', 'postgres')).url), 'PostgresStorage', options);
   }
 }

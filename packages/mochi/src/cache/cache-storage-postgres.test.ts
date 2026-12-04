@@ -2,8 +2,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { MochiCache } from './cache';
-import { FileStorage, PostgresStorage, isBlobRef, type PostgresStorageOptions } from './cache-storage';
+import { FileStorage, SqlStorage, isBlobRef, type SqlStorageOptions } from './cache-storage';
 import { sqlBackendStats, sqlCacheTuning } from './sql-backend';
+import { sqlClientTuning } from '../utils/sqlClient';
 import { sweepBatchSql } from './sql-storage';
 import { startTestPostgres, type TestPostgres } from '../__fixtures__/postgres/startTestPostgres';
 import { startStartupCapture, startTcpProxy, type TcpProxy } from '../__fixtures__/postgres/tcpProxy';
@@ -16,8 +17,9 @@ const wait = Bun.sleep;
 
 const root = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-pgcache-'));
 const tuningDefaults = { ...sqlCacheTuning };
+const clientTuningDefaults = { ...sqlClientTuning };
 let pg: TestPostgres;
-const created: PostgresStorage[] = [];
+const created: SqlStorage[] = [];
 const proxies: TcpProxy[] = [];
 
 beforeAll(async () => {
@@ -40,6 +42,7 @@ beforeEach(async () => {
 afterEach(async () => {
   mochiEvents.all.clear();
   Object.assign(sqlCacheTuning, tuningDefaults);
+  Object.assign(sqlClientTuning, clientTuningDefaults);
   for (const proxy of proxies) {
     proxy.stall(false);
   }
@@ -61,9 +64,9 @@ afterAll(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function makeStorage(options: Omit<PostgresStorageOptions, 'storage'> & { url?: string } = {}): PostgresStorage {
+function makeStorage(options: Omit<SqlStorageOptions, 'storage'> & { url?: string } = {}): SqlStorage {
   const { url, ...rest } = options;
-  const storage = new PostgresStorage({ storage: { type: 'postgres', url: url ?? pg.url }, purgeInterval: 0, ...rest });
+  const storage = new SqlStorage({ storage: { type: 'postgres', url: url ?? pg.url }, purgeInterval: 0, ...rest });
   created.push(storage);
   return storage;
 }
@@ -79,20 +82,20 @@ async function tablesIn(schema: string): Promise<string[]> {
   return result.rows.map((row) => row.tablename);
 }
 
-describe('PostgresStorage validation & core operations', () => {
+describe('SqlStorage validation & core operations', () => {
   test('rejects invalid URLs, namespaces, maxAge, purgeInterval, and unknown options synchronously', async () => {
-    expect(() => new PostgresStorage({ storage: { type: 'postgres', url: '' } })).toThrow(/PostgresStorage/);
-    expect(() => new PostgresStorage({ storage: { type: 'postgres', url: 'mysql://localhost/db' } })).toThrow(/PostgresStorage/);
-    expect(() => new PostgresStorage({ storage: { type: 'postgres', url: 'postgres://localhost/db\0' } })).toThrow(/PostgresStorage/);
-    expect(() => new PostgresStorage({ storage: { type: 'sqlite', path: './cache.sqlite' } as never })).toThrow(/must be `{ type: 'postgres', url }`/);
-    expect(() => new PostgresStorage({ url: pg.url } as never)).toThrow(/unknown option "url"/);
-    expect(() => new PostgresStorage({ storage: { type: 'postgres', url: pg.url }, namespace: '' })).toThrow(/namespace/);
-    expect(() => new PostgresStorage({ storage: { type: 'postgres', url: pg.url }, namespace: '   ' })).toThrow(/namespace/);
-    expect(() => new PostgresStorage({ storage: { type: 'postgres', url: pg.url }, maxAge: Number.NaN })).toThrow(/maxAge/);
-    expect(() => new PostgresStorage({ storage: { type: 'postgres', url: pg.url }, maxAge: 0 })).toThrow(/maxAge/);
-    expect(() => new PostgresStorage({ storage: { type: 'postgres', url: pg.url }, purgeInterval: Number.NaN })).toThrow(/purgeInterval/);
-    expect(() => new PostgresStorage({ storage: { type: 'postgres', url: pg.url }, purgeInterval: Number.POSITIVE_INFINITY })).toThrow(/purgeInterval/);
-    expect(() => new PostgresStorage({ storage: { type: 'postgres', url: pg.url }, extraOption: true } as never)).toThrow(/unknown option "extraOption"/);
+    expect(() => new SqlStorage({ storage: { type: 'postgres', url: '' } })).toThrow(/SqlStorage/);
+    expect(() => new SqlStorage({ storage: { type: 'postgres', url: 'mysql://localhost/db' } })).toThrow(/SqlStorage/);
+    expect(() => new SqlStorage({ storage: { type: 'postgres', url: 'postgres://localhost/db\0' } })).toThrow(/SqlStorage/);
+    expect(() => new SqlStorage({ storage: { type: 'mysql', url: 'mysql://localhost/db' } as never })).toThrow(/`storage` must be/);
+    expect(() => new SqlStorage({ url: pg.url } as never)).toThrow(/unknown option "url"/);
+    expect(() => new SqlStorage({ storage: { type: 'postgres', url: pg.url }, namespace: '' })).toThrow(/namespace/);
+    expect(() => new SqlStorage({ storage: { type: 'postgres', url: pg.url }, namespace: '   ' })).toThrow(/namespace/);
+    expect(() => new SqlStorage({ storage: { type: 'postgres', url: pg.url }, maxAge: Number.NaN })).toThrow(/maxAge/);
+    expect(() => new SqlStorage({ storage: { type: 'postgres', url: pg.url }, maxAge: 0 })).toThrow(/maxAge/);
+    expect(() => new SqlStorage({ storage: { type: 'postgres', url: pg.url }, purgeInterval: Number.NaN })).toThrow(/purgeInterval/);
+    expect(() => new SqlStorage({ storage: { type: 'postgres', url: pg.url }, purgeInterval: Number.POSITIVE_INFINITY })).toThrow(/purgeInterval/);
+    expect(() => new SqlStorage({ storage: { type: 'postgres', url: pg.url }, extraOption: true } as never)).toThrow(/unknown option "extraOption"/);
 
     // Trims trailing newline on URLs (common in mounted secret files) and rejects NaN timestamps in sweep().
     const trimmed = makeStorage({ url: `  ${pg.url}\n` });
@@ -354,7 +357,7 @@ describe('PostgresStorage validation & core operations', () => {
   });
 });
 
-describe('MochiCache with PostgresStorage (SWR & multi-replica coalescing)', () => {
+describe('MochiCache with SqlStorage (SWR & multi-replica coalescing)', () => {
   test('supports fresh, stale-while-revalidate, markStale, peek, and cross-process inflight deferral', async () => {
     const storageA = makeStorage();
     const storageB = makeStorage();
@@ -396,7 +399,7 @@ describe('MochiCache with PostgresStorage (SWR & multi-replica coalescing)', () 
   });
 });
 
-describe('PostgresStorage schema', () => {
+describe('SqlStorage schema', () => {
   test("gets its table from the framework's internal migrations, applied once to its database before first use", async () => {
     const stores = Array.from({ length: 6 }, (_, i) => makeStorage({ namespace: `replica-${i % 2}` }));
     await Promise.all(stores.map((s, i) => s.setItem(`k-${i}`, { value: i, createdAt: i })));
@@ -426,7 +429,7 @@ describe('PostgresStorage schema', () => {
     // The boot run above recorded the app's storage, which is what a storage without its own falls back to.
     const appStorageSlot = pinGlobal<{ storage?: unknown }>('__mochi_app_storage__', () => ({}));
     try {
-      const storage = new PostgresStorage({ purgeInterval: 0 });
+      const storage = new SqlStorage({ purgeInterval: 0 });
       created.push(storage);
       await storage.setItem('k', { value: 1, createdAt: 0 });
       expect((await pg.query<{ n: number }>('SELECT count(*)::int AS n FROM public.mochi_cache')).rows[0]!.n).toBe(1);
@@ -434,10 +437,10 @@ describe('PostgresStorage schema', () => {
       appStorageSlot.storage = undefined;
     }
 
-    const orphan = new PostgresStorage({ purgeInterval: 0 });
+    const orphan = new SqlStorage({ purgeInterval: 0 });
     created.push(orphan);
     await expect(orphan.getItem('k')).rejects.toThrow(
-      'PostgresStorage: no `storage` was given, and neither `Mochi.serve()` nor `Mochi.worker()` has a `storage` database to default to.',
+      'SqlStorage: no `storage` was given, and neither `Mochi.serve()` nor `Mochi.worker()` has a `storage` database to default to.',
     );
   });
 
@@ -501,22 +504,22 @@ describe('PostgresStorage schema', () => {
   });
 });
 
-describe('PostgresStorage connections', () => {
+describe('SqlStorage connections', () => {
   test('one small pool per database is shared by every instance and namespace, and stays bounded across dev reloads', async () => {
     const { proxy, url } = makeProxy();
 
     const namespaces = ['a', 'b', 'c', 'd'].map((namespace) => makeStorage({ url, namespace }));
     await Promise.all(namespaces.flatMap((s) => Array.from({ length: 8 }, (_, i) => s.setItem(`k${i}`, { value: i, createdAt: 0 }))));
     expect(proxy.open()).toBeGreaterThan(0);
-    expect(proxy.open()).toBeLessThanOrEqual(sqlCacheTuning.poolMax);
+    expect(proxy.open()).toBeLessThanOrEqual(sqlClientTuning.poolMax);
     expect(sqlBackendStats()).toEqual({ backends: 1, references: 4 });
 
     // Each dev reload re-evaluates the module holding the storage; nothing ever disposes the previous copy.
     for (let reload = 0; reload < 12; reload++) {
-      const copy = new PostgresStorage({ storage: { type: 'postgres', url }, namespace: 'hmr', maxAge: 60_000, purgeInterval: 60_000 });
+      const copy = new SqlStorage({ storage: { type: 'postgres', url }, namespace: 'hmr', maxAge: 60_000, purgeInterval: 60_000 });
       created.push(copy);
       await Promise.all(Array.from({ length: 8 }, (_, i) => copy.setItem(`k${i}`, { value: reload, createdAt: 0 })));
-      expect(proxy.open()).toBeLessThanOrEqual(sqlCacheTuning.poolMax);
+      expect(proxy.open()).toBeLessThanOrEqual(sqlClientTuning.poolMax);
     }
     // The takeover released each superseded copy's reference: only the four namespaces and the newest copy hold one.
     expect(sqlBackendStats()).toEqual({ backends: 1, references: 5 });

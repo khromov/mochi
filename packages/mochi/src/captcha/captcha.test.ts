@@ -484,11 +484,6 @@ describe('replay protection', () => {
       rmSync(path.dirname(file), { recursive: true, force: true });
     }
   });
-
-  test('refuses the removed store and storePath options instead of ignoring them', () => {
-    installConfig({ bits: 8, minAgeMs: 0, store: 'sqlite' } as MochiCaptchaOptions);
-    expect(() => mintCaptcha()).toThrow('the `store` and `storePath` options were removed');
-  });
 });
 
 describe('failure reason', () => {

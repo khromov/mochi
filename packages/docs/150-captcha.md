@@ -209,7 +209,7 @@ A solved token is single-use. `verifyCaptcha()` burns its nonce on success. A se
 
 <VersionNote since="0.10.0" message="The storage option replaces store and storePath in 0.10.0, and nonces move into the app's storage database. Earlier versions keep them in memory or in a separate SQLite file." />
 
-Spent nonces are kept in the `mochi_captcha_nonces` table of your `Mochi.serve({ storage })` database, SQLite or Postgres, so replay protection survives a restart and holds across every instance that shares the database. The table comes from Mochi's [internal migrations](/docs/database-migrations/#how-migrations-work). If the database cannot be reached, verification fails instead of letting a token through unchecked. `captcha.storage` overrides the database:
+Spent nonces are kept in the `mochi_captcha_nonces` table of your `Mochi.serve({ storage })` database, SQLite or Postgres, so replay protection survives a restart and holds across every instance that shares the database. The table comes from Mochi's [internal migrations](/docs/database-migrations/#how-migrations-work). If the database cannot be reached, verification fails instead of letting a token through unchecked. The connection is shared with [`SqlStorage`](/docs/cache/#connections) caches on the same database. `captcha.storage` overrides the database:
 
 ```ts
 await Mochi.serve({

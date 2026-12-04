@@ -1,22 +1,25 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { SQL } from 'bun';
+import { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MochiCache } from './cache';
-import { SqliteStorage, type SqliteStorageOptions } from './cache-storage';
+import { SqlStorage, type SqlStorageOptions } from './cache-storage';
 import { sqlCacheTuning } from './sql-backend';
+import { sqlClientTuning } from '../utils/sqlClient';
 import { mochiEvents } from '../events';
 import { initExtensions } from '../extensions';
 import { ensureInternalMigrations } from '../migrations/startup';
 
 // Lock contention between processes: every test here holds or races for the SQLite write lock from a second process,
-// so they are slower than, and kept apart from, the rest of the SqliteStorage suite.
+// so they are slower than, and kept apart from, the rest of the SqlStorage suite.
 const wait = Bun.sleep;
 
 const tuningDefaults = { ...sqlCacheTuning };
+const clientTuningDefaults = { ...sqlClientTuning };
 const storageModuleUrl = Bun.pathToFileURL(join(import.meta.dir, 'cache-storage.ts')).href;
-const created: SqliteStorage[] = [];
+const created: SqlStorage[] = [];
 const dirs: string[] = [];
 
 function makeDbPath(name = 'cache.sqlite'): string {
@@ -25,9 +28,9 @@ function makeDbPath(name = 'cache.sqlite'): string {
   return join(dir, name);
 }
 
-function makeStorage(options: Omit<SqliteStorageOptions, 'storage'> & { path?: string } = {}): SqliteStorage {
+function makeStorage(options: Omit<SqlStorageOptions, 'storage'> & { path?: string } = {}): SqlStorage {
   const { path, ...rest } = options;
-  const storage = new SqliteStorage({ storage: { type: 'sqlite', path: path ?? makeDbPath() }, purgeInterval: 0, ...rest });
+  const storage = new SqlStorage({ storage: { type: 'sqlite', path: path ?? makeDbPath() }, purgeInterval: 0, ...rest });
   created.push(storage);
   return storage;
 }
@@ -36,6 +39,7 @@ afterEach(async () => {
   mochiEvents.all.clear();
   initExtensions({});
   Object.assign(sqlCacheTuning, tuningDefaults);
+  Object.assign(sqlClientTuning, clientTuningDefaults);
   for (const storage of created) {
     await storage.dispose();
   }
@@ -46,7 +50,7 @@ afterEach(async () => {
   dirs.length = 0;
 });
 
-// SQLite's busy handler sleeps the calling thread, so a lock this process could wait on must be held by another one.
+// Opening a file waits for its lock by sleeping the calling thread, so a lock that wait can outlast must be held by another process.
 async function holdWriteLock(dbPath: string, ms: number): Promise<{ exited: Promise<number> }> {
   const proc = Bun.spawn(
     [
@@ -79,7 +83,7 @@ async function queryDb<T = Record<string, unknown>>(dbPath: string, query: strin
   }
 }
 
-describe('SqliteStorage under cross-process lock contention', () => {
+describe('SqlStorage under cross-process lock contention', () => {
   test('retries the WAL switch while another process holds the write lock, and skips it once the file is in WAL mode', async () => {
     // Already holds tables but is still in the default rollback-journal mode, as after a plain bun:sqlite or migration run.
     const dbPath = makeDbPath('wal-lock.sqlite');
@@ -107,7 +111,7 @@ describe('SqliteStorage under cross-process lock contention', () => {
   });
 
   test('gives up on the WAL switch at the deadline, then fails fast until the cool-off ends and recovers', async () => {
-    sqlCacheTuning.sqliteInitBusyTimeoutMs = 200;
+    sqlClientTuning.sqliteInitBusyTimeoutMs = 200;
     sqlCacheTuning.unavailableCooldownMs = 1_500;
     const dbPath = makeDbPath('wal-deadline.sqlite');
     // Already migrated, as the app's own database is by boot, so the open goes straight to the WAL switch.
@@ -236,8 +240,29 @@ describe('SqliteStorage under cross-process lock contention', () => {
     expect(await lock.exited).toBe(0);
   });
 
+  test('a write waits out a transaction another connection in this process holds, which a wait that blocks the thread never could', async () => {
+    sqlCacheTuning.sqliteBusyTimeoutMs = 5_000;
+    const entry = { value: 1, createdAt: 0 };
+    const dbPath = makeDbPath('same-process.sqlite');
+    const storage = makeStorage({ path: dbPath });
+    await storage.setItem('warm', entry);
+
+    // What an app does around an await: BEGIN, some work on the event loop, COMMIT.
+    const app = new Database(dbPath);
+    app.run('BEGIN IMMEDIATE');
+    setTimeout(() => app.run('COMMIT'), 150);
+    try {
+      const started = performance.now();
+      await storage.setItem('k', entry);
+      expect(performance.now() - started).toBeGreaterThanOrEqual(100);
+      expect(await storage.getItem('k')).toEqual(entry);
+    } finally {
+      app.close();
+    }
+  });
+
   test('a file that still needs its tables fails fast behind another process holding the lock, without stalling for it', async () => {
-    sqlCacheTuning.sqliteInitBusyTimeoutMs = 200;
+    sqlClientTuning.sqliteInitBusyTimeoutMs = 200;
     sqlCacheTuning.unavailableCooldownMs = 300;
     const dbPath = makeDbPath('unmigrated.sqlite');
     await queryDb(dbPath, 'CREATE TABLE seed_check (x integer)');
@@ -257,8 +282,8 @@ describe('SqliteStorage under cross-process lock contention', () => {
 
   test('separate processes cold-booting on a brand-new file all succeed', async () => {
     const dbPath = makeDbPath('cold-boot.sqlite');
-    const script = `const { SqliteStorage } = await import(process.argv[1]);
-      const storage = new SqliteStorage({ storage: { type: 'sqlite', path: process.argv[2] }, purgeInterval: 0 });
+    const script = `const { SqlStorage } = await import(process.argv[1]);
+      const storage = new SqlStorage({ storage: { type: 'sqlite', path: process.argv[2] }, purgeInterval: 0 });
       try {
         await storage.setItem('k' + process.argv[3], { value: process.argv[3], createdAt: 0 });
         process.stdout.write('ok');

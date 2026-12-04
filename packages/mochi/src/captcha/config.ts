@@ -29,10 +29,6 @@ export const DEFAULT_CAPTCHA_BITS = 19;
 
 export function resolveCaptchaOptions(opts: MochiCaptchaOptions | undefined): ResolvedCaptchaOptions {
   const o = opts ?? {};
-  // Ignoring a removed option would quietly move nonces to another place, which for replay protection is worth a boot error.
-  if ('store' in o || 'storePath' in o) {
-    throw new Error("Captcha: the `store` and `storePath` options were removed. Use `storage` instead: a `{ type, path | url }` database, `'memory'`, or your own NonceStore.");
-  }
   // Filtered before validating, so a filter can't smuggle past the bounds.
   const bits = applyFilter('captcha:bits', o.bits ?? DEFAULT_CAPTCHA_BITS, { options: o, configured: o.bits !== undefined });
   if (!Number.isInteger(bits) || bits < 1 || bits > 32) {

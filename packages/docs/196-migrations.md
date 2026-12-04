@@ -60,10 +60,10 @@ One block per version: every breaking change, who it affects, and what to do abo
 
 ### Nonce storage
 
-    captcha: { store: 'sqlite', storePath: '.db/nonces.sqlite' }          ← now throws
+    captcha: { store: 'sqlite', storePath: '.db/nonces.sqlite' }          ← now ignored
     captcha: { storage: { type: 'sqlite', path: '.db/nonces.sqlite' } }
 
-- `captcha.store` and `captcha.storePath` are gone, and Mochi throws the first time captcha is used while either is set. Replace `store: 'sqlite'` with `storage: { type: 'sqlite', path }` (the old default path was `.mochi/captcha-nonces.sqlite`), `store: 'memory'` with `storage: 'memory'`, and a custom store object with `storage: yourStore`.
+- `captcha.store` and `captcha.storePath` are gone. TypeScript reports them, but at runtime they are ignored: nonces then go to the app's `storage` database, or to memory when the app has none, which gives no replay protection across a restart or several instances. Replace `store: 'sqlite'` with `storage: { type: 'sqlite', path }` (the old default path was `.mochi/captcha-nonces.sqlite`), `store: 'memory'` with `storage: 'memory'`, and a custom store object with `storage: yourStore`.
 - Spent nonces now live in a `mochi_captcha_nonces` table, so a nonce file from an earlier version is not read: a token spent just before the upgrade can be replayed until it expires (`maxAgeMs`, 15 minutes by default). No action needed; upgrade at a quiet moment if that window matters.
 - `SqliteNonceStore` is no longer exported. Set `captcha.storage` instead of constructing a store, or use `SqlNonceStore({ type: 'sqlite', path })`, whose `consume()` returns a promise.
 

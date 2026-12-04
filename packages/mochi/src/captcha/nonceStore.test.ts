@@ -3,9 +3,11 @@ import { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { MemoryNonceStore, SqlNonceStore, nonceStoreTuning } from './nonceStore';
+import { SqlStorage } from '../cache/cache-storage';
 import { startTestPostgres, type TestPostgres } from '../__fixtures__/postgres/startTestPostgres';
 import { startTcpProxy } from '../__fixtures__/postgres/tcpProxy';
 import type { MochiStorage } from '../migrations/storage';
+import { sqlClientStats, sqlClientTuning } from '../utils/sqlClient';
 
 const dir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-nonce-test-'));
 
@@ -123,6 +125,37 @@ describe('SqlNonceStore (sqlite)', () => {
     }
   });
 
+  test("leaves the database's journal mode alone, and shares one connection with a cache storage that switches it to WAL", async () => {
+    const file = path.join(dir, 'shared.sqlite');
+    const storage: MochiStorage = { type: 'sqlite', path: file };
+    const journalMode = () => {
+      const db = new Database(file, { readonly: true });
+      const { journal_mode } = db.query('PRAGMA journal_mode').get() as { journal_mode: string };
+      db.close();
+      return journal_mode;
+    };
+    const before = sqlClientStats();
+    const store = sqlStore(storage);
+    expect(await store.consume('a', future())).toBe(true);
+    expect(journalMode()).toBe('delete');
+
+    const cache = new SqlStorage({ storage: { type: 'sqlite', path: file }, purgeInterval: 0 });
+    try {
+      await cache.setItem('k', { value: 1, createdAt: 0 });
+      expect(journalMode()).toBe('wal');
+      expect(sqlClientStats()).toEqual({ clients: before.clients + 1, references: before.references + 2 });
+      expect(await store.consume('a', future())).toBe(false);
+      expect(await store.consume('b', future())).toBe(true);
+      expect(await cache.getItem('k')).toEqual({ value: 1, createdAt: 0 });
+    } finally {
+      await cache.dispose();
+    }
+    expect(sqlClientStats()).toEqual({ clients: before.clients + 1, references: before.references + 1 });
+    expect(await store.consume('b', future())).toBe(false);
+    await store.close();
+    expect(sqlClientStats()).toEqual(before);
+  });
+
   test("gets its table from the framework's internal migrations, applied to the file before first use", async () => {
     const file = path.join(dir, 'schema.sqlite');
     await sqlStore({ type: 'sqlite', path: file }).consume('a', future());
@@ -179,6 +212,32 @@ describe('SqlNonceStore (postgres)', () => {
       await store.close();
       proxy.close();
     }
+  });
+
+  test('shares one connection pool with a cache storage on the same database', async () => {
+    const proxy = startTcpProxy(pg.port);
+    const storage = { type: 'postgres', url: `postgres://postgres:postgres@127.0.0.1:${proxy.port}/postgres` } as const;
+    const before = sqlClientStats();
+    const store = sqlStore(storage);
+    const cache = new SqlStorage({ storage, namespace: 'nonce-sharing', purgeInterval: 0 });
+    try {
+      expect(await store.consume('first', future())).toBe(true);
+      const results = await Promise.all([
+        ...Array.from({ length: 20 }, (_, i) => store.consume(`shared-${i}`, future())),
+        ...Array.from({ length: 20 }, (_, i) => cache.setItem(`k${i}`, { value: i, createdAt: 0 })),
+      ]);
+      expect(results.filter((consumed) => consumed === true)).toHaveLength(20);
+      expect(sqlClientStats()).toEqual({ clients: before.clients + 1, references: before.references + 2 });
+      // Each with a pool of its own would have opened more between them.
+      expect(proxy.open()).toBeLessThanOrEqual(sqlClientTuning.poolMax);
+      // The pool the nonce store opened is the one the cache joined: nothing but it and the migration run's own connection was ever opened.
+      expect(proxy.accepted()).toBeLessThanOrEqual(sqlClientTuning.poolMax + 1);
+    } finally {
+      await cache.dispose();
+      await store.close();
+      proxy.close();
+    }
+    expect(sqlClientStats()).toEqual(before);
   });
 
   test('an expired nonce is pruned and consumable again', async () => {
