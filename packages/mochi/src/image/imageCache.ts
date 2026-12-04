@@ -163,7 +163,8 @@ export class ImageCache {
     // owns, reporting variants and originals separately, with `maxAge >= maxTimeToLive` so a servable entry survives.
     // A caller-supplied `storage` keeps its own eviction policy, and driving it from here puts every backend on that one
     // schedule. `offloadBinary` is on because image bytes are the large-binary case blob offloading exists for.
-    this.storage = options.storage ?? new FileStorage({ directory: options.cacheDir, maxAge: options.maxTimeToLive, purgeInterval: 0, offloadBinary: true });
+    // `timeToEvict: 0` (never serve from cache) stays valid for images, while FileStorage itself refuses a zero maxAge.
+    this.storage = options.storage ?? new FileStorage({ directory: options.cacheDir, maxAge: Math.max(options.maxTimeToLive, 1), purgeInterval: 0, offloadBinary: true });
     // A regen (fetch upstream → decode → resize) holds the per-key coalescing lock only briefly, so a 60s timeout makes
     // a hung upstream fail fast instead of parking every waiter until the far larger default. The cache dir is shared
     // across load-balanced processes, so `crossProcessInflight` lets an advisory marker — leased to that same 60s — save

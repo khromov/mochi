@@ -421,6 +421,30 @@ describe('MochiCache with SqliteStorage (SWR & cross-process inflight)', () => {
 });
 
 describe('SqliteStorage values and keys match FileStorage', () => {
+  test('a Date, or any value with toJSON, is stored as JSON.stringify would store it', async () => {
+    class Money {
+      constructor(private readonly cents: number) {}
+      toJSON(): string {
+        return `${this.cents / 100} EUR`;
+      }
+    }
+    const storage = makeStorage();
+    await storage.setItem('k', {
+      at: new Date(0),
+      url: new URL('https://example.com/a?b=1'),
+      price: new Money(1250),
+      list: [new Date(1)],
+      bytes: Buffer.from('hi'),
+    });
+    expect(await storage.getItem('k')).toEqual({
+      at: '1970-01-01T00:00:00.000Z',
+      url: 'https://example.com/a?b=1',
+      price: '12.5 EUR',
+      list: ['1970-01-01T00:00:00.001Z'],
+      bytes: new Uint8Array([104, 105]),
+    });
+  });
+
   test('a Uint8Array inside a class instance round-trips exactly as on FileStorage', async () => {
     class Asset {
       constructor(
