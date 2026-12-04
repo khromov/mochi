@@ -8,6 +8,8 @@ export interface PostgresTarget {
   options: PostgresConnectionOptions;
   /** Canonical identity: URLs with the same key reach the same database with the same credentials and parameters. */
   key: string;
+  /** The host the URL names, lower-cased; empty when it names none, as a socket URL does. */
+  host: string;
 }
 
 // libpq's socket form (`postgres://user@/db?host=/dir`) has no host, which `URL` rejects once credentials are present.
@@ -43,7 +45,7 @@ export function parsePostgresUrl(rawUrl: string): PostgresTarget {
   const url = rawUrl.trim();
   const result = parse(url);
   if (!result) {
-    return { options: { url }, key: `postgres:${url}` };
+    return { options: { url }, key: `postgres:${url}`, host: '' };
   }
   const { parsed, hostname } = result;
   const options: PostgresConnectionOptions = { url };
@@ -56,5 +58,5 @@ export function parsePostgresUrl(rawUrl: string): PostgresTarget {
   const auth = `${encodeURIComponent(decode(parsed.username))}:${encodeURIComponent(decode(parsed.password))}`;
   // The port is kept as written: a URL without one takes `$PGPORT`, so it is not the same target as an explicit 5432.
   const key = `postgres://${auth}@${hostname.toLowerCase()}:${parsed.port}/${encodeURIComponent(database)}${query ? `?${query}` : ''}`;
-  return { options, key };
+  return { options, key, host: hostname.toLowerCase() };
 }

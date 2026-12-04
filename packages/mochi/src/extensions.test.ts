@@ -282,6 +282,28 @@ describe('new extension points', () => {
     expect(applyFilter('captcha:solveBudgetMs', 60_000, { options: {}, bits: 19 })).toBe(60_000);
   });
 
+  test('the cache filters return their defaults unchanged when no filter is registered', () => {
+    expect(applyFilter('cache:postgresPoolSize', 4, { host: 'db.internal', database: 'app' })).toBe(4);
+    expect(applyFilter('cache:statementTimeoutMs', 5_000, { storage: 'postgres' })).toBe(5_000);
+    expect(applyFilter('cache:cooldownMs', 1_000, { storage: 'sqlite', reason: 'busy' })).toBe(1_000);
+  });
+
+  test('the cache filters can change a limit for one database, storage or reason only', () => {
+    initExtensions({
+      filters: {
+        'cache:postgresPoolSize': (size, { database }) => (database === 'analytics' ? 2 : size),
+        'cache:statementTimeoutMs': (ms, { storage }) => (storage === 'postgres' ? 500 : ms),
+        'cache:cooldownMs': (ms, { reason }) => (reason === 'busy' ? 0 : ms),
+      },
+    });
+    expect(applyFilter('cache:postgresPoolSize', 4, { host: 'db.internal', database: 'analytics' })).toBe(2);
+    expect(applyFilter('cache:postgresPoolSize', 4, { host: 'db.internal', database: 'app' })).toBe(4);
+    expect(applyFilter('cache:statementTimeoutMs', 5_000, { storage: 'postgres' })).toBe(500);
+    expect(applyFilter('cache:statementTimeoutMs', 250, { storage: 'sqlite' })).toBe(250);
+    expect(applyFilter('cache:cooldownMs', 1_000, { storage: 'sqlite', reason: 'busy' })).toBe(0);
+    expect(applyFilter('cache:cooldownMs', 5_000, { storage: 'sqlite', reason: 'unavailable' })).toBe(5_000);
+  });
+
   test('queue:expireInSeconds returns the default unchanged when no filter registered', () => {
     expect(applyFilter('queue:expireInSeconds', 900, { queue: 'emails', explicit: false })).toBe(900);
   });
