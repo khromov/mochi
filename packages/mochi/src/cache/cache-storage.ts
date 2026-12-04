@@ -2,6 +2,7 @@ import { mkdirSync, rmSync, type Dirent } from 'node:fs';
 import { mkdir, open, readdir, rename, rm, stat, unlink, type FileHandle } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import type { Storage, SweepOptions, SweepResult } from './cache';
+import { assertMaxAge, assertPurgeInterval, assertPurgeOnInit, clampTimerMs, jsonForm } from './storage-common';
 import { mochiEvents } from '../events';
 import { registerPressureResponder } from '../runtime/memoryPressure';
 import { pinGlobal } from '../utils/globalState';
@@ -101,9 +102,15 @@ export class MemoryStorage implements Storage {
   readonly pressureLabel = 'MemoryStorage';
 
   constructor(options: MemoryStorageOptions = {}) {
+    if (options.maxAge !== undefined) {
+      assertMaxAge('MemoryStorage', options.maxAge);
+    }
+    if (options.purgeInterval !== undefined) {
+      assertPurgeInterval('MemoryStorage', options.purgeInterval);
+    }
     this.maxAge = options.maxAge;
     if (options.purgeInterval && options.purgeInterval > 0) {
-      this.startSweeper(options.purgeInterval);
+      this.startSweeper(clampTimerMs(options.purgeInterval));
     }
     // This is the backend that actually holds bytes in RAM, so it is the one the OS low-memory signal drains.
     registerPressureResponder(this);
@@ -296,8 +303,15 @@ export class FileStorage implements Storage {
   private sweepOwner?: SweeperOwner;
 
   constructor(options: FileStorageOptions) {
+    const maxAge = options.maxAge ?? 600_000;
+    const purgeInterval = options.purgeInterval ?? 60_000;
+    // Checked before `purgeOnInit` runs, so a mistyped option cannot cost the directory's contents.
+    assertMaxAge('FileStorage', maxAge);
+    assertPurgeInterval('FileStorage', purgeInterval);
+    assertPurgeOnInit('FileStorage', options.purgeOnInit);
+
     this.directory = options.directory;
-    this.maxAge = options.maxAge ?? 600_000;
+    this.maxAge = maxAge;
     this.offloadBinary = options.offloadBinary ?? false;
 
     if (options.purgeOnInit) {
@@ -305,9 +319,8 @@ export class FileStorage implements Storage {
     }
     mkdirSync(this.directory, { recursive: true });
 
-    const purgeInterval = options.purgeInterval ?? 60_000;
     if (purgeInterval > 0) {
-      this.startSweeper(purgeInterval);
+      this.startSweeper(clampTimerMs(purgeInterval));
     }
   }
 
@@ -569,17 +582,18 @@ export class FileStorage implements Storage {
         return { __mochiBlob: relPath, bytes: value.bytes } satisfies BlobPointer;
       }
     }
-    if (Array.isArray(value)) {
-      return value.map((v) => this.encodeBlobs(v, hash, blobs));
+    const json = jsonForm(value);
+    if (Array.isArray(json)) {
+      return json.map((v) => this.encodeBlobs(v, hash, blobs));
     }
-    if (value !== null && typeof value === 'object') {
+    if (json !== null && typeof json === 'object') {
       const out: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      for (const [k, v] of Object.entries(json as Record<string, unknown>)) {
         Object.defineProperty(out, k, { value: this.encodeBlobs(v, hash, blobs), enumerable: true, writable: true, configurable: true });
       }
       return out;
     }
-    return value;
+    return json;
   }
 
   // Inverse of `encodeBlobs`: turn on-disk pointers back into lazy BlobRefs and

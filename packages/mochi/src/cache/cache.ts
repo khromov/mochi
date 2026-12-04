@@ -35,8 +35,13 @@ export interface Storage {
   sweep?(now?: number, options?: SweepOptions): SweepResult | Promise<SweepResult>;
   /** Optional entry count, for observability (e.g. the dev debug bar). `FileStorage` and `MemoryStorage` both implement it. */
   count?(): number | Promise<number>;
-  /** Optional list of all stored keys, for observability (e.g. the dev debug bar). `FileStorage` and `MemoryStorage` both implement it. */
+  /** Optional list of all stored keys, in no particular order, for observability (e.g. the dev debug bar). `FileStorage` and `MemoryStorage` both implement it. */
   keys?(): string[] | Promise<string[]>;
+  /**
+   * Optional teardown, to be awaited. Every built-in storage stops its background sweep; `SqliteStorage` and
+   * `PostgresStorage` also release their database client and reject calls made afterwards.
+   */
+  dispose?(): void | Promise<void>;
 }
 
 export interface MochiCacheOptions {

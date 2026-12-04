@@ -134,7 +134,9 @@ A run that throws settles it like any other, so a failing upstream can't leave i
 
 Four storage backends ship with the framework: `MemoryStorage` (the default), `FileStorage`, and, since 0.10.0, [`SqliteStorage` and `PostgresStorage`](#sqlite-and-postgres-storage). Any other backend — for example Redis — needs a `storage` you write yourself, implementing `getItem` / `setItem` / `removeItem` / `clear`. Those methods may be synchronous or `async`. The cache awaits every call. When a custom backend needs a string or buffer, supply `serialize` / `deserialize` — for example `serialize: JSON.stringify, deserialize: JSON.parse`.
 
-The default `MemoryStorage` accepts `{ maxAge, purgeInterval }` for age-based eviction. With no options it never evicts.
+The default `MemoryStorage` accepts `{ maxAge, purgeInterval }` for age-based eviction. With no options it never evicts. It keeps the object you cached, not a copy, so a `Date` or a class instance survives and changing a value you fetched changes the cached one. Treat cached values as read-only, and keep them JSON-shaped if you may move to a persistent storage later.
+
+Every built-in storage checks its options when it is constructed: `maxAge` must be a positive number (`Infinity` for "never"), and `purgeInterval` a finite number. Each also has a `dispose()` to call when the storage is no longer needed; always `await` it. On `MemoryStorage` and `FileStorage` it only stops the background sweep. A disposed `SqliteStorage` or `PostgresStorage` has released its database client and rejects further calls.
 
 See [Persistence](/docs/persistence/) for how cache storage compares to the other stateful subsystems.
 
@@ -171,7 +173,7 @@ Only one background sweeper runs per cache directory per process. A new `FileSto
 
 <Callout type="warning">
 
-**Keep `maxAge` at or above `maxTimeToLive`.** The sweep deletes files past `maxAge`. Set it lower and the sweeper removes entries the cache still wants to serve stale, turning a fast stale read into a blocking recompute. Values must be JSON-serializable (no `Date`, `Map`, `BigInt`, or `undefined` round-trip).
+**Keep `maxAge` at or above `maxTimeToLive`.** The sweep deletes files past `maxAge`. Set it lower and the sweeper removes entries the cache still wants to serve stale, turning a fast stale read into a blocking recompute.
 
 </Callout>
 
@@ -180,6 +182,8 @@ Only one background sweeper runs per cache directory per process. A new `FileSto
 **In-flight de-duplication is per-server.** Concurrent calls for the same key on one instance share a single `fn` invocation. With multiple instances behind a shared backend, each instance de-duplicates only its own requests, so on a cold key every instance may run `fn` once and race to write the same entry. The shared store keeps results consistent.
 
 </Callout>
+
+**Persistent storages keep values as JSON.** On `FileStorage`, `SqliteStorage` and `PostgresStorage` a `Date` reads back as its ISO string, a `Map` or `Set` as `{}`, a class instance as a plain object, and `undefined` fields are dropped. A `BigInt` or a circular value cannot be stored at all: the write fails, so the entry is never cached and a `cache:error` event fires on every call.
 
 If a `storage` call throws, the cache degrades instead of failing the request: a read error recomputes via `fn` (reported as a `miss`), a write error returns the freshly computed value uncached, and a `delete` error is re-thrown to the caller. Every case emits a `cache:error` event.
 
@@ -217,7 +221,7 @@ export const sharedFeedCache = new MochiCache({
 
 Multiple `MochiCache` instances can share one SQLite file or Postgres database by setting distinct `namespace` values — `clearItems()`, `count()`, `keys()`, `purgeOnInit`, and `sweep()` only affect that cache's namespace. Keys can be any string of any length, as with `FileStorage`.
 
-Values must be JSON-serializable: `Date`, `Map`, `BigInt`, and `undefined` do not round-trip. Only one background sweeper runs per `(database, namespace)` per process.
+Only one background sweeper runs per `(database, namespace)` per process.
 
 | Option          | Default           |                                                                              |
 | --------------- | ----------------- | ---------------------------------------------------------------------------- |

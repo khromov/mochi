@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import type { Storage, SweepOptions, SweepResult } from './cache';
 import { acquireSqlBackend, sqlCacheTuning, type OpKind, type SqlBackendHandle, type SqlOp, type SqlTarget } from './sql-backend';
+import { assertMaxAge, assertPurgeInterval, assertPurgeOnInit, clampTimerMs, jsonForm } from './storage-common';
 import { mochiEvents } from '../events';
 import { isValidStorage } from '../migrations/storage';
 import { isBuildingEntry } from '../utils/buildFlag';
@@ -14,8 +15,6 @@ interface SweeperOwner {
 
 const sweeperOwners = pinGlobal('__mochi_cache_sweeper_owners__', () => new Map<string, SweeperOwner>());
 
-// Signed 32-bit timer ceiling in Bun/Node; larger delays overflow `setInterval` and clamp to 1ms.
-const MAX_TIMER_MS = 2_147_483_647;
 const COMMON_OPTION_KEYS = new Set(['namespace', 'purgeOnInit', 'purgeInterval', 'maxAge']);
 
 interface InlineBinary {
@@ -40,17 +39,18 @@ function encodeInlineValue(value: unknown): unknown {
   if (value instanceof Uint8Array) {
     return { __mochiBinary: Buffer.from(value).toString('base64') } satisfies InlineBinary;
   }
-  if (Array.isArray(value)) {
-    return value.map(encodeInlineValue);
+  const json = jsonForm(value);
+  if (Array.isArray(json)) {
+    return json.map(encodeInlineValue);
   }
-  if (value !== null && typeof value === 'object') {
+  if (json !== null && typeof json === 'object') {
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) {
+    for (const [k, v] of Object.entries(json)) {
       Object.defineProperty(out, k, { value: encodeInlineValue(v), enumerable: true, writable: true, configurable: true });
     }
     return out;
   }
-  return value;
+  return json;
 }
 
 function decodeInlineValue(value: unknown): unknown {
@@ -149,22 +149,16 @@ abstract class SqlCacheStorage implements Storage {
       throw new Error(`${label}: namespace must be a non-empty string without null bytes.`);
     }
     const maxAge = options.maxAge ?? 600_000;
-    if (typeof maxAge !== 'number' || Number.isNaN(maxAge) || maxAge <= 0) {
-      throw new Error(`${label}: maxAge must be a positive number.`);
-    }
     const purgeInterval = options.purgeInterval ?? 60_000;
-    if (typeof purgeInterval !== 'number' || !Number.isFinite(purgeInterval)) {
-      throw new Error(`${label}: purgeInterval must be a finite number (or <= 0 to disable).`);
-    }
-    if (options.purgeOnInit !== undefined && typeof options.purgeOnInit !== 'boolean') {
-      throw new Error(`${label}: purgeOnInit must be a boolean.`);
-    }
+    assertMaxAge(label, maxAge);
+    assertPurgeInterval(label, purgeInterval);
+    assertPurgeOnInit(label, options.purgeOnInit);
 
     this.namespace = namespace;
     this.maxAge = maxAge;
     this.purgeOnInit = options.purgeOnInit ?? false;
     // Nothing ever expires with an infinite maxAge, so there is nothing to sweep.
-    this.sweepIntervalMs = purgeInterval > 0 && Number.isFinite(maxAge) ? Math.min(purgeInterval, MAX_TIMER_MS) : undefined;
+    this.sweepIntervalMs = purgeInterval > 0 && Number.isFinite(maxAge) ? clampTimerMs(purgeInterval) : undefined;
   }
 
   async getItem(key: string): Promise<unknown> {
