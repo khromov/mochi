@@ -234,7 +234,7 @@ Only one background sweeper runs per `(database, namespace)` per process.
 
 #### Schema
 
-The `mochi_cache` table is part of Mochi's [internal migrations](/docs/database-migrations/#how-migrations-work). `Mochi.serve({ storage })` applies them when it boots, so a cache storage without a `storage` option of its own finds its table in the app's database. If there is no matching app database either (a `SqliteStorage` needs a SQLite one, a `PostgresStorage` a Postgres one), the first call fails with an error that says so.
+The `mochi_cache` table is part of Mochi's [internal migrations](/docs/database-migrations/#how-migrations-work). `Mochi.serve({ storage })` applies them when it boots, as does `Mochi.worker({ storage })`, so a cache storage without a `storage` option of its own finds its table in the app's database. If there is no matching app database either (a `SqliteStorage` needs a SQLite one, a `PostgresStorage` a Postgres one), the first call fails with an error that says so.
 
 A cache storage given its own `storage` applies the same internal migrations to that database before its first use. One that is only constructed never opens a database.
 

@@ -86,6 +86,14 @@ export function getCaptchaRuntime(): CaptchaRuntime {
   return runtime;
 }
 
+/** Release the nonce store's database handle on shutdown; the next use builds a new runtime. */
+export async function closeCaptchaRuntime(): Promise<void> {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const runtime = g[GLOBAL_KEY] as CaptchaRuntime | undefined;
+  delete g[GLOBAL_KEY];
+  await runtime?.store.close?.();
+}
+
 function createStore(storage: MochiStorage | 'memory' | NonceStore): NonceStore {
   if (storage === 'memory') {
     return new MemoryNonceStore();

@@ -139,7 +139,7 @@ import { createProtectionRuntime } from './protection/gate';
 import { resolveProtectionOptions, PROTECTION_SHELL_COMPONENT } from './protection/config';
 import { mintClearanceToken } from './protection/clearance';
 import { verifyCaptcha } from './captcha/captcha';
-import { getCaptchaRuntime } from './captcha/config';
+import { closeCaptchaRuntime, getCaptchaRuntime } from './captcha/config';
 
 const DEFAULT_HTML_SHELL = await Bun.file(new URL('./templates/default-shell.html', import.meta.url)).text();
 
@@ -2376,6 +2376,9 @@ async function runShutdown(signal?: NodeJS.Signals): Promise<void> {
     logger.error(`mochi:shutdown hook failed: ${err instanceof Error ? err.message : err}`);
   }
   await closeAllQueueResources();
+  await closeCaptchaRuntime().catch((err: unknown) => {
+    logger.warn(`Closing the captcha nonce store failed: ${err instanceof Error ? err.message : err}`);
+  });
   resetStartupMilestones();
   const stopEvent: MochiServerStopEvent = { reason: signal ? 'signal' : 'stop' };
   if (signal === 'SIGTERM' || signal === 'SIGINT') {

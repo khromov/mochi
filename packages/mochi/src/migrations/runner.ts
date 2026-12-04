@@ -16,6 +16,10 @@ export interface RunMigrationsOptions {
   dir: string;
   /** Migrations already in memory, used in place of the files in `dir`. */
   sources?: MochiMigrationSource[];
+  /** Closes the run's connection when aborted, which rejects the run, rolls back an open migration and frees the lock. */
+  signal?: AbortSignal;
+  /** SQLite only: how long a statement may wait for another process's write lock. Default 30s, which suits a boot but not a request. */
+  sqliteBusyTimeoutMs?: number;
   /** Tracking table name (default `'mochi_migrations'`). */
   table?: string;
   /** Log prefix distinguishing runs, e.g. `'app'` or `'mochi'`. */
@@ -57,8 +61,13 @@ export async function runMigrations(opts: RunMigrationsOptions): Promise<Applied
 
   const label = opts.label ? `${opts.label} ` : '';
   const dialect = dialectFor(opts.storage);
-  const sql = await dialect.open(opts.storage);
+  const sql = await dialect.open(opts.storage, { sqliteBusyTimeoutMs: opts.sqliteBusyTimeoutMs });
+  const abort = (): void => void sql.close({ timeout: 0 }).catch(() => {});
+  opts.signal?.addEventListener('abort', abort, { once: true });
   try {
+    if (opts.signal?.aborted) {
+      throw new Error(`${label}migrations were aborted before they started.`);
+    }
     // A database that is already up to date is only read: no lock and no DDL, so a warm boot needs no CREATE privilege
     // and works through a transaction-mode pooler, where the session lock below cannot be relied on.
     const existing = await dialect.existingTable(sql, table);
@@ -167,6 +176,7 @@ export async function runMigrations(opts: RunMigrationsOptions): Promise<Applied
       await unlock?.().catch((err) => logger.debug(`${label}migration unlock failed:`, err));
     }
   } finally {
+    opts.signal?.removeEventListener('abort', abort);
     await sql.close().catch((err) => logger.debug(`${label}migration connection close failed:`, err));
   }
 }

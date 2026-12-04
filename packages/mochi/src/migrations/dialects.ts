@@ -7,8 +7,13 @@ import type { MochiStorage } from './storage';
 /** Fixed key for the Postgres session-level advisory lock that serializes concurrent migration runs ('moch' in ASCII). */
 const MIGRATION_LOCK_KEY = 1836016488;
 
+export interface DialectOpenOptions {
+  /** SQLite only: how long a statement may wait, blocking the thread, for another process's write lock. */
+  sqliteBusyTimeoutMs?: number;
+}
+
 export interface MigrationDialect {
-  open(storage: MochiStorage): Promise<SQL>;
+  open(storage: MochiStorage, opts?: DialectOpenOptions): Promise<SQL>;
   /** Take a whole-run exclusive lock; returns the release function. */
   lock?(sql: SQL): Promise<() => Promise<void>>;
   /** The tracking table's identifier, as `ensureTable` returns it, when the table already exists; `null` otherwise. Reads only. */
@@ -70,12 +75,12 @@ const postgresDialect: MigrationDialect = {
 const sqliteDialect: MigrationDialect = {
   // No `lock`: cross-process SQLite runners rely on BEGIN IMMEDIATE per migration plus the in-transaction
   // already-applied re-checks in the runner, so a losing racer skips instead of re-running.
-  async open(storage) {
+  async open(storage, opts) {
     const resolved = path.resolve((storage as { path: string }).path.trim());
     // bun:sqlite won't create the parent directory.
     mkdirSync(path.dirname(resolved), { recursive: true });
     const sql = new SQL({ adapter: 'sqlite', filename: resolved });
-    await sql.unsafe('PRAGMA busy_timeout = 30000');
+    await sql.unsafe(`PRAGMA busy_timeout = ${Math.ceil(opts?.sqliteBusyTimeoutMs ?? 30_000)}`);
     return sql;
   },
   async existingTable(sql, table) {

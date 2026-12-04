@@ -2,8 +2,9 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { MemoryNonceStore, SqlNonceStore } from './nonceStore';
+import { MemoryNonceStore, SqlNonceStore, nonceStoreTuning } from './nonceStore';
 import { startTestPostgres, type TestPostgres } from '../__fixtures__/postgres/startTestPostgres';
+import { startTcpProxy } from '../__fixtures__/postgres/tcpProxy';
 import type { MochiStorage } from '../migrations/storage';
 
 const dir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-nonce-test-'));
@@ -104,6 +105,24 @@ describe('SqlNonceStore (sqlite)', () => {
     expect(plan).not.toContain('SCAN mochi_captcha_nonces');
   });
 
+  test('waits out a write transaction another connection in this process holds, instead of failing on it', async () => {
+    const file = path.join(dir, 'busy.sqlite');
+    const store = sqlStore({ type: 'sqlite', path: file });
+    expect(await store.consume('first', future())).toBe(true);
+
+    // What an app does around an await: BEGIN, some work on the event loop, COMMIT. A blocking wait could never
+    // outlast it, because the transaction needs the thread to finish.
+    const app = new Database(file);
+    app.run('BEGIN IMMEDIATE');
+    setTimeout(() => app.run('COMMIT'), 150);
+    try {
+      expect(await store.consume('second', future())).toBe(true);
+      expect(await store.consume('second', future())).toBe(false);
+    } finally {
+      app.close();
+    }
+  });
+
   test("gets its table from the framework's internal migrations, applied to the file before first use", async () => {
     const file = path.join(dir, 'schema.sqlite');
     await sqlStore({ type: 'sqlite', path: file }).consume('a', future());
@@ -129,6 +148,37 @@ describe('SqlNonceStore (postgres)', () => {
 
     const results = await Promise.all(Array.from({ length: 20 }, () => store.consume('b', future())));
     expect(results.filter(Boolean)).toHaveLength(1);
+  });
+
+  test('a token that never expires is still stored and refused the second time', async () => {
+    const store = sqlStore({ type: 'postgres', url: pg.url });
+    expect(await store.consume('forever', Number.POSITIVE_INFINITY)).toBe(true);
+    expect(await store.consume('forever', Number.POSITIVE_INFINITY)).toBe(false);
+  });
+
+  test('a database that stops answering rejects the consume at the statement limit, and a new client is used afterwards', async () => {
+    const defaults = { ...nonceStoreTuning };
+    nonceStoreTuning.statementTimeoutMs = 300;
+    const proxy = startTcpProxy(pg.port);
+    const store = sqlStore({ type: 'postgres', url: `postgres://postgres:postgres@127.0.0.1:${proxy.port}/postgres` });
+    try {
+      expect(await store.consume('before', future())).toBe(true);
+      const opened = proxy.accepted();
+
+      proxy.stallQueries(true);
+      const started = performance.now();
+      await expect(store.consume('during', future())).rejects.toThrow('statement exceeded 300ms');
+      expect(performance.now() - started).toBeLessThan(3_000);
+
+      proxy.stallQueries(false);
+      expect(await store.consume('after', future())).toBe(true);
+      expect(await store.consume('after', future())).toBe(false);
+      expect(proxy.accepted()).toBeGreaterThan(opened);
+    } finally {
+      Object.assign(nonceStoreTuning, defaults);
+      await store.close();
+      proxy.close();
+    }
   });
 
   test('an expired nonce is pruned and consumable again', async () => {

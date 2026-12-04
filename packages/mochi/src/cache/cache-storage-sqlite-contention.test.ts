@@ -236,6 +236,25 @@ describe('SqliteStorage under cross-process lock contention', () => {
     expect(await lock.exited).toBe(0);
   });
 
+  test('a file that still needs its tables fails fast behind another process holding the lock, without stalling for it', async () => {
+    sqlCacheTuning.sqliteInitBusyTimeoutMs = 200;
+    sqlCacheTuning.unavailableCooldownMs = 300;
+    const dbPath = makeDbPath('unmigrated.sqlite');
+    await queryDb(dbPath, 'CREATE TABLE seed_check (x integer)');
+
+    const lock = await holdWriteLock(dbPath, 1_500);
+    const storage = makeStorage({ path: dbPath });
+    const started = performance.now();
+    await expect(storage.setItem('k', { value: 1, createdAt: 0 })).rejects.toThrow(/locked|busy/i);
+    // The migration runner's own wait is thirty seconds, which would sit out the whole lock on the only thread.
+    expect(performance.now() - started).toBeLessThan(1_200);
+
+    expect(await lock.exited).toBe(0);
+    await wait(350);
+    await storage.setItem('k', { value: 1, createdAt: 0 });
+    expect(await storage.getItem('k')).toEqual({ value: 1, createdAt: 0 });
+  });
+
   test('separate processes cold-booting on a brand-new file all succeed', async () => {
     const dbPath = makeDbPath('cold-boot.sqlite');
     const script = `const { SqliteStorage } = await import(process.argv[1]);

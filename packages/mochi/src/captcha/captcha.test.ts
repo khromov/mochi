@@ -1,11 +1,11 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { mintCaptcha, verifyCaptcha, consumeCaptcha, solveCaptcha } from './captcha';
 import { CAPTCHA_STEPS, chainInput, powInput, leadingZeroBits, sha256Hex, solvePowSlice } from './pow';
-import { DEFAULT_CAPTCHA_BITS, DEFAULT_CAPTCHA_DRIFT_ALLOWANCE_MS, getCaptchaRuntime } from './config';
+import { DEFAULT_CAPTCHA_BITS, DEFAULT_CAPTCHA_DRIFT_ALLOWANCE_MS, closeCaptchaRuntime, getCaptchaRuntime } from './config';
 import { MemoryNonceStore, type SqlNonceStore } from './nonceStore';
 import { DEFAULT_CAPTCHA_SOLVE_BUDGET_MS } from './pow';
 import { encryptPayload, decryptPayload } from '../islands/payloadCrypto';
@@ -263,7 +263,7 @@ describe('clock-drift allowance', () => {
     const out = { iat: 0 };
     const first = await verifyAged(10_000, out);
     expect(first.ok).toBe(true);
-    expect(first.ok && first.expiresAt).toBe(out.iat + 1000 + DEFAULT_CAPTCHA_DRIFT_ALLOWANCE_MS);
+    expect(first.ok && first.expiresAt).toBe(out.iat + 1000 + 2 * DEFAULT_CAPTCHA_DRIFT_ALLOWANCE_MS);
     expect(first.ok && first.expiresAt > Date.now()).toBe(true);
     expect((await verifyAged(10_000, out)).ok).toBe(true); // different nonce, unaffected
 
@@ -453,6 +453,33 @@ describe('replay protection', () => {
       expect((await verifyCaptcha(fields(solveCaptcha(mintCaptcha())))).ok).toBe(true);
       expect(getCaptchaRuntime().store).toBeInstanceOf(MemoryNonceStore);
       expect(nonces()).toBe(1);
+    } finally {
+      rmSync(path.dirname(file), { recursive: true, force: true });
+    }
+  });
+
+  test('a nonce spent on one instance is not forgotten by another whose clock runs ahead within the drift allowance', async () => {
+    const file = path.join(mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-captcha-test-')), 'shared.sqlite');
+    try {
+      installConfig({ bits: 8, minAgeMs: 0, maxAgeMs: 1000, storage: { type: 'sqlite', path: file } });
+      // Minted 15s ago: past maxAgeMs, still inside the drift allowance, so this instance accepts it.
+      const token = sealToken({ iat: Date.now() - 15_000 });
+      const solved = fields({ captcha_token: token, captcha_pow: powFor(token, 8, true) });
+      expect((await verifyCaptcha(solved)).ok).toBe(true);
+
+      // An instance sharing the database, 20s ahead, consumes an unrelated nonce and prunes with its own clock.
+      const store = getCaptchaRuntime().store as SqlNonceStore;
+      const ahead = Date.now() + 20_000;
+      const clock = spyOn(Date, 'now').mockReturnValue(ahead);
+      try {
+        expect(await store.consume('unrelated', ahead + 60_000)).toBe(true);
+      } finally {
+        clock.mockRestore();
+      }
+
+      expect(await verifyCaptcha(solved)).toMatchObject({ ok: false, reason: 'replay' });
+      await closeCaptchaRuntime();
+      expect((globalThis as unknown as Record<string, unknown>)[GLOBAL_RUNTIME_KEY]).toBeUndefined();
     } finally {
       rmSync(path.dirname(file), { recursive: true, force: true });
     }

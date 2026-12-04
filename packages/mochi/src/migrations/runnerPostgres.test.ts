@@ -3,8 +3,9 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { startTestPostgres, type TestPostgres } from '../__fixtures__/postgres/startTestPostgres';
-import { startStartupCapture } from '../__fixtures__/postgres/tcpProxy';
+import { startStartupCapture, startTcpProxy } from '../__fixtures__/postgres/tcpProxy';
 import { runMigrations as migrate } from './runner';
+import { ensureInternalMigrations } from './startup';
 
 const root = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-migrate-pg-'));
 let pg: TestPostgres;
@@ -200,5 +201,40 @@ describe('runMigrations (postgres)', () => {
     await migrate({ storage: { type: 'postgres', url: pg.url }, dir });
     const locks = await pg.query<{ n: number }>("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory'");
     expect(locks.rows[0]!.n).toBe(0);
+  });
+});
+
+describe('ensureInternalMigrations with a deadline (postgres)', () => {
+  const INTERNAL = ['1_mochi_cache.sql', '2_mochi_captcha_nonces.sql'];
+
+  test('a run that stalls is ended at the deadline, so the next call starts a fresh one instead of waiting on it', async () => {
+    const proxy = startTcpProxy(pg.port);
+    const storage = { type: 'postgres', url: `postgres://postgres:postgres@127.0.0.1:${proxy.port}/postgres` } as const;
+    try {
+      proxy.stallQueries(true);
+      await expect(ensureInternalMigrations(storage, { timeoutMs: 300 })).rejects.toThrow('did not finish within 300ms');
+
+      // The stalled connection never answers again; only a run on a new connection can finish.
+      proxy.silence();
+      proxy.stallQueries(false);
+      expect((await ensureInternalMigrations(storage, { timeoutMs: 2_000 })).map((m) => m.filename)).toEqual(INTERNAL);
+    } finally {
+      proxy.close();
+    }
+  });
+
+  test('a run that boot started is not ended by a later caller with a deadline', async () => {
+    const proxy = startTcpProxy(pg.port);
+    const storage = { type: 'postgres', url: `postgres://postgres:postgres@127.0.0.1:${proxy.port}/postgres` } as const;
+    try {
+      proxy.stallQueries(true);
+      const boot = ensureInternalMigrations(storage);
+      await expect(ensureInternalMigrations(storage, { timeoutMs: 200 })).rejects.toThrow('did not finish within 200ms');
+
+      proxy.stallQueries(false);
+      expect((await boot).map((m) => m.filename)).toEqual(INTERNAL);
+    } finally {
+      proxy.close();
+    }
   });
 });

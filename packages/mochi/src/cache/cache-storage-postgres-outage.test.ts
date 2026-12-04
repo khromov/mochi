@@ -122,6 +122,24 @@ describe('PostgresStorage when the database misbehaves', () => {
     await expect(storage.getItem('k')).rejects.toThrow("The 'cache:postgresPoolSize' filter must return a whole number of connections, 1 or more, but returned 0.");
   });
 
+  test('a server that accepts the connection and then answers nothing fails the first use at the open limit', async () => {
+    sqlCacheTuning.initTimeoutMs = 500;
+    sqlCacheTuning.unavailableCooldownMs = 500;
+    const { proxy, url } = makeProxy();
+    const storage = makeStorage({ url });
+    proxy.stallQueries(true);
+
+    const started = performance.now();
+    await expect(storage.getItem('k')).rejects.toThrow('opening the database exceeded 500ms');
+    // Without a limit on the whole open, this call would never come back.
+    expect(performance.now() - started).toBeLessThan(3_000);
+
+    proxy.stallQueries(false);
+    await wait(600);
+    await storage.setItem('k', { value: 1, createdAt: 0 });
+    expect(await storage.getItem('k')).toEqual({ value: 1, createdAt: 0 });
+  });
+
   test('connections that go silent are replaced, so the cache recovers as soon as new ones are answered', async () => {
     sqlCacheTuning.queryTimeoutMs = 300;
     sqlCacheTuning.unavailableCooldownMs = 500;

@@ -143,7 +143,7 @@ export type { MochiCronJob, MochiCronHandler, MochiCronRun, MochiCronOptions, Mo
 export { runMigrations } from './migrations/runner';
 export { loadMigrationFiles } from './migrations/loadMigrationFiles';
 export type { RunMigrationsOptions, AppliedMigration } from './migrations/runner';
-export type { MochiMigrationFile } from './migrations/loadMigrationFiles';
+export type { MochiMigrationFile, MochiMigrationSource } from './migrations/loadMigrationFiles';
 export type { MochiStorage, MochiSqliteStorage, MochiPostgresStorage } from './migrations/storage';
 export { json, error, apiError, MochiHttpError } from './utils';
 export { trailingSlashIt } from './runtime/trailingSlash';

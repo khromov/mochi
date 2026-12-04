@@ -693,20 +693,18 @@ describe('SqliteStorage schema', () => {
 });
 
 describe('SqliteStorage default database', () => {
-  const GLOBAL_CONFIG_KEY = '__mochi_config__';
-  const installStorage = (storage: unknown) => {
-    (globalThis as unknown as Record<string, unknown>)[GLOBAL_CONFIG_KEY] = { options: { storage }, secretKey: Buffer.alloc(32) };
-  };
+  // What Mochi.serve({ storage }) and Mochi.worker({ storage }) record at boot.
+  const appStorageSlot = pinGlobal<{ storage?: unknown }>('__mochi_app_storage__', () => ({}));
   afterEach(() => {
-    delete (globalThis as unknown as Record<string, unknown>)[GLOBAL_CONFIG_KEY];
+    appStorageSlot.storage = undefined;
   });
 
-  test('without a storage of its own it uses the Mochi.serve({ storage }) database, read when first used', async () => {
+  test("without a storage of its own it uses the app's database, read when first used", async () => {
     const dbPath = makeDbPath('app.sqlite');
     // Constructed before the app's storage is known, as a module-scope cache is.
     const storage = new SqliteStorage({ purgeInterval: 0 });
     created.push(storage);
-    installStorage({ type: 'sqlite', path: dbPath });
+    await runStartupMigrations({ type: 'sqlite', path: dbPath });
     await storage.setItem('k', { value: 1, createdAt: 0 });
     expect(await queryDb<{ n: number }>(dbPath, 'SELECT count(*) AS n FROM mochi_cache')).toEqual([{ n: 1 }]);
 
@@ -721,11 +719,26 @@ describe('SqliteStorage default database', () => {
   test('with neither its own storage nor a usable app storage it fails on first use, saying why', async () => {
     const orphan = new SqliteStorage({ purgeInterval: 0 });
     created.push(orphan);
-    await expect(orphan.getItem('k')).rejects.toThrow('SqliteStorage: no `storage` was given, and there is no `Mochi.serve({ storage })` database to default to.');
+    await expect(orphan.getItem('k')).rejects.toThrow(
+      'SqliteStorage: no `storage` was given, and neither `Mochi.serve()` nor `Mochi.worker()` has a `storage` database to default to.',
+    );
 
-    installStorage({ type: 'postgres', url: 'postgres://localhost/app' });
+    appStorageSlot.storage = { type: 'postgres', url: 'postgres://localhost/app' };
     const mismatched = new SqliteStorage({ purgeInterval: 0 });
     created.push(mismatched);
-    await expect(mismatched.getItem('k')).rejects.toThrow('the `Mochi.serve({ storage })` database is Postgres, not SQLite');
+    await expect(mismatched.getItem('k')).rejects.toThrow("the app's `storage` database is Postgres, not SQLite");
+  });
+
+  test('a storage first used before the app has a database still starts its sweeper once it has one', async () => {
+    const storage = new SqliteStorage({ maxAge: 5, purgeInterval: 20 });
+    created.push(storage);
+    await expect(storage.getItem('early')).rejects.toThrow(/no `storage` was given/);
+
+    await runStartupMigrations({ type: 'sqlite', path: makeDbPath('late.sqlite') });
+    await storage.setItem('ephemeral', { value: 1, createdAt: 0 });
+    for (let i = 0; i < 200 && (await storage.getItem('ephemeral')) !== null; i++) {
+      await wait(10);
+    }
+    expect(await storage.getItem('ephemeral')).toBeNull();
   });
 });

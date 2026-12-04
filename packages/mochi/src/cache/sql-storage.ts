@@ -4,7 +4,7 @@ import { acquireSqlBackend, sqlCacheTuning, type OpKind, type SqlBackendHandle, 
 import { assertMaxAge, assertPurgeInterval, assertPurgeOnInit, clampTimerMs, jsonForm } from './storage-common';
 import { mochiEvents } from '../events';
 import { isValidStorage, type MochiStorage } from '../migrations/storage';
-import { getMochiConfig } from '../mochiConfig';
+import { getAppStorage } from '../migrations/startup';
 import { isBuildingEntry } from '../utils/buildFlag';
 import { pinGlobal } from '../utils/globalState';
 import { logger } from '../utils/log';
@@ -133,17 +133,12 @@ const STORAGE_NAMES = { sqlite: 'SQLite', postgres: 'Postgres' } as const;
 
 // Read on first use rather than in a constructor, which usually runs at module scope before `Mochi.serve()` has set it.
 function appStorage<T extends MochiStorage['type']>(label: string, type: T): Extract<MochiStorage, { type: T }> {
-  let storage: MochiStorage | undefined;
-  try {
-    storage = getMochiConfig().options.storage;
-  } catch {
-    storage = undefined;
-  }
+  const storage = getAppStorage();
   if (!storage) {
-    throw new Error(`${label}: no \`storage\` was given, and there is no \`Mochi.serve({ storage })\` database to default to.`);
+    throw new Error(`${label}: no \`storage\` was given, and neither \`Mochi.serve()\` nor \`Mochi.worker()\` has a \`storage\` database to default to.`);
   }
   if (storage.type !== type) {
-    throw new Error(`${label}: no \`storage\` was given, and the \`Mochi.serve({ storage })\` database is ${STORAGE_NAMES[storage.type]}, not ${STORAGE_NAMES[type]}.`);
+    throw new Error(`${label}: no \`storage\` was given, and the app's \`storage\` database is ${STORAGE_NAMES[storage.type]}, not ${STORAGE_NAMES[type]}.`);
   }
   return storage as Extract<MochiStorage, { type: T }>;
 }
@@ -386,9 +381,10 @@ abstract class SqlCacheStorage implements Storage {
     if (this.claimed || isBuildingEntry()) {
       return;
     }
-    this.claimed = true;
     // Keyed per (database, namespace) so HMR reloads replace dead sweepers while distinct namespaces keep their own maxAge schedule.
+    // Read before the flag is set: with no database to default to yet this throws, and a later call has to claim again.
     const key = `${this.target.key}\0${this.namespace}`;
+    this.claimed = true;
     sweeperOwners.get(key)?.stop();
     this.sweepKey = key;
     // A superseded instance is usually a dead HMR copy nobody can dispose(), so the takeover also drops its reference

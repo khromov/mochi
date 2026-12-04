@@ -352,8 +352,9 @@ class SqlBackend {
   }
 
   private async openSqlite(file: string): Promise<Connection> {
-    // A no-op for the app's own `storage`, which `Mochi.serve()` migrated at boot; any other file gets the schema here.
-    await ensureInternalMigrations({ type: 'sqlite', path: file });
+    // A no-op for the app's own `storage`, which `Mochi.serve()` migrated at boot; any other file gets the schema here,
+    // inside a request, so its wait for another process's lock is the short one.
+    await ensureInternalMigrations({ type: 'sqlite', path: file }, { timeoutMs: sqlCacheTuning.initTimeoutMs, sqliteBusyTimeoutMs: sqlCacheTuning.sqliteInitBusyTimeoutMs });
     mkdirSync(dirname(file), { recursive: true });
     const sql = new SQL({ adapter: 'sqlite', filename: file });
     try {
@@ -367,6 +368,16 @@ class SqlBackend {
       await sql.close().catch(() => {});
       throw err;
     }
+  }
+
+  /** Resolves to the schema the cache table lives in, quoted for use inside an identifier. */
+  private async preparePostgres(sql: SQL, url: string): Promise<string> {
+    // Asked on the cache's own client first, because its connection timeout is the short one; the answer pins the
+    // table to the schema it is created in.
+    const rows = (await sql.unsafe(`SELECT coalesce(current_schema(), 'public') AS schema`)) as { schema: string }[];
+    // A no-op for the app's own `storage`, which `Mochi.serve()` migrated at boot; any other database gets the schema here.
+    await ensureInternalMigrations({ type: 'postgres', url }, { timeoutMs: sqlCacheTuning.initTimeoutMs });
+    return (rows[0]?.schema ?? 'public').replaceAll('"', '""');
   }
 
   private async openPostgres(options: PostgresConnectionOptions, host: string): Promise<Connection> {
@@ -388,16 +399,13 @@ class SqlBackend {
     });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      // Asked on this client first, because its connection timeout is the short one: the migration runner would wait far
-      // longer on an unreachable host. The answer pins the table to the schema it is created in.
-      const rows = (await sql.unsafe(`SELECT coalesce(current_schema(), 'public') AS schema`)) as { schema: string }[];
-      const schema = (rows[0]?.schema ?? 'public').replaceAll('"', '""');
-      // A no-op for the app's own `storage`, which `Mochi.serve()` migrated at boot; any other database gets the schema here.
-      const migrated = ensureInternalMigrations({ type: 'postgres', url: options.url });
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new SqlCacheTimeoutError(`${this.label}: opening the database exceeded ${sqlCacheTuning.initTimeoutMs}ms`)), sqlCacheTuning.initTimeoutMs);
       });
-      await Promise.race([migrated, timeout]);
+      const prepared = this.preparePostgres(sql, options.url);
+      // The loser of the race still settles, once the client below is closed under it.
+      prepared.catch(() => {});
+      const schema = await Promise.race([prepared, timeout]);
       return { sql, table: `"${schema}".${QUOTED_CACHE_TABLE}` };
     } catch (err) {
       void sql.close({ timeout: 0 }).catch(() => {});

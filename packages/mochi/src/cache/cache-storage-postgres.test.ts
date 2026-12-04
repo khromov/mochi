@@ -423,20 +423,22 @@ describe('PostgresStorage schema', () => {
     expect((await runStartupMigrations(appStorage)).map((m) => m.filename)).toEqual(['1_mochi_cache.sql', '2_mochi_captcha_nonces.sql']);
     expect(await tablesIn('public')).toEqual(['mochi_cache', 'mochi_captcha_nonces', 'mochi_migrations_internal']);
 
-    const GLOBAL_CONFIG_KEY = '__mochi_config__';
-    (globalThis as unknown as Record<string, unknown>)[GLOBAL_CONFIG_KEY] = { options: { storage: appStorage }, secretKey: Buffer.alloc(32) };
+    // The boot run above recorded the app's storage, which is what a storage without its own falls back to.
+    const appStorageSlot = pinGlobal<{ storage?: unknown }>('__mochi_app_storage__', () => ({}));
     try {
       const storage = new PostgresStorage({ purgeInterval: 0 });
       created.push(storage);
       await storage.setItem('k', { value: 1, createdAt: 0 });
       expect((await pg.query<{ n: number }>('SELECT count(*)::int AS n FROM public.mochi_cache')).rows[0]!.n).toBe(1);
     } finally {
-      delete (globalThis as unknown as Record<string, unknown>)[GLOBAL_CONFIG_KEY];
+      appStorageSlot.storage = undefined;
     }
 
     const orphan = new PostgresStorage({ purgeInterval: 0 });
     created.push(orphan);
-    await expect(orphan.getItem('k')).rejects.toThrow('PostgresStorage: no `storage` was given, and there is no `Mochi.serve({ storage })` database to default to.');
+    await expect(orphan.getItem('k')).rejects.toThrow(
+      'PostgresStorage: no `storage` was given, and neither `Mochi.serve()` nor `Mochi.worker()` has a `storage` database to default to.',
+    );
   });
 
   test('works for a role that may create tables in its schema but not schemas in the database', async () => {
