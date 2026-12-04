@@ -49,6 +49,14 @@ export function isValidQueueStorage(storage: MochiQueueStorage): boolean {
   return check((storage as unknown as Record<string, unknown>)[key]);
 }
 
+/** Where queues and cron keep their jobs when nothing says otherwise: the app's `storage` database, or memory without one. */
+export function defaultQueueStorage(appStorage: MochiStorage | undefined): MochiQueueStorage {
+  if (!appStorage) {
+    return 'memory';
+  }
+  return appStorage.type === 'sqlite' ? { sqlite: appStorage.path.trim() } : { postgres: appStorage.url.trim() };
+}
+
 /** Deliberately narrow — data, not bun-boss's job row — so userland can't reach behind the abstraction. */
 export interface MochiJob<T> {
   readonly id: string;
@@ -1140,7 +1148,8 @@ export function createWorker(
   if (appStorage !== undefined && !isValidStorage(appStorage)) {
     throw new Error(`Mochi.worker({ storage }): expected { type: 'sqlite', path: 'path/to.db' } or { type: 'postgres', url }.`);
   }
-  const workerStorage = queueStorage ?? declared?.storage;
+  // A worker on memory would consume jobs nobody else can add, so without any database there is still nothing to connect to.
+  const workerStorage = queueStorage ?? declared?.storage ?? (appStorage ? defaultQueueStorage(appStorage) : undefined);
   let started = false;
   return {
     async start() {
@@ -1151,7 +1160,7 @@ export function createWorker(
         return;
       }
       if (!workerStorage) {
-        throw new Error("Mochi.worker(): no queue storage declared. Give a queue descriptor (or the worker's queueStorage) a storage to connect to.");
+        throw new Error('Mochi.worker(): no queue storage declared. Give the worker a storage or queueStorage, or a queue descriptor a storage, to connect to.');
       }
       started = true;
       try {

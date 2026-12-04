@@ -1,4 +1,5 @@
 import { afterAll, afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { Mochi } from './Mochi';
@@ -71,6 +72,26 @@ describe('Mochi.worker()', () => {
     await queue.stop();
     expect(() => getBoss()).toThrow(/queue runtime is not running/);
   }, 20_000);
+
+  test("uses the app's storage database when no queue storage is named, and still refuses to start without any", async () => {
+    const file = path.join(dataDir, 'app.sqlite');
+    const done = deferred<number>();
+    const queue = Mochi.queue<{ n: number }>('app-db-jobs', { pollingIntervalSeconds: 0.5, process: async (job: MochiJob<{ n: number }>) => done.resolve(job.data.n) });
+    const worker = Mochi.worker({ queues: [queue], storage: { type: 'sqlite', path: file } });
+    await worker.start();
+    await Mochi.getQueue<{ n: number }>('app-db-jobs').add({ n: 3 });
+    expect(await done.promise).toBe(3);
+    await Mochi.stop();
+
+    const db = new Database(file, { readonly: true });
+    try {
+      expect(db.query('SELECT count(*) AS n FROM "mochi_queue.job"').get()).toEqual({ n: 1 });
+    } finally {
+      db.close();
+    }
+
+    await expect(Mochi.worker({ queues: [Mochi.queue('nowhere', { process: async () => null })] }).start()).rejects.toThrow(/no queue storage declared/);
+  });
 
   test('resolves storage from the worker option and rejects contradictions', async () => {
     expect(() => Mochi.worker({ queues: [] })).toThrow(/at least one queue/);

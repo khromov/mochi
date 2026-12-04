@@ -87,6 +87,7 @@ import {
   getQueue,
   getBoss,
   closeAllQueueResources,
+  defaultQueueStorage,
   isValidQueueStorage,
   createQueueDescriptor,
   createWorker,
@@ -106,13 +107,13 @@ import type { MochiQueue, MochiQueueOptions, MochiQueueDescriptor, MochiQueueSto
 import type { BunBoss } from 'bun-boss';
 import { clientCookieDefaults, finalizeCookieHeaders, MochiCookieJar, type CookieSerializeOptions } from './runtime/cookies';
 import { makeRequestContextBuilder, mirrorsSlashForm } from './runtime/requestSetup';
-import { createRouteLimiter, applyRateLimitHeaders } from './runtime/rateLimit';
+import { createRouteLimiter, applyRateLimitHeaders, rateLimitAppStore } from './runtime/rateLimit';
 import type { MochiRateLimitOptions, MochiRateLimitStore, RouteLimiter } from './runtime/rateLimit';
 import { decryptProps } from './islands/serverIslandCrypto';
 import { DEFAULT_INLINE_BUDGET } from './islands/inlineServerIslands';
 import { createImageHandler } from './image/imageEndpoint';
 import { createLocalAssetHandler } from './image/localAssetRegistry';
-import { getImageRuntime } from './image/config';
+import { closeImageRuntime, getImageRuntime } from './image/config';
 import { startImageCacheSweeper } from './image/sweeper';
 import { getEmailRuntime, closeEmailTransport } from './email/config';
 import { onDevEmailRecorded } from './email/devOutbox';
@@ -482,7 +483,10 @@ export class Mochi {
         `Mochi.serve({ queueStorage }): "${declaredStorage.name}" declares a different storage — an app has one queue storage. Align the two declarations, or drop one.`,
       );
     }
-    const queueStorage = options.queueStorage ?? declaredStorage?.storage ?? 'memory';
+    if (options.storage !== undefined && !isValidStorage(options.storage)) {
+      throw new Error(`Mochi.serve({ storage }): expected { type: 'sqlite', path: 'path/to.db' } or { type: 'postgres', url }.`);
+    }
+    const queueStorage = options.queueStorage ?? declaredStorage?.storage ?? defaultQueueStorage(options.storage);
     if (!isValidQueueStorage(queueStorage)) {
       throw new Error(`Mochi.serve({ queueStorage }): expected 'memory', { sqlite: 'path/to.db' }, { postgres: url }, or { pglite: instance }.`);
     }
@@ -492,9 +496,6 @@ export class Mochi {
     if (declaredQueues.length > 0) {
       // Fail before the config singleton pins and the server binds — rejecting this deep in the boot would wedge the process.
       assertNoConflictingStandaloneRuntime(queueStorage);
-    }
-    if (options.storage !== undefined && !isValidStorage(options.storage)) {
-      throw new Error(`Mochi.serve({ storage }): expected { type: 'sqlite', path: 'path/to.db' } or { type: 'postgres', url }.`);
     }
 
     // Same fail-fast rule for cron: a bad descriptor or duplicate name rejects before the config singleton pins and
@@ -513,8 +514,8 @@ export class Mochi {
       }
       cronNames.add(job.name);
     }
-    // Independent of queueStorage: cron always runs on its own bun-boss instance, defaulting to in-process memory.
-    const cronStorage = options.cronStorage ?? 'memory';
+    // Independent of queueStorage: cron always runs on its own bun-boss instance, with the same default.
+    const cronStorage = options.cronStorage ?? defaultQueueStorage(options.storage);
     if (declaredCron.length > 0 && !isValidQueueStorage(cronStorage)) {
       throw new Error(`Mochi.serve({ cronStorage }): expected 'memory', { sqlite: 'path/to.db' }, { postgres: url }, or { pglite: instance }.`);
     }
@@ -892,6 +893,18 @@ export class Mochi {
     const allRoutes = Object.keys(internalRoutes).length > 0 ? { ...internalRoutes, ...options.routes } : options.routes;
 
     const rateLimitStores = new Set<MochiRateLimitStore>();
+    // One store on the app's database serves every limiter that names none, so instances sharing it count together.
+    let appRateLimitStore: MochiRateLimitStore | undefined;
+    function sharedRateLimitStore(cfg: MochiRateLimitOptions): MochiRateLimitStore | undefined {
+      if (cfg.store || !options.storage) {
+        return undefined;
+      }
+      if (!appRateLimitStore) {
+        appRateLimitStore = rateLimitAppStore(options.storage);
+        rateLimitStores.add(appRateLimitStore);
+      }
+      return appRateLimitStore;
+    }
     // Route closures look their limiter up per request so the dev watcher can swap one in place when a route's
     // `rateLimit` config changes; capturing it in a const would pin the boot-time config until restart. A null entry
     // marks a limitable route with no limiter.
@@ -904,7 +917,7 @@ export class Mochi {
       if (routeCfg) {
         // A route's own config is auto-namespaced by its pattern, keeping two routes on a shared persisted store off one
         // bucket. The shared global limiter below passes no pattern, so its routes stay on a common bucket.
-        const limiter = createRouteLimiter(routeCfg, pattern);
+        const limiter = createRouteLimiter(routeCfg, pattern, sharedRateLimitStore(routeCfg));
         if (limiter.ownsStore) {
           rateLimitStores.add(limiter.store);
         }
@@ -919,7 +932,7 @@ export class Mochi {
         return null;
       }
       if (!sharedGlobalLimiter) {
-        sharedGlobalLimiter = createRouteLimiter(options.rateLimit);
+        sharedGlobalLimiter = createRouteLimiter(options.rateLimit, undefined, sharedRateLimitStore(options.rateLimit));
         if (sharedGlobalLimiter.ownsStore) {
           rateLimitStores.add(sharedGlobalLimiter.store);
         }
@@ -2189,7 +2202,11 @@ export class Mochi {
         } catch (err) {
           logger.warn(`Subsystem cleanup failed during shutdown: ${err instanceof Error ? err.message : err}`);
         }
-        return stopServer(closeActiveConnections);
+        await stopServer(closeActiveConnections);
+        // After the requests this stop lets finish, which may still read the image cache.
+        await closeImageRuntime().catch((err: unknown) => {
+          logger.warn(`Closing the image cache failed: ${err instanceof Error ? err.message : err}`);
+        });
       }) as typeof server.stop;
     }
 
@@ -2401,6 +2418,10 @@ async function runShutdown(signal?: NodeJS.Signals): Promise<void> {
   // After the last request, which may still verify a captcha and would otherwise open a store nothing closes.
   await closeCaptchaRuntime().catch((err: unknown) => {
     logger.warn(`Closing the captcha nonce store failed: ${err instanceof Error ? err.message : err}`);
+  });
+  // A graceful stop that the grace period cut short never got to this itself.
+  await closeImageRuntime().catch((err: unknown) => {
+    logger.warn(`Closing the image cache failed: ${err instanceof Error ? err.message : err}`);
   });
   // Cleared so a later stop() takes the no-server path instead of re-firing the hook against a dead server.
   shutdownState.server = null;

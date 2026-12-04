@@ -116,12 +116,12 @@ await emails.stop();
 - A producer declaring no options simply ensures the queue exists. Declared options are enforced like everywhere else — [config is code-authoritative](#storage) — and a descriptor-form [`deadLetter`](#dead-letter-queues) is created with its link intact even when the producer runs first on fresh storage. To consume without a server, see [standalone workers](#standalone-workers).
 - `queue.stop()` stops that queue in this process — its worker deregisters after in-flight jobs finish, and the shared runtime closes once the last active queue stops. [`Mochi.stop()`](#mochistop) remains the whole-app teardown; under `Mochi.serve()` queues stop with the server.
 - Your app has **one queue storage**. Declare it on the descriptor (`storage`), app-wide via the serve-level [`queueStorage`](#storage) option, or both when they agree — conflicting declarations are a boot error. Standalone, a descriptor without `storage` throws on `add()`.
-- `Mochi.serve()` inherits the descriptors' storage when `queueStorage` is unset, and a serve on the same storage adopts an already-connected standalone runtime — on a different storage it refuses to start.
+- `Mochi.serve()` inherits the descriptors' storage when `queueStorage` is unset, and falls back to the app's `storage` database when no descriptor declares one, and a serve on the same storage adopts an already-connected standalone runtime — on a different storage it refuses to start.
 - `mochi:queuesMounted` fires only under `Mochi.serve()`. For a standalone producer, readiness is the first `add()` resolving.
 
 ### Standalone workers
 
-`Mochi.worker()` is the consuming counterpart: a process that polls and runs `process` without serving HTTP. `start()` connects to the app's queue storage — from the descriptors, or the worker's own `queueStorage` option — ensures the queues exist, and begins polling:
+`Mochi.worker()` is the consuming counterpart: a process that polls and runs `process` without serving HTTP. `start()` connects to the app's queue storage — from the descriptors, the worker's own `queueStorage` option, or its `storage` database — ensures the queues exist, and begins polling:
 
 ```ts
 // worker.ts — a standalone worker script
@@ -166,12 +166,15 @@ Mochi-owned settings (`concurrency`, `pollingIntervalSeconds`, and the per-job s
 
 ### Storage
 
-One store serves every queue — declared app-wide via the serve-level `queueStorage` option, or inherited from a [`storage`](#standalone-producers) declared on the descriptors:
+<VersionNote since="0.10.0" message="Queues default to the app's storage database from 0.10.0, when the storage option ships. Before that the default is always memory." />
+
+One store serves every queue. By default it is the app's [`storage`](/docs/database-migrations/) database, and memory when the app has none. To use another, set the serve-level `queueStorage` option, or a [`storage`](#standalone-producers) on the descriptors:
 
 ```ts
 await Mochi.serve({
   queues: [/* … */],
-  queueStorage: 'memory', // the default
+  // Default: the `storage` database, or 'memory' without one.
+  // queueStorage: 'memory',
   // queueStorage: { sqlite: '.db/queue.sqlite' },
   // queueStorage: { postgres: process.env.DATABASE_URL },
   // queueStorage: { pglite: await PGlite.create('.db/queue-pglite') },
@@ -187,7 +190,7 @@ await Mochi.serve({
 
 See [Persistence](/docs/persistence/) for how queue storage compares to the other stateful Mochi features.
 
-Postgres storage installs its tables into a dedicated `mochi_queue` schema on first start, away from your application's tables. The schema name is fixed, so every app sharing one database shares one queue namespace — give each app its own database to keep their queues apart.
+Postgres storage installs its tables into a dedicated `mochi_queue` schema on first start, away from your application's tables, so the role needs `CREATE` on the database that once. On SQLite the tables carry `mochi_queue.` as a name prefix instead. The schema name is fixed, so every app sharing one database shares one queue namespace — give each app its own database to keep their queues apart.
 
 On durable storage, **declared config is authoritative and storage is a cache of it**. At every boot — `Mochi.serve()`, `Mochi.worker()`, and standalone producers alike — each declared queue is created with its full config if missing, and verified field-by-field against storage if present. A mismatch is a boot error naming the queue, the fields, and both values; an option you leave undeclared is expected to hold its bun-boss default. A declaration with no persisted options at all (`Mochi.queue(name, { storage })`) only asserts the queue exists.
 

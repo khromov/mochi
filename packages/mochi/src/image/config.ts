@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { getMochiConfig } from '../mochiConfig';
 import { ImageCache } from './imageCache';
+import { SqlStorage } from '../cache/cache-storage';
 import type { Storage } from '../cache/cache';
 import type { ImageFormat, ImageSize, MochiImageOptions, ResolvedImageOptions, ResolvedImageSize } from './types';
 
@@ -119,7 +120,12 @@ export function resolveImageOptions(opts: MochiImageOptions | undefined): Resolv
 interface ImageRuntime {
   options: ResolvedImageOptions;
   cache: ImageCache;
+  /** The storage this runtime made on the app's database, which it therefore has to close. */
+  appStorage?: SqlStorage;
 }
+
+/** Keeps image entries apart from the app's own caches in the same table. */
+const IMAGE_CACHE_NAMESPACE = 'mochi-image';
 
 // Pinned on globalThis like `__mochi_config__`: compiled Svelte components each get their own bundled copy of this
 // module yet must share one cache instance and the endpoint handler's resolved config.
@@ -131,6 +137,11 @@ export function getImageRuntime(): ImageRuntime {
   if (!runtime) {
     const { options } = getMochiConfig();
     const resolved = resolveImageOptions(options.image as MochiImageOptions | undefined);
+    // With an app database the cache lives there, shared by every instance on it; the image sweeper drives its sweep.
+    const appStorage =
+      !resolved.storage && options.storage
+        ? new SqlStorage({ storage: options.storage, namespace: IMAGE_CACHE_NAMESPACE, maxAge: Math.max(resolved.timeToEvict, 1), purgeInterval: 0 })
+        : undefined;
     runtime = {
       options: resolved,
       cache: new ImageCache({
@@ -138,12 +149,25 @@ export function getImageRuntime(): ImageRuntime {
         minTimeToStale: resolved.timeToStale,
         maxTimeToLive: resolved.timeToEvict,
         sizes: resolved.sizes,
-        storage: resolved.storage,
+        storage: resolved.storage ?? appStorage,
       }),
+      appStorage,
     };
     g[GLOBAL_KEY] = runtime;
   }
   return runtime;
+}
+
+/** Release the database client an app-database image cache holds, on shutdown; the next use builds a new runtime. */
+export async function closeImageRuntime(): Promise<void> {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const runtime = g[GLOBAL_KEY] as ImageRuntime | undefined;
+  if (!runtime?.appStorage) {
+    return;
+  }
+  delete g[GLOBAL_KEY];
+  runtime.cache.dispose();
+  await runtime.appStorage.dispose();
 }
 
 // Each is baked into the cache instance, its sweeper, or the endpoint route at boot, so a dev entry reload can't apply it.

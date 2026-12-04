@@ -312,7 +312,8 @@ export interface MochiWorkerOptions {
   queueStorage?: MochiQueueStorage;
   /**
    * The app database Mochi manages — same meaning as `Mochi.serve({ storage })`: pending `.sql` migrations are
-   * applied against it on `start()`, before the worker begins polling.
+   * applied against it on `start()`, before the worker begins polling. It is also where the queues live when neither
+   * `queueStorage` nor a descriptor names a storage.
    */
   storage?: MochiStorage;
   /**
@@ -527,15 +528,16 @@ export interface MochiServeOptions {
    * The app database Mochi manages: `{ type: 'sqlite', path }` or `{ type: 'postgres', url }`. On startup, pending `.sql`
    * migrations from the project's `migrations/<sqlite|postgres>/` folder are applied against it (framework-internal
    * migrations first into `mochi_migrations_internal`, then yours into `mochi_migrations`), before the server binds.
-   * Unset, no migrations run.
+   * Unset, no migrations run. Features that keep state (queues, cron, rate limits, the image cache, captcha nonces)
+   * keep it in this database unless given a storage of their own.
    */
   storage?: MochiStorage;
   /**
-   * Where queue jobs live: `'memory'` (default — lost on restart), `{ sqlite: 'path/to.db' }` for a durable
-   * single-process store, `{ postgres: url }` for a shared multi-process store (installed into a `mochi_queue` schema),
-   * or `{ pglite: instance }` for an embedded in-process Postgres you construct and own (Mochi never closes it).
-   * Unset, it inherits a `storage` declared on the queue descriptors; an app has one queue storage, so conflicting
-   * declarations are a boot error.
+   * Where queue jobs live: `'memory'` (lost on restart), `{ sqlite: 'path/to.db' }` for a durable single-process
+   * store, `{ postgres: url }` for a shared multi-process store (installed into a `mochi_queue` schema), or
+   * `{ pglite: instance }` for an embedded in-process Postgres you construct and own (Mochi never closes it).
+   * Unset, it inherits a `storage` declared on the queue descriptors, then the app's `storage` database, and is
+   * `'memory'` without either; an app has one queue storage, so conflicting declarations are a boot error.
    */
   queueStorage?: MochiQueueStorage;
   /**
@@ -607,8 +609,9 @@ export interface MochiServeOptions {
   cron?: MochiCronConfig[];
   /**
    * Storage for the durable cron scheduler (`memory` | `{ sqlite }` | `{ postgres }` | `{ pglite }`), defaulting to
-   * `memory` and independent of `queueStorage` — cron always runs on its own bun-boss instance. Point it at a shared
-   * store (Postgres, or a SQLite file on a shared volume) for a multi-node deployment.
+   * the app's `storage` database (`memory` without one) and independent of `queueStorage` — cron always runs on its
+   * own bun-boss instance. Point it at a shared store (Postgres, or a SQLite file on a shared volume) for a
+   * multi-node deployment.
    */
   cronStorage?: MochiQueueStorage;
   /**

@@ -53,25 +53,30 @@ await Mochi.serve({
 
 Mochi accepts all of hitlimit's options except `logger` (Mochi logs `429`s through its own [request events](/docs/events/)):
 
-| Option         | Default       |                                                                                           |
-| -------------- | ------------- | ----------------------------------------------------------------------------------------- |
-| `limit`        | `100`         | Max requests per window                                                                   |
-| `window`       | `'1m'`        | `'30s'`, `'1m'`, `'1h'`, `'1d'`, or milliseconds                                          |
-| `key`          | client IP     | `(req, ctx) => string` — what to bucket by                                                |
-| `store`        | in-memory     | `rateLimitSqliteStore(…)`, `rateLimitPostgresStore(…)`, or a custom `MochiRateLimitStore` |
-| `tiers`/`tier` | —             | Named limits + `(req, ctx) => string` tier resolver                                       |
-| `ban`          | —             | `{ threshold, duration }` — ban repeat offenders                                          |
-| `group`        | route pattern | `string \| (req, ctx) => string` — bucket namespace; same value → shared bucket           |
-| `skip`         | —             | `(req, ctx) => boolean` — bypass without consuming quota                                  |
-| `response`     | hitlimit JSON | Custom 429 body (API routes)                                                              |
-| `headers`      | all on        | `{ standard, legacy, retryAfter }`                                                        |
-| `onStoreError` | `'allow'`     | Fail open, or `'deny'` when the store errors                                              |
+| Option         | Default                             |                                                                                           |
+| -------------- | ----------------------------------- | ----------------------------------------------------------------------------------------- |
+| `limit`        | `100`                               | Max requests per window                                                                   |
+| `window`       | `'1m'`                              | `'30s'`, `'1m'`, `'1h'`, `'1d'`, or milliseconds                                          |
+| `key`          | client IP                           | `(req, ctx) => string` — what to bucket by                                                |
+| `store`        | the app's `storage`, else in-memory | `rateLimitSqliteStore(…)`, `rateLimitPostgresStore(…)`, or a custom `MochiRateLimitStore` |
+| `tiers`/`tier` | —                                   | Named limits + `(req, ctx) => string` tier resolver                                       |
+| `ban`          | —                                   | `{ threshold, duration }` — ban repeat offenders                                          |
+| `group`        | route pattern                       | `string \| (req, ctx) => string` — bucket namespace; same value → shared bucket           |
+| `skip`         | —                                   | `(req, ctx) => boolean` — bypass without consuming quota                                  |
+| `response`     | hitlimit JSON                       | Custom 429 body (API routes)                                                              |
+| `headers`      | all on                              | `{ standard, legacy, retryAfter }`                                                        |
+| `onStoreError` | `'allow'`                           | Fail open, or `'deny'` when the store errors                                              |
 
 ### Stores
 
 <VersionNote since="0.10.0" message="The store factories were renamed in 0.10.0: memoryStore, sqliteStore and postgresStore are now rateLimitMemoryStore, rateLimitSqliteStore and rateLimitPostgresStore. The old names are gone." />
 
-`rateLimitMemoryStore()` is the default — zero config, per process. Use SQLite for persistence across restarts, or Postgres for shared state across instances. All three are re-exported from `mochi-framework`, and anything else is a custom `MochiRateLimitStore`:
+Without a `store`, counters go in the app's [`storage`](/docs/database-migrations/) database when it has one: one store for every limiter, so a restart does not reset them and, on Postgres, every instance counts together. Without a `storage` database the default is `rateLimitMemoryStore()` — zero config, per process.
+
+- **SQLite `storage`** — tables `hitlimit`, `hitlimit_bans` and `hitlimit_violations`; the file is switched to WAL mode. A hit that finds the database locked is a store error, which `onStoreError` allows by default.
+- **Postgres `storage`** — tables `mochi_rate_limit_hits`, `mochi_rate_limit_bans` and `mochi_rate_limit_violations`, through a pool of at most 4 connections of its own.
+
+To choose a store yourself, all three factories are re-exported from `mochi-framework`, and anything else is a custom `MochiRateLimitStore`. `store: rateLimitMemoryStore()` keeps counters in memory even with a `storage` database:
 
 ```ts
 import { rateLimitMemoryStore, rateLimitSqliteStore, rateLimitPostgresStore } from 'mochi-framework';

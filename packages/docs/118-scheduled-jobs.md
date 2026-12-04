@@ -44,7 +44,7 @@ await Mochi.serve({
 ```
 
 - Accepts `memory`, `{ sqlite }`, `{ postgres }`, or `{ pglite }`.
-- **Defaults to `memory`**, independent of `queueStorage`. Cron always runs on its own instance under its own `mochi_cron` namespace — a Postgres schema, or a table-name prefix on SQLite — so queues and cron never share tables even when pointed at the same store.
+- **Defaults to the app's [`storage`](/docs/database-migrations/) database, and to `memory` when the app has none**, independent of `queueStorage`. Cron always runs on its own instance under its own `mochi_cron` namespace — a Postgres schema, or a table-name prefix on SQLite — so queues and cron never share tables even when pointed at the same store.
 
 <Callout type="info">
 

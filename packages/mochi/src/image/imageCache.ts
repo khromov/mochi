@@ -121,7 +121,7 @@ export interface ImageCacheOptions {
   maxTimeToLive: number;
   /** Configured named sizes — the cascade deletes each source's variants by these. */
   sizes: Record<string, ResolvedImageSize>;
-  /** Override the default `FileStorage(cacheDir)` backend. `cacheDir` is ignored when set. */
+  /** Replaces the `FileStorage(cacheDir)` this cache would make for itself. `cacheDir` is ignored when set. */
   storage?: Storage;
 }
 

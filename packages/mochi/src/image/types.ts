@@ -108,9 +108,9 @@ export interface MochiImageOptions {
   enabled?: boolean;
   /** Named transform sizes, referenced from `<Image size>`, `getImageUrl(src, name)`, and `getImage(src, name)`. Validated at startup. */
   sizes?: Record<string, ImageSize>;
-  /** Disk cache directory. Must NOT be under `publicDir`. Default: `./.mochi/image-cache`. Ignored when `storage` is set. */
+  /** Disk cache directory. Must NOT be under `publicDir`. Default: `./.mochi/image-cache`. Unused when `storage` is set or the app has a `storage` database. */
   cacheDir?: string;
-  /** Override the default `FileStorage(cacheDir)` backend, e.g. `new MemoryStorage({ maxAge })`. See the "Custom cache storage" docs section for trade-offs. */
+  /** Override the default backend (the app's `storage` database, or `FileStorage(cacheDir)` without one), e.g. `new MemoryStorage({ maxAge })`. See the "Custom cache storage" docs section for trade-offs. */
   storage?: Storage;
   /** Output format when the caller doesn't specify one. Default: `webp`. */
   defaultFormat?: ImageFormat;
