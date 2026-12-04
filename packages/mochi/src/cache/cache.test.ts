@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { MochiCache, type Storage } from './cache';
+import { MochiCache, markerRemovalRetryMs, type Storage } from './cache';
 import { mochiEvents } from '../events';
 
 const wait = Bun.sleep;
@@ -994,6 +994,47 @@ describe('MochiCache generation bookkeeping under failure', () => {
     const { cache, generations } = markerFailingCache('remove');
     await expect(cache.fetch('k', () => 'v')).rejects.toThrow('subscriber blew up');
     expect(generations.size).toBe(0);
+  });
+
+  test('a marker its finished run could not remove is removed by a later retry, unless a newer run owns it by then', async () => {
+    const delays = [...markerRemovalRetryMs];
+    markerRemovalRetryMs.splice(0, delays.length, 20);
+    try {
+      const store = new Map<string, unknown>();
+      let refusals = 0;
+      const storage: Storage = {
+        getItem: (key) => store.get(key) ?? null,
+        setItem: (key, value) => void store.set(key, value),
+        removeItem: (key) => {
+          if (key.startsWith('mochi:inflight:') && refusals-- > 0) {
+            throw new Error('storage busy');
+          }
+          store.delete(key);
+        },
+        clear: () => store.clear(),
+      };
+      const errors: string[] = [];
+      mochiEvents.on('cache:error', (e) => errors.push(e.operation));
+      const cache = new MochiCache({ storage, crossProcessInflight: true, inflightTimeout: 60_000 });
+
+      refusals = 1;
+      expect(await cache.fetch('k', () => 'v')).toBe('v');
+      expect(errors).toEqual(['remove']);
+      expect(store.has('mochi:inflight:k')).toBe(true);
+      for (let i = 0; i < 100 && store.has('mochi:inflight:k'); i++) {
+        await wait(10);
+      }
+      expect(store.has('mochi:inflight:k')).toBe(false);
+
+      refusals = 1;
+      expect(await cache.fetch('other', () => 'v')).toBe('v');
+      const newer = { startedAt: Date.now(), runId: 'a-newer-run' };
+      store.set('mochi:inflight:other', newer);
+      await wait(100);
+      expect(store.get('mochi:inflight:other')).toBe(newer);
+    } finally {
+      markerRemovalRetryMs.splice(0, markerRemovalRetryMs.length, ...delays);
+    }
   });
 
   test('a caller coalesced onto a superseded run is served its value but nothing is stored', async () => {

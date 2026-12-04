@@ -126,6 +126,9 @@ export interface MochiFilterValue {
   'captcha:driftAllowanceMs': number;
   'captcha:solveBudgetMs': number;
   'queue:expireInSeconds': number;
+  'cache:postgresPoolSize': number;
+  'cache:statementTimeoutMs': number;
+  'cache:cooldownMs': number;
 }
 
 // Overrides the return type where it differs from the input. Most filters are symmetric, so this map is sparse and an
@@ -208,6 +211,17 @@ export interface MochiFilterContext {
     /** Whether this queue set `expireInSeconds` itself, so the incoming value is its choice, not the framework default. */
     explicit: boolean;
   };
+  'cache:postgresPoolSize': {
+    /** Host and database the pool connects to, as named in the storage's URL; empty when the URL names none. */
+    host: string;
+    database: string;
+  };
+  'cache:statementTimeoutMs': { storage: 'sqlite' | 'postgres' };
+  'cache:cooldownMs': {
+    storage: 'sqlite' | 'postgres';
+    /** `'busy'` follows a SQLite write that found the write lock held; `'unavailable'` any other backend failure. */
+    reason: 'unavailable' | 'busy';
+  };
 }
 
 export interface MochiFilterKindMap {
@@ -238,6 +252,9 @@ export interface MochiFilterKindMap {
   'captcha:driftAllowanceMs': 'sync';
   'captcha:solveBudgetMs': 'sync';
   'queue:expireInSeconds': 'sync';
+  'cache:postgresPoolSize': 'sync';
+  'cache:statementTimeoutMs': 'sync';
+  'cache:cooldownMs': 'sync';
 }
 
 type FilterReturn<K extends keyof MochiFilterValue> = K extends keyof MochiFilterReturn ? MochiFilterReturn[K] : MochiFilterValue[K];
@@ -289,6 +306,9 @@ const FILTER_KINDS: { [K in keyof MochiFilterValue]: MochiKind } = {
   'captcha:driftAllowanceMs': 'sync',
   'captcha:solveBudgetMs': 'sync',
   'queue:expireInSeconds': 'sync',
+  'cache:postgresPoolSize': 'sync',
+  'cache:statementTimeoutMs': 'sync',
+  'cache:cooldownMs': 'sync',
 };
 
 // Pinned on globalThis so duplicate bundled copies of mochi-framework share one registry, the same reasoning as the

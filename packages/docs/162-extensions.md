@@ -423,3 +423,50 @@ await Mochi.serve({
 ```
 
 The returned value must exceed the worst-case runtime of `process` — a job that outlives it is handed out again while the original still runs.
+
+#### `cache:postgresPoolSize`
+
+<VersionNote since="0.10.0" message="The cache:postgresPoolSize filter ships in 0.10.0, with PostgresStorage." />
+
+How many connections a [`PostgresStorage`](/docs/cache/#sqlite-and-postgres-storage) pool may open. One pool serves every instance and namespace on a database. Resolved each time the storage opens a client, which is on first use. `host` and `database` are in context. Must be a whole number, 1 or more. Sync. Default `4`.
+
+```ts
+await Mochi.serve({
+  filters: {
+    'cache:postgresPoolSize': (size, { database }) => (database === 'analytics' ? 2 : 10),
+  },
+  routes,
+});
+```
+
+#### `cache:statementTimeoutMs`
+
+<VersionNote since="0.10.0" message="The cache:statementTimeoutMs filter ships in 0.10.0, with SqliteStorage and PostgresStorage." />
+
+How long one cache statement may hold a request up before the storage gives up and the call counts as a miss. On `PostgresStorage` it is the time a statement may run; on `SqliteStorage` the time it may wait for another process's write lock, which blocks the whole server. `storage` (`'sqlite'` or `'postgres'`) is in context. Resolved when the storage opens its client. Must be positive and finite. Sync. Default `5_000` for Postgres, `250` for SQLite.
+
+```ts
+await Mochi.serve({
+  filters: {
+    'cache:statementTimeoutMs': (ms, { storage }) => (storage === 'postgres' ? 500 : ms),
+  },
+  routes,
+});
+```
+
+#### `cache:cooldownMs`
+
+<VersionNote since="0.10.0" message="The cache:cooldownMs filter ships in 0.10.0, with SqliteStorage and PostgresStorage." />
+
+How long a `SqliteStorage` or `PostgresStorage` fails calls immediately after a failure, before one call tries the database again. `reason` is `'unavailable'` after a timeout or a lost connection, and `'busy'` after a SQLite write found the write lock held (only writes are refused then). `storage` is in context too. Resolved when the storage opens its client. `0` turns the cool-off off. Sync. Default `5_000` for `'unavailable'`, `1_000` for `'busy'`.
+
+```ts
+await Mochi.serve({
+  filters: {
+    'cache:cooldownMs': (ms, { reason }) => (reason === 'busy' ? 250 : ms),
+  },
+  routes,
+});
+```
+
+All three apply to storages used under `Mochi.serve()`. A storage used in a standalone script keeps the defaults.

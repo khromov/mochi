@@ -2,6 +2,7 @@ import type { SQL } from 'bun';
 import { toPosixPath } from '../utils';
 import { logger } from '../utils/log';
 import { dialectFor } from './dialects';
+import { describeMismatch, historyMismatch, type AppliedHistoryRow } from './historyMismatch';
 import { loadMigrationFiles } from './loadMigrationFiles';
 import { isValidStorage } from './storage';
 import type { MochiStorage } from './storage';
@@ -26,42 +27,7 @@ export interface RunMigrationsOptions {
 export interface AppliedMigration {
   id: number;
   filename: string;
-}
-
-interface AppliedRow {
-  id: number;
-  name: string;
-  hash: string;
-}
-
-type HistoryMismatch = { kind: 'ahead'; latest: AppliedRow; known: number } | { kind: 'changed'; row: AppliedRow; file: { id: number; filename: string } };
-
-function historyMismatch(applied: AppliedRow[], files: { id: number; hash: string; filename: string }[]): HistoryMismatch | null {
-  for (let i = 0; i < Math.min(applied.length, files.length); i++) {
-    const row = applied[i]!;
-    const file = files[i]!;
-    if (file.id !== row.id || file.hash !== row.hash) {
-      return { kind: 'changed', row, file };
-    }
-  }
-  return applied.length > files.length ? { kind: 'ahead', latest: applied[applied.length - 1]!, known: files[files.length - 1]!.id } : null;
-}
-
-let mochiVersion: Promise<string | null> | undefined;
-function readMochiVersion(): Promise<string | null> {
-  return (mochiVersion ??= Bun.file(new URL('../../package.json', import.meta.url))
-    .json()
-    .then((pkg) => (pkg as { version?: string }).version ?? null)
-    .catch(() => null));
-}
-
-async function describeMismatch(mismatch: HistoryMismatch, label: string): Promise<string> {
-  const version = await readMochiVersion();
-  const booting = version ? `mochi-framework ${version}` : 'this mochi-framework version';
-  if (mismatch.kind === 'ahead') {
-    return `Database ${label}migration is at version ${mismatch.latest.id} ("${mismatch.latest.name}") but you are booting an older version (${booting}, which knows ${label}migrations up to ${mismatch.known}).`;
-  }
-  return `Database ${label}migration ${mismatch.row.id} ("${mismatch.row.name}") does not match the "${mismatch.file.filename}" that ${booting} ships, so the database was probably migrated by a different version.`;
+  label?: string;
 }
 
 /**
@@ -89,7 +55,7 @@ export async function runMigrations(opts: RunMigrationsOptions): Promise<Applied
     const unlock = await dialect.lock?.(sql);
     try {
       const qualifiedTable = await dialect.ensureTable(sql, table);
-      const applied = (await sql.unsafe(`SELECT id, name, hash FROM ${qualifiedTable} ORDER BY id`)) as AppliedRow[];
+      const applied = (await sql.unsafe(`SELECT id, name, hash FROM ${qualifiedTable} ORDER BY id`)) as AppliedHistoryRow[];
 
       if (opts.tolerateHistoryMismatch) {
         const mismatch = historyMismatch(applied, files);
@@ -125,7 +91,7 @@ export async function runMigrations(opts: RunMigrationsOptions): Promise<Applied
 
       // The applied-list above is read before any lock on SQLite, so a racer that just lost the write lock
       // re-checks its migration inside the transaction and skips instead of re-running the SQL.
-      const alreadyApplied = async (conn: SQL, id: number) => ((await conn.unsafe(`SELECT id FROM ${qualifiedTable} WHERE id = $1`, [id])) as AppliedRow[]).length > 0;
+      const alreadyApplied = async (conn: SQL, id: number) => ((await conn.unsafe(`SELECT id FROM ${qualifiedTable} WHERE id = $1`, [id])) as AppliedHistoryRow[]).length > 0;
 
       const result: AppliedMigration[] = [];
       for (const m of pending) {
@@ -169,8 +135,9 @@ export async function runMigrations(opts: RunMigrationsOptions): Promise<Applied
           logger.debug(`${label}migration already applied by a concurrent runner: ${m.filename}`);
           continue;
         }
+        await dialect.afterFile?.(sql);
         logger.info(`applied ${label}migration: ${m.filename}`);
-        result.push({ id: m.id, filename: m.filename });
+        result.push({ id: m.id, filename: m.filename, ...(opts.label ? { label: opts.label } : {}) });
       }
       return result;
     } finally {
