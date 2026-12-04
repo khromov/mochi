@@ -365,7 +365,8 @@ describe('MochiCache with SqliteStorage (SWR & cross-process inflight)', () => {
   test('supports fresh, stale-while-revalidate, markStale, peek, set, and expired recompute', async () => {
     const dbPath = makeDbPath();
     const storage = makeStorage({ path: dbPath });
-    const cache = new MochiCache({ storage, minTimeToStale: 20, maxTimeToLive: 5_000 });
+    // Staleness comes from markStale() below, so the window is wide enough that a slow runner cannot age the entry out of "fresh".
+    const cache = new MochiCache({ storage, minTimeToStale: 5_000, maxTimeToLive: 10_000 });
     let calls = 0;
     const fn = () => ({ count: ++calls, bytes: new Uint8Array([calls]) });
 

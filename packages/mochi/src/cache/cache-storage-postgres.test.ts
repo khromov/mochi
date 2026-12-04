@@ -309,7 +309,8 @@ describe('PostgresStorage validation & core operations', () => {
   });
 
   test('sweeps a large backlog in a namespace the planner statistics do not know yet without rescanning it per batch', async () => {
-    const storage = makeStorage({ maxAge: 1_000, namespace: 'backlog' });
+    // The backlog below is written at times 1…40000, far past any maxAge; a long one keeps the seed entry from ageing out while it loads.
+    const storage = makeStorage({ maxAge: 600_000, namespace: 'backlog' });
     await storage.setItem('seed', { value: 0, createdAt: 0 });
     // Statistics taken while the namespace held one row, then a bulk load: the planner expects next to nothing here, and
     // a delete that leaves it free to walk the namespace once per batch takes minutes instead of milliseconds.
@@ -357,7 +358,8 @@ describe('MochiCache with PostgresStorage (SWR & multi-replica coalescing)', () 
   test('supports fresh, stale-while-revalidate, markStale, peek, and cross-process inflight deferral', async () => {
     const storageA = makeStorage();
     const storageB = makeStorage();
-    const opts = { minTimeToStale: 20, maxTimeToLive: 10_000, inflightTimeout: 30_000, crossProcessInflight: true } as const;
+    // Staleness comes from markStale() below, so the window is wide enough that a slow runner cannot age the refreshed entry out of "fresh".
+    const opts = { minTimeToStale: 5_000, maxTimeToLive: 10_000, inflightTimeout: 30_000, crossProcessInflight: true } as const;
     const cacheA = new MochiCache({ storage: storageA, ...opts });
     const cacheB = new MochiCache({ storage: storageB, ...opts });
 
