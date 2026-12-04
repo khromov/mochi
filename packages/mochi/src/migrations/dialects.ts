@@ -11,6 +11,8 @@ export interface MigrationDialect {
   open(storage: MochiStorage): Promise<SQL>;
   /** Take a whole-run exclusive lock; returns the release function. */
   lock?(sql: SQL): Promise<() => Promise<void>>;
+  /** The tracking table's identifier, as `ensureTable` returns it, when the table already exists; `null` otherwise. Reads only. */
+  existingTable(sql: SQL, table: string): Promise<string | null>;
   /** Ensure the tracking table exists and return its SQL-quoted (and on Postgres, schema-qualified) identifier. */
   ensureTable(sql: SQL, table: string): Promise<string>;
   begin<T>(sql: SQL, fn: (tx: SQL) => Promise<T>): Promise<T>;
@@ -32,6 +34,13 @@ const postgresDialect: MigrationDialect = {
     return async () => {
       await sql`SELECT pg_advisory_unlock(${MIGRATION_LOCK_KEY}::bigint)`;
     };
+  },
+  async existingTable(sql, table) {
+    const rows = (await sql.unsafe(
+      `SELECT coalesce(current_schema(), 'public') AS schema, to_regclass(quote_ident(coalesce(current_schema(), 'public')) || '.' || quote_ident($1)) IS NOT NULL AS present`,
+      [table],
+    )) as { schema: string; present: boolean }[];
+    return rows[0]?.present ? `"${rows[0].schema.replaceAll('"', '""')}"."${table}"` : null;
   },
   async ensureTable(sql, table) {
     // Pin the initial schema now so a migration running `SET search_path TO …` cannot redirect tracking writes elsewhere.
@@ -68,6 +77,10 @@ const sqliteDialect: MigrationDialect = {
     const sql = new SQL({ adapter: 'sqlite', filename: resolved });
     await sql.unsafe('PRAGMA busy_timeout = 30000');
     return sql;
+  },
+  async existingTable(sql, table) {
+    const rows = (await sql.unsafe(`SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = $1`, [table])) as unknown[];
+    return rows.length > 0 ? `"${table}"` : null;
   },
   async ensureTable(sql, table) {
     const quoted = `"${table}"`;

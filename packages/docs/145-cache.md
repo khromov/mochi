@@ -197,22 +197,23 @@ If a `storage` call throws, the cache degrades instead of failing the request: a
 // src/lib/cache.ts
 import { MochiCache, SqliteStorage, PostgresStorage } from 'mochi-framework';
 
+// Uses the database from Mochi.serve({ storage }).
 export const pokemonCache = new MochiCache({
   minTimeToStale: 10_000,
   maxTimeToLive: 300_000,
   storage: new SqliteStorage({
-    path: './.db/cache.sqlite',
     namespace: 'pokemon',
     maxAge: 300_000, // must be >= maxTimeToLive
   }),
 });
 
+// Its own `storage` points one cache at another database.
 export const sharedFeedCache = new MochiCache({
   minTimeToStale: 10_000,
   maxTimeToLive: 300_000,
   crossProcessInflight: true,
   storage: new PostgresStorage({
-    url: process.env.DATABASE_URL!,
+    storage: { type: 'postgres', url: process.env.CACHE_DATABASE_URL! },
     namespace: 'feed',
     maxAge: 300_000,
   }),
@@ -223,27 +224,29 @@ Multiple `MochiCache` instances can share one SQLite file or Postgres database b
 
 Only one background sweeper runs per `(database, namespace)` per process.
 
-| Option          | Default           |                                                                              |
-| --------------- | ----------------- | ---------------------------------------------------------------------------- |
-| `path` / `url`  | _(required)_      | SQLite file path (`SqliteStorage`) or `postgres://` URL (`PostgresStorage`). |
-| `namespace`     | `'default'`       | Keyspace isolating this cache from others sharing the same database.         |
-| `purgeOnInit`   | `false`           | Clear this namespace's existing entries before the first read or write.      |
-| `purgeInterval` | `60_000` (1min)   | Background sweep interval in ms. `<= 0` disables the sweeper.                |
-| `maxAge`        | `600_000` (10min) | Entries older than this are deleted by the sweep (`>= maxTimeToLive`).       |
+| Option          | Default             |                                                                                                                                                                        |
+| --------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `storage`       | the app's `storage` | Another database than `Mochi.serve({ storage })`, in the same form: `{ type: 'sqlite', path }` for `SqliteStorage`, `{ type: 'postgres', url }` for `PostgresStorage`. |
+| `namespace`     | `'default'`         | Keyspace isolating this cache from others sharing the same database.                                                                                                   |
+| `purgeOnInit`   | `false`             | Clear this namespace's existing entries before the first read or write.                                                                                                |
+| `purgeInterval` | `60_000` (1min)     | Background sweep interval in ms. `<= 0` disables the sweeper.                                                                                                          |
+| `maxAge`        | `600_000` (10min)   | Entries older than this are deleted by the sweep (`>= maxTimeToLive`).                                                                                                 |
 
 #### Schema
 
-The storage creates what it needs the first time it is used: a `mochi_cache` table and a `mochi_migrations_cache` table that tracks the cache's own migrations. Nothing is created until then — a storage that is only constructed never opens the database, and `Mochi.serve({ storage })` and `mochi-framework migrate` never touch the cache — and the tables go into the database the storage points at, which need not be the app's.
+The `mochi_cache` table is part of Mochi's [internal migrations](/docs/database-migrations/#how-migrations-work). `Mochi.serve({ storage })` applies them when it boots, so a cache storage without a `storage` option of its own finds its table in the app's database. If there is no matching app database either (a `SqliteStorage` needs a SQLite one, a `PostgresStorage` a Postgres one), the first call fails with an error that says so.
 
-An older Mochi release that finds tables a newer one has migrated logs a warning and uses them as they are, so a rollback or a rolling deploy keeps its cache (see [database migrations](/docs/database-migrations/#how-migrations-work)).
+A cache storage given its own `storage` applies the same internal migrations to that database before its first use. One that is only constructed never opens a database.
 
-On Postgres both tables are created in the connection's current schema (the first entry of `search_path`), so apps that each have their own schema each get their own cache. The role needs `CREATE` on that schema the first time only; once the tables exist, a role without it can use them.
+An older Mochi release that finds a database a newer one has migrated logs a warning and uses the tables as they are, so a rollback or a rolling deploy keeps its cache.
+
+On Postgres the tables are created in the connection's current schema (the first entry of `search_path`), so apps that each connect with their own schema each get their own cache. The role needs `CREATE` on that schema the first time only; a database that is already migrated is only read.
 
 #### Connections
 
 Every `SqliteStorage` / `PostgresStorage` on the same database shares one client, however many instances and namespaces there are. For Postgres that is a pool of at most 4 connections (the [`cache:postgresPoolSize`](/docs/extensions/#cachepostgrespoolsize) filter changes that), closed after 30 seconds without use. `await storage.dispose()` stops the instance's background sweeper and releases its share; the client closes when the last instance has released it. After a dev-server reload, the new copy takes the previous copy's sweeper and share over the first time it is used.
 
-`PostgresStorage` uses no session state: single statements without named prepared statements, and one transaction for its schema. It therefore works through a transaction-mode connection pooler such as PgBouncer — unlike [database migrations](/docs/database-migrations/#concurrency), which need a direct connection.
+`PostgresStorage` uses no session state for its own traffic: single statements without named prepared statements. It therefore works through a transaction-mode connection pooler such as PgBouncer, once the database is migrated. The [migrations](/docs/database-migrations/#concurrency) themselves need a direct connection, so with a pooler point `Mochi.serve({ storage })` at the direct URL and give the cache the pooled one as its own `storage`.
 
 What the URL names — database, user, host, port — always applies, even when `PGDATABASE` and the other `PG*` variables are set; the variables only fill in what it leaves out. Socket URLs (`?host=/var/run/postgresql`) work as they do with Bun's `SQL`.
 
@@ -252,7 +255,7 @@ What the URL names — database, user, host, port — always applies, even when 
 A cache must not hold a request up, so both backends give up early and let `MochiCache` treat the call as a miss (see the `cache:error` event below). `consoleLogger()` warns about the failure that starts a cool-off and logs the calls refused during it at `debug`:
 
 - **Postgres** — connecting may take 5 seconds, the first use (which also creates or checks the tables) 10 seconds, and one statement 5 seconds. After such a failure every call fails immediately for 5 seconds, then a single call tries the database again. A statement that timed out may be waiting on a dead connection, so that retry runs on a new pool.
-- **SQLite** — a statement waits at most 250 ms for another process's write lock, because SQLite waits by blocking the whole server. After a busy write, writes fail immediately for 1 second; reads carry on, since WAL readers never wait for the writer. Opening the file may wait up to 5 seconds for another process that is creating it; an open that fails is tried again after 5 seconds.
+- **SQLite** — a statement waits at most 250 ms for another process's write lock, because SQLite waits by blocking the whole server. After a busy write, writes fail immediately for 1 second; reads carry on, since WAL readers never wait for the writer. Opening a file may wait for another process that is creating or migrating it; an open that fails is tried again after 5 seconds.
 
 The statement limit and the cool-off are the defaults of the [`cache:statementTimeoutMs`](/docs/extensions/#cachestatementtimeoutms) and [`cache:cooldownMs`](/docs/extensions/#cachecooldownms) filters.
 

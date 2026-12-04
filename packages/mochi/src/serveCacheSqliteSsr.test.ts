@@ -34,8 +34,8 @@ describe('SqliteStorage inside compiled Svelte SSR pages', () => {
       `<script module lang="ts">
   import { MochiCache, SqliteStorage } from 'mochi-framework';
 
-  const s1 = new SqliteStorage({ path: '${sharedDb}', namespace: 'ssr-shared', purgeInterval: 0 });
-  const s2 = new SqliteStorage({ path: '${standaloneDb}', namespace: 'ssr-standalone', purgeInterval: 0 });
+  const s1 = new SqliteStorage({ storage: { type: 'sqlite', path: '${sharedDb}' }, namespace: 'ssr-shared', purgeInterval: 0 });
+  const s2 = new SqliteStorage({ storage: { type: 'sqlite', path: '${standaloneDb}' }, namespace: 'ssr-standalone', purgeInterval: 0 });
   (globalThis as Record<string, unknown>).__testSsrCacheStores = [s1, s2];
 
   let sharedCalls = 0;

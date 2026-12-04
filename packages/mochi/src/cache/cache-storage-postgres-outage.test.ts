@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { MochiCache } from './cache';
-import { PostgresStorage } from './cache-storage';
+import { PostgresStorage, type PostgresStorageOptions } from './cache-storage';
 import { sqlCacheTuning } from './sql-backend';
 import { startTestPostgres, type TestPostgres } from '../__fixtures__/postgres/startTestPostgres';
 import { startBlackHole, startStartupCapture, startTcpProxy, type TcpProxy } from '../__fixtures__/postgres/tcpProxy';
@@ -41,8 +41,9 @@ afterAll(async () => {
   await pg?.close();
 });
 
-function makeStorage(options: Partial<ConstructorParameters<typeof PostgresStorage>[0]> = {}): PostgresStorage {
-  const storage = new PostgresStorage({ url: pg.url, purgeInterval: 0, ...options });
+function makeStorage(options: Omit<PostgresStorageOptions, 'storage'> & { url?: string } = {}): PostgresStorage {
+  const { url, ...rest } = options;
+  const storage = new PostgresStorage({ storage: { type: 'postgres', url: url ?? pg.url }, purgeInterval: 0, ...rest });
   created.push(storage);
   return storage;
 }

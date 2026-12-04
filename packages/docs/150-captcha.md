@@ -153,21 +153,19 @@ await Mochi.serve({
     bits: 19,
     minAgeMs: 2000,
     maxAgeMs: 900_000,
-    store: 'memory',
   },
   routes,
 });
 ```
 
-| Option      | Default                        | Description                                                                 |
-| ----------- | ------------------------------ | --------------------------------------------------------------------------- |
-| `bits`      | `19`                           | Proof-of-work difficulty in leading zero bits. Each extra bit doubles work. |
-| `minAgeMs`  | `2000`                         | Reject tokens younger than this — the timing floor.                         |
-| `maxAgeMs`  | `900_000`                      | Reject tokens older than this (15 minutes).                                 |
-| `store`     | `'memory'`                     | One-time nonce store: `'memory'`, `'sqlite'`, or your own `NonceStore`.     |
-| `storePath` | `.mochi/captcha-nonces.sqlite` | SQLite file when `store: 'sqlite'`.                                         |
+| Option     | Default             | Description                                                                 |
+| ---------- | ------------------- | --------------------------------------------------------------------------- |
+| `bits`     | `19`                | Proof-of-work difficulty in leading zero bits. Each extra bit doubles work. |
+| `minAgeMs` | `2000`              | Reject tokens younger than this — the timing floor.                         |
+| `maxAgeMs` | `900_000`           | Reject tokens older than this (15 minutes).                                 |
+| `storage`  | the app's `storage` | Where spent nonces are kept. See [Replay protection](#replay-protection).   |
 
-`'memory'` and `'sqlite'` are the only built-in nonce backends; anything else — Redis, Postgres, your own database — is a custom `NonceStore`. See [Persistence](/docs/persistence/) for how that compares across Mochi.
+See [Persistence](/docs/persistence/) for how nonce storage compares with the rest of Mochi.
 
 Every token failure returns the same message, so a probing bot cannot tell "too fast" from "tampered".
 
@@ -209,11 +207,28 @@ A **negative** `ageMs` on the [`captcha:verify` event](/docs/events/#captchaveri
 
 A solved token is single-use. `verifyCaptcha()` burns its nonce on success. A second submission of the same token is rejected.
 
+<VersionNote since="0.10.0" message="The storage option replaces store and storePath in 0.10.0, and nonces move into the app's storage database. Earlier versions keep them in memory or in a separate SQLite file." />
+
+Spent nonces are kept in the `mochi_captcha_nonces` table of your `Mochi.serve({ storage })` database, SQLite or Postgres, so replay protection survives a restart and holds across every instance that shares the database. The table comes from Mochi's [internal migrations](/docs/database-migrations/#how-migrations-work). `captcha.storage` overrides that:
+
+```ts
+await Mochi.serve({
+  captcha: {
+    // Another database than `storage`:
+    storage: { type: 'postgres', url: process.env.CAPTCHA_DATABASE_URL! },
+    // or `storage: 'memory'`, or your own NonceStore
+  },
+  routes,
+});
+```
+
 <Callout type="warning">
 
-**The default `'memory'` store is per-process.** It gives no replay protection across a multi-instance deploy. Use `store: 'sqlite'` with shared storage, or supply your own `NonceStore` backed by Redis or your database — there is no built-in Postgres store. See [Persistence](/docs/persistence/).
+**Without a `storage` database, nonces are kept in memory, per process.** That gives no replay protection across a multi-instance deploy or a restart. Set `storage` on `Mochi.serve()`, or `captcha.storage`.
 
 </Callout>
+
+For any other backend, pass your own `NonceStore` as `captcha.storage`:
 
 ```ts
 import type { NonceStore } from 'mochi-framework';

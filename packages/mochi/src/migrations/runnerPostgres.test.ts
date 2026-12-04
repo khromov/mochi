@@ -173,6 +173,26 @@ describe('runMigrations (postgres)', () => {
     }
   });
 
+  test('an up-to-date database is only read: a role that may create nothing, and takes no lock, still passes', async () => {
+    writeFileSync(path.join(dir, '1_t.sql'), 'CREATE TABLE t (x integer);');
+    const storage = { type: 'postgres', url: pg.url } as const;
+    expect((await migrate({ storage, dir })).map((m) => m.filename)).toEqual(['1_t.sql']);
+
+    await pg.query('DROP ROLE IF EXISTS mig_reader');
+    await pg.query('CREATE ROLE mig_reader');
+    await pg.query('GRANT USAGE ON SCHEMA public TO mig_reader');
+    await pg.query('GRANT SELECT ON ALL TABLES IN SCHEMA public TO mig_reader');
+    await pg.query('SET ROLE mig_reader');
+    try {
+      await expect(pg.query('CREATE TABLE IF NOT EXISTS mochi_migrations (id integer)')).rejects.toThrow(/permission denied/);
+      expect(await migrate({ storage, dir })).toEqual([]);
+    } finally {
+      await pg.query('RESET ROLE');
+      await pg.query('DROP OWNED BY mig_reader');
+      await pg.query('DROP ROLE mig_reader');
+    }
+  });
+
   // True two-client concurrency can't run here — PGlite's socket server serves one connection at a time — but
   // every run above exercises pg_advisory_lock; this asserts the whole-run lock is released afterwards.
   test('the advisory lock is released once the run completes', async () => {

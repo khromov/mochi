@@ -1,22 +1,27 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import path from 'node:path';
 import { mintCaptcha, verifyCaptcha, consumeCaptcha, solveCaptcha } from './captcha';
 import { CAPTCHA_STEPS, chainInput, powInput, leadingZeroBits, sha256Hex, solvePowSlice } from './pow';
-import { DEFAULT_CAPTCHA_BITS, DEFAULT_CAPTCHA_DRIFT_ALLOWANCE_MS } from './config';
+import { DEFAULT_CAPTCHA_BITS, DEFAULT_CAPTCHA_DRIFT_ALLOWANCE_MS, getCaptchaRuntime } from './config';
+import { MemoryNonceStore, type SqlNonceStore } from './nonceStore';
 import { DEFAULT_CAPTCHA_SOLVE_BUDGET_MS } from './pow';
 import { encryptPayload, decryptPayload } from '../islands/payloadCrypto';
 import { initExtensions } from '../extensions';
 import { mochiEvents } from '../events';
 import type { MochiCaptchaVerifyEvent } from '../events';
+import type { MochiStorage } from '../migrations/storage';
 import type { CaptchaResult, MochiCaptchaOptions } from './types';
 
 const GLOBAL_CONFIG_KEY = '__mochi_config__';
 const GLOBAL_RUNTIME_KEY = '__mochi_captcha_runtime__';
 
 // Difficulty is kept low so the tests spend milliseconds, not seconds, hashing.
-function installConfig(captcha: MochiCaptchaOptions = { bits: 8, minAgeMs: 0 }) {
+function installConfig(captcha: MochiCaptchaOptions = { bits: 8, minAgeMs: 0 }, storage?: MochiStorage) {
   (globalThis as unknown as Record<string, unknown>)[GLOBAL_CONFIG_KEY] = {
-    options: { captcha },
+    options: { captcha, storage },
     secretKey: Buffer.from('test-key-for-unit-tests-32bytes!'),
   };
 }
@@ -413,8 +418,8 @@ describe('replay protection', () => {
     installConfig({
       bits: 8,
       minAgeMs: 0,
-      store: {
-        consume: (nonce) => {
+      storage: {
+        consume: (nonce: string) => {
           seen.push(nonce);
           return Promise.resolve(true);
         },
@@ -422,6 +427,40 @@ describe('replay protection', () => {
     });
     expect((await verifyCaptcha(fields(solveCaptcha(mintCaptcha())))).ok).toBe(true);
     expect(seen).toHaveLength(1);
+  });
+
+  test("keeps spent nonces in the app's storage database by default, and in memory when told to", async () => {
+    const file = path.join(mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-captcha-test-')), 'app.sqlite');
+    const appStorage = { type: 'sqlite', path: file } as const;
+    const nonces = () => {
+      const db = new Database(file, { readonly: true });
+      try {
+        return (db.query('SELECT count(*) AS n FROM mochi_captcha_nonces').get() as { n: number }).n;
+      } finally {
+        db.close();
+      }
+    };
+    try {
+      installConfig({ bits: 8, minAgeMs: 0 }, appStorage);
+      const solved = fields(solveCaptcha(mintCaptcha()));
+      expect((await verifyCaptcha(solved)).ok).toBe(true);
+      expect(await verifyCaptcha(solved)).toMatchObject({ ok: false, reason: 'replay' });
+      expect(nonces()).toBe(1);
+      await (getCaptchaRuntime().store as SqlNonceStore).close();
+
+      delete (globalThis as unknown as Record<string, unknown>)[GLOBAL_RUNTIME_KEY];
+      installConfig({ bits: 8, minAgeMs: 0, storage: 'memory' }, appStorage);
+      expect((await verifyCaptcha(fields(solveCaptcha(mintCaptcha())))).ok).toBe(true);
+      expect(getCaptchaRuntime().store).toBeInstanceOf(MemoryNonceStore);
+      expect(nonces()).toBe(1);
+    } finally {
+      rmSync(path.dirname(file), { recursive: true, force: true });
+    }
+  });
+
+  test('refuses the removed store and storePath options instead of ignoring them', () => {
+    installConfig({ bits: 8, minAgeMs: 0, store: 'sqlite' } as MochiCaptchaOptions);
+    expect(() => mintCaptcha()).toThrow('the `store` and `storePath` options were removed');
   });
 });
 

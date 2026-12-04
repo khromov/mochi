@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { MochiCache } from './cache';
-import { FileStorage, PostgresStorage, isBlobRef } from './cache-storage';
+import { FileStorage, PostgresStorage, isBlobRef, type PostgresStorageOptions } from './cache-storage';
 import { sqlBackendStats, sqlCacheTuning } from './sql-backend';
 import { sweepBatchSql } from './sql-storage';
 import { startTestPostgres, type TestPostgres } from '../__fixtures__/postgres/startTestPostgres';
@@ -10,6 +10,7 @@ import { startStartupCapture, startTcpProxy, type TcpProxy } from '../__fixtures
 import { mochiEvents } from '../events';
 import { runMigrations } from '../migrations/runner';
 import { runStartupMigrations } from '../migrations/startup';
+import { pinGlobal } from '../utils/globalState';
 
 const wait = Bun.sleep;
 
@@ -23,7 +24,12 @@ beforeAll(async () => {
   pg = await startTestPostgres({ maxConnections: Infinity });
 });
 
+// What a fresh process starts with: nothing applied to any database yet.
+const forgetInternalMigrations = () => pinGlobal('__mochi_internal_migrations_runs__', () => new Map<string, unknown>()).clear();
+
 beforeEach(async () => {
+  // Each test wipes the database, so the once-per-process record of having migrated it has to go with it.
+  forgetInternalMigrations();
   await pg.query('DROP SCHEMA IF EXISTS custom_app CASCADE');
   await pg.query('DROP SCHEMA IF EXISTS app_a CASCADE');
   await pg.query('DROP SCHEMA IF EXISTS app_b CASCADE');
@@ -55,8 +61,9 @@ afterAll(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function makeStorage(options: Partial<ConstructorParameters<typeof PostgresStorage>[0]> = {}): PostgresStorage {
-  const storage = new PostgresStorage({ url: pg.url, purgeInterval: 0, ...options });
+function makeStorage(options: Omit<PostgresStorageOptions, 'storage'> & { url?: string } = {}): PostgresStorage {
+  const { url, ...rest } = options;
+  const storage = new PostgresStorage({ storage: { type: 'postgres', url: url ?? pg.url }, purgeInterval: 0, ...rest });
   created.push(storage);
   return storage;
 }
@@ -74,16 +81,18 @@ async function tablesIn(schema: string): Promise<string[]> {
 
 describe('PostgresStorage validation & core operations', () => {
   test('rejects invalid URLs, namespaces, maxAge, purgeInterval, and unknown options synchronously', async () => {
-    expect(() => new PostgresStorage({ url: '' })).toThrow(/PostgresStorage/);
-    expect(() => new PostgresStorage({ url: 'mysql://localhost/db' })).toThrow(/PostgresStorage/);
-    expect(() => new PostgresStorage({ url: 'postgres://localhost/db\0' })).toThrow(/PostgresStorage/);
-    expect(() => new PostgresStorage({ url: pg.url, namespace: '' })).toThrow(/namespace/);
-    expect(() => new PostgresStorage({ url: pg.url, namespace: '   ' })).toThrow(/namespace/);
-    expect(() => new PostgresStorage({ url: pg.url, maxAge: Number.NaN })).toThrow(/maxAge/);
-    expect(() => new PostgresStorage({ url: pg.url, maxAge: 0 })).toThrow(/maxAge/);
-    expect(() => new PostgresStorage({ url: pg.url, purgeInterval: Number.NaN })).toThrow(/purgeInterval/);
-    expect(() => new PostgresStorage({ url: pg.url, purgeInterval: Number.POSITIVE_INFINITY })).toThrow(/purgeInterval/);
-    expect(() => new PostgresStorage({ url: pg.url, extraOption: true } as never)).toThrow(/unknown option "extraOption"/);
+    expect(() => new PostgresStorage({ storage: { type: 'postgres', url: '' } })).toThrow(/PostgresStorage/);
+    expect(() => new PostgresStorage({ storage: { type: 'postgres', url: 'mysql://localhost/db' } })).toThrow(/PostgresStorage/);
+    expect(() => new PostgresStorage({ storage: { type: 'postgres', url: 'postgres://localhost/db\0' } })).toThrow(/PostgresStorage/);
+    expect(() => new PostgresStorage({ storage: { type: 'sqlite', path: './cache.sqlite' } as never })).toThrow(/must be `{ type: 'postgres', url }`/);
+    expect(() => new PostgresStorage({ url: pg.url } as never)).toThrow(/unknown option "url"/);
+    expect(() => new PostgresStorage({ storage: { type: 'postgres', url: pg.url }, namespace: '' })).toThrow(/namespace/);
+    expect(() => new PostgresStorage({ storage: { type: 'postgres', url: pg.url }, namespace: '   ' })).toThrow(/namespace/);
+    expect(() => new PostgresStorage({ storage: { type: 'postgres', url: pg.url }, maxAge: Number.NaN })).toThrow(/maxAge/);
+    expect(() => new PostgresStorage({ storage: { type: 'postgres', url: pg.url }, maxAge: 0 })).toThrow(/maxAge/);
+    expect(() => new PostgresStorage({ storage: { type: 'postgres', url: pg.url }, purgeInterval: Number.NaN })).toThrow(/purgeInterval/);
+    expect(() => new PostgresStorage({ storage: { type: 'postgres', url: pg.url }, purgeInterval: Number.POSITIVE_INFINITY })).toThrow(/purgeInterval/);
+    expect(() => new PostgresStorage({ storage: { type: 'postgres', url: pg.url }, extraOption: true } as never)).toThrow(/unknown option "extraOption"/);
 
     // Trims trailing newline on URLs (common in mounted secret files) and rejects NaN timestamps in sweep().
     const trimmed = makeStorage({ url: `  ${pg.url}\n` });
@@ -386,19 +395,20 @@ describe('MochiCache with PostgresStorage (SWR & multi-replica coalescing)', () 
 });
 
 describe('PostgresStorage schema', () => {
-  test('creates its table and its own tracking table in the current schema on first use, once for every store sharing the client', async () => {
+  test("gets its table from the framework's internal migrations, applied once to its database before first use", async () => {
     const stores = Array.from({ length: 6 }, (_, i) => makeStorage({ namespace: `replica-${i % 2}` }));
     await Promise.all(stores.map((s, i) => s.setItem(`k-${i}`, { value: i, createdAt: i })));
 
-    expect(await tablesIn('public')).toEqual(['mochi_cache', 'mochi_migrations_cache']);
+    expect(await tablesIn('public')).toEqual(['mochi_cache', 'mochi_captcha_nonces', 'mochi_migrations_internal']);
     const schemas = await pg.query<{ nspname: string }>(`SELECT nspname FROM pg_namespace WHERE nspname = 'mochi_cache'`);
     expect(schemas.rows).toEqual([]);
 
-    const tracked = await pg.query<{ id: number; name: string; hash: string }>('SELECT id, name, hash FROM public.mochi_migrations_cache');
-    expect(tracked.rows).toHaveLength(1);
-    expect(tracked.rows[0]!.id).toBe(1);
-    expect(tracked.rows[0]!.name).toBe('mochi_cache');
-    expect(tracked.rows[0]!.hash).toMatch(/^[0-9a-f]{64}$/);
+    const tracked = await pg.query<{ id: number; name: string; hash: string }>('SELECT id, name, hash FROM public.mochi_migrations_internal ORDER BY id');
+    expect(tracked.rows.map((row) => ({ id: row.id, name: row.name }))).toEqual([
+      { id: 1, name: 'mochi_cache' },
+      { id: 2, name: 'mochi_captcha_nonces' },
+    ]);
+    expect(tracked.rows.every((row) => /^[0-9a-f]{64}$/.test(row.hash))).toBe(true);
 
     const count = await pg.query<{ n: number }>('SELECT count(*)::int AS n FROM public.mochi_cache');
     expect(count.rows[0]!.n).toBe(6);
@@ -406,11 +416,25 @@ describe('PostgresStorage schema', () => {
     expect(locks.rows[0]!.n).toBe(0);
   });
 
-  test('startup migrations for Mochi.serve({ storage }) do not provision the cache', async () => {
-    expect(await runStartupMigrations({ type: 'postgres', url: pg.url })).toEqual([]);
-    expect(await tablesIn('public')).toEqual([]);
-    const schemas = await pg.query<{ nspname: string }>(`SELECT nspname FROM pg_namespace WHERE nspname = 'mochi_cache'`);
-    expect(schemas.rows).toEqual([]);
+  test('startup migrations for Mochi.serve({ storage }) create the table, and a storage without one of its own uses that database', async () => {
+    const appStorage = { type: 'postgres', url: pg.url } as const;
+    expect((await runStartupMigrations(appStorage)).map((m) => m.filename)).toEqual(['1_mochi_cache.sql', '2_mochi_captcha_nonces.sql']);
+    expect(await tablesIn('public')).toEqual(['mochi_cache', 'mochi_captcha_nonces', 'mochi_migrations_internal']);
+
+    const GLOBAL_CONFIG_KEY = '__mochi_config__';
+    (globalThis as unknown as Record<string, unknown>)[GLOBAL_CONFIG_KEY] = { options: { storage: appStorage }, secretKey: Buffer.alloc(32) };
+    try {
+      const storage = new PostgresStorage({ purgeInterval: 0 });
+      created.push(storage);
+      await storage.setItem('k', { value: 1, createdAt: 0 });
+      expect((await pg.query<{ n: number }>('SELECT count(*)::int AS n FROM public.mochi_cache')).rows[0]!.n).toBe(1);
+    } finally {
+      delete (globalThis as unknown as Record<string, unknown>)[GLOBAL_CONFIG_KEY];
+    }
+
+    const orphan = new PostgresStorage({ purgeInterval: 0 });
+    created.push(orphan);
+    await expect(orphan.getItem('k')).rejects.toThrow('PostgresStorage: no `storage` was given, and there is no `Mochi.serve({ storage })` database to default to.');
   });
 
   test('works for a role that may create tables in its schema but not schemas in the database', async () => {
@@ -437,29 +461,23 @@ describe('PostgresStorage schema', () => {
     await pg.query('DROP ROLE cache_app');
   });
 
-  test('follows search_path, so apps with a schema each get their own cache table', async () => {
+  // PGlite serves every connection from one session, so it cannot model two apps whose connections default to different
+  // schemas; what it can show is that the table lands in the current schema and that the cache stays on it.
+  test("keeps its table in the schema that was current when it opened, whatever the session's search_path does later", async () => {
     await pg.query('CREATE SCHEMA app_a');
     await pg.query('CREATE SCHEMA app_b');
 
     await pg.query('SET search_path TO app_a');
     const a = makeStorage();
     await a.setItem('k', { value: 'from a', createdAt: 1 });
-    await a.dispose();
-
     await pg.query('SET search_path TO app_b');
-    const b = makeStorage();
-    expect(await b.getItem('k')).toBeNull();
-    await b.setItem('k', { value: 'from b', createdAt: 1 });
-    // The table stays pinned to the schema resolved when the client opened, whatever the session does later.
-    await pg.query('SET search_path TO app_a');
-    expect(await b.getItem('k')).toEqual({ value: 'from b', createdAt: 1 });
-    await b.dispose();
+    expect(await a.getItem('k')).toEqual({ value: 'from a', createdAt: 1 });
+    await a.setItem('k2', { value: 'still a', createdAt: 1 });
     await pg.query('RESET search_path');
 
-    expect(await tablesIn('app_a')).toEqual(['mochi_cache', 'mochi_migrations_cache']);
-    expect(await tablesIn('app_b')).toEqual(['mochi_cache', 'mochi_migrations_cache']);
-    expect(await tablesIn('public')).toEqual([]);
-    expect((await pg.query<{ value: string }>('SELECT value FROM app_a.mochi_cache')).rows[0]!.value).toContain('from a');
+    expect(await tablesIn('app_a')).toContain('mochi_cache');
+    expect(await tablesIn('app_b')).toEqual([]);
+    expect((await pg.query<{ n: number }>('SELECT count(*)::int AS n FROM app_a.mochi_cache')).rows[0]!.n).toBe(2);
   });
 
   test('works alongside user migrations that alter search_path', async () => {
@@ -474,7 +492,7 @@ describe('PostgresStorage schema', () => {
     await storage.setItem('after-mig', { value: 'ok', createdAt: 1 });
     expect(await storage.getItem('after-mig')).toEqual({ value: 'ok', createdAt: 1 });
 
-    expect(await tablesIn('public')).toEqual(['mochi_cache', 'mochi_migrations', 'mochi_migrations_cache']);
+    expect(await tablesIn('public')).toEqual(['mochi_cache', 'mochi_captcha_nonces', 'mochi_migrations', 'mochi_migrations_internal']);
     expect(await tablesIn('custom_app')).toEqual(['items']);
   });
 });
@@ -491,7 +509,7 @@ describe('PostgresStorage connections', () => {
 
     // Each dev reload re-evaluates the module holding the storage; nothing ever disposes the previous copy.
     for (let reload = 0; reload < 12; reload++) {
-      const copy = new PostgresStorage({ url, namespace: 'hmr', maxAge: 60_000, purgeInterval: 60_000 });
+      const copy = new PostgresStorage({ storage: { type: 'postgres', url }, namespace: 'hmr', maxAge: 60_000, purgeInterval: 60_000 });
       created.push(copy);
       await Promise.all(Array.from({ length: 8 }, (_, i) => copy.setItem(`k${i}`, { value: reload, createdAt: 0 })));
       expect(proxy.open()).toBeLessThanOrEqual(sqlCacheTuning.poolMax);

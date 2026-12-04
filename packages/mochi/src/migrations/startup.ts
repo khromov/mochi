@@ -1,13 +1,11 @@
 import path from 'node:path';
 import { pinGlobal } from '../utils/globalState';
 import { logger } from '../utils/log';
+import { INTERNAL_MIGRATIONS } from './internal';
 import { runMigrations } from './runner';
 import type { AppliedMigration } from './runner';
 import { storageKey } from './storage';
 import type { MochiStorage } from './storage';
-
-// Resolves to this directory both in the repo and in the published package (src/ ships verbatim).
-const FRAMEWORK_MIGRATIONS_DIR = path.dirname(Bun.fileURLToPath(import.meta.url));
 
 /**
  * Resolved from the current working directory (the project root at launch) rather than the entry's
@@ -19,6 +17,31 @@ function userMigrationsDir(dbType: 'sqlite' | 'postgres'): string {
 
 // Keyed per database so Mochi.serve() and Mochi.worker() on the same storage share one run per process.
 const runs = pinGlobal<Map<string, Promise<AppliedMigration[]>>>('__mochi_migrations_runs__', () => new Map());
+
+const internalRuns = pinGlobal<Map<string, Promise<AppliedMigration[]>>>('__mochi_internal_migrations_runs__', () => new Map());
+
+/**
+ * Apply the framework's own migrations (`mochi_migrations_internal`) to a database, once per database per process.
+ * `Mochi.serve({ storage })` does this at boot; a feature pointed at another database does it before its first use.
+ */
+export function ensureInternalMigrations(storage: MochiStorage): Promise<AppliedMigration[]> {
+  const key = storageKey(storage);
+  let run = internalRuns.get(key);
+  if (!run) {
+    run = runMigrations({
+      storage,
+      dir: `mochi-framework/migrations/${storage.type}`,
+      sources: INTERNAL_MIGRATIONS[storage.type],
+      table: 'mochi_migrations_internal',
+      label: 'mochi',
+      tolerateHistoryMismatch: true,
+    });
+    internalRuns.set(key, run);
+    const started = run;
+    started.catch(() => internalRuns.delete(key));
+  }
+  return run;
+}
 
 /** Apply framework-internal migrations (`mochi_migrations_internal`) and then the app's (`mochi_migrations`) against `storage`. */
 export async function runStartupMigrations(storage: MochiStorage): Promise<AppliedMigration[]> {
@@ -45,13 +68,7 @@ async function migrateAll(storage: MochiStorage): Promise<AppliedMigration[]> {
   // Random jitter desynchronizes replicas booting simultaneously, so they don't contend for the lock at once.
   await new Promise((resolve) => setTimeout(resolve, Math.random() * 500));
   const dbType = storage.type;
-  const framework = await runMigrations({
-    storage,
-    dir: path.join(FRAMEWORK_MIGRATIONS_DIR, dbType),
-    table: 'mochi_migrations_internal',
-    label: 'mochi',
-    tolerateHistoryMismatch: true,
-  });
+  const framework = await ensureInternalMigrations(storage);
   const app = await runMigrations({ storage, dir: userMigrationsDir(dbType), table: 'mochi_migrations', label: 'app' });
   return [...framework, ...app];
 }

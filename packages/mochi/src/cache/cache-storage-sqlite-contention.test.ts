@@ -4,10 +4,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MochiCache } from './cache';
-import { SqliteStorage } from './cache-storage';
+import { SqliteStorage, type SqliteStorageOptions } from './cache-storage';
 import { sqlCacheTuning } from './sql-backend';
 import { mochiEvents } from '../events';
 import { initExtensions } from '../extensions';
+import { ensureInternalMigrations } from '../migrations/startup';
 
 // Lock contention between processes: every test here holds or races for the SQLite write lock from a second process,
 // so they are slower than, and kept apart from, the rest of the SqliteStorage suite.
@@ -24,8 +25,9 @@ function makeDbPath(name = 'cache.sqlite'): string {
   return join(dir, name);
 }
 
-function makeStorage(options: Partial<ConstructorParameters<typeof SqliteStorage>[0]> = {}): SqliteStorage {
-  const storage = new SqliteStorage({ path: options.path ?? makeDbPath(), purgeInterval: 0, ...options });
+function makeStorage(options: Omit<SqliteStorageOptions, 'storage'> & { path?: string } = {}): SqliteStorage {
+  const { path, ...rest } = options;
+  const storage = new SqliteStorage({ storage: { type: 'sqlite', path: path ?? makeDbPath() }, purgeInterval: 0, ...rest });
   created.push(storage);
   return storage;
 }
@@ -108,7 +110,8 @@ describe('SqliteStorage under cross-process lock contention', () => {
     sqlCacheTuning.sqliteInitBusyTimeoutMs = 200;
     sqlCacheTuning.unavailableCooldownMs = 1_500;
     const dbPath = makeDbPath('wal-deadline.sqlite');
-    await queryDb(dbPath, 'CREATE TABLE seed_check (x integer)');
+    // Already migrated, as the app's own database is by boot, so the open goes straight to the WAL switch.
+    await ensureInternalMigrations({ type: 'sqlite', path: dbPath });
 
     const lock = await holdWriteLock(dbPath, 700);
     const storage = makeStorage({ path: dbPath });
@@ -236,7 +239,7 @@ describe('SqliteStorage under cross-process lock contention', () => {
   test('separate processes cold-booting on a brand-new file all succeed', async () => {
     const dbPath = makeDbPath('cold-boot.sqlite');
     const script = `const { SqliteStorage } = await import(process.argv[1]);
-      const storage = new SqliteStorage({ path: process.argv[2], purgeInterval: 0 });
+      const storage = new SqliteStorage({ storage: { type: 'sqlite', path: process.argv[2] }, purgeInterval: 0 });
       try {
         await storage.setItem('k' + process.argv[3], { value: process.argv[3], createdAt: 0 });
         process.stdout.write('ok');
@@ -250,6 +253,6 @@ describe('SqliteStorage under cross-process lock contention', () => {
 
     const reader = makeStorage({ path: dbPath });
     expect(await reader.count()).toBe(8);
-    expect(await queryDb(dbPath, 'SELECT id FROM mochi_migrations_cache')).toEqual([{ id: 1 }]);
+    expect(await queryDb(dbPath, 'SELECT id FROM mochi_migrations_internal ORDER BY id')).toEqual([{ id: 1 }, { id: 2 }]);
   }, 30_000);
 });

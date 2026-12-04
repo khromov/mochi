@@ -1,9 +1,9 @@
 import { SQL } from 'bun';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { CACHE_TABLE, cacheMigrations } from './migrations';
 import { applyFilter } from '../extensions';
-import { applyStoreMigrations } from '../migrations/storeMigrations';
+import { CACHE_TABLE } from '../migrations/internal';
+import { ensureInternalMigrations } from '../migrations/startup';
 import { pinGlobal } from '../utils/globalState';
 import type { PostgresConnectionOptions } from '../utils/postgresUrl';
 
@@ -238,6 +238,8 @@ interface Connection {
   table: string;
 }
 
+const QUOTED_CACHE_TABLE = `"${CACHE_TABLE}"`;
+
 /**
  * One SQL client per database, shared by every `SqliteStorage` / `PostgresStorage` instance and namespace on it and
  * closed when the last of them releases it — so dev reloads and extra namespaces never multiply connections.
@@ -350,6 +352,8 @@ class SqlBackend {
   }
 
   private async openSqlite(file: string): Promise<Connection> {
+    // A no-op for the app's own `storage`, which `Mochi.serve()` migrated at boot; any other file gets the schema here.
+    await ensureInternalMigrations({ type: 'sqlite', path: file });
     mkdirSync(dirname(file), { recursive: true });
     const sql = new SQL({ adapter: 'sqlite', filename: file });
     try {
@@ -357,9 +361,8 @@ class SqlBackend {
       await enableWal(sql, file);
       // Without an fsync per write the lock is held a fraction as long; in WAL mode this risks only the newest entries on power loss, never the file.
       await sql.unsafe('PRAGMA synchronous = NORMAL');
-      const { qualify } = await applyStoreMigrations(sql, 'sqlite', cacheMigrations);
       await sql.unsafe(`PRAGMA busy_timeout = ${Math.ceil(this.limits.statementTimeoutMs)}`);
-      return { sql, table: qualify(CACHE_TABLE) };
+      return { sql, table: QUOTED_CACHE_TABLE };
     } catch (err) {
       await sql.close().catch(() => {});
       throw err;
@@ -373,8 +376,8 @@ class SqlBackend {
       (n) => Number.isInteger(n) && n >= 1,
       'a whole number of connections, 1 or more',
     );
-    // Unnamed statements, autocommit single statements and one transaction-scoped schema step: nothing depends on
-    // session state, so this also works behind a transaction-mode pooler.
+    // Unnamed, autocommit single statements: the cache's own traffic depends on no session state, so it works behind a
+    // transaction-mode pooler once the schema exists.
     const sql = new SQL({
       adapter: 'postgres',
       ...options,
@@ -385,12 +388,17 @@ class SqlBackend {
     });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const migrated = applyStoreMigrations(sql, 'postgres', cacheMigrations, { lockTimeoutMs: sqlCacheTuning.initTimeoutMs });
+      // Asked on this client first, because its connection timeout is the short one: the migration runner would wait far
+      // longer on an unreachable host. The answer pins the table to the schema it is created in.
+      const rows = (await sql.unsafe(`SELECT coalesce(current_schema(), 'public') AS schema`)) as { schema: string }[];
+      const schema = (rows[0]?.schema ?? 'public').replaceAll('"', '""');
+      // A no-op for the app's own `storage`, which `Mochi.serve()` migrated at boot; any other database gets the schema here.
+      const migrated = ensureInternalMigrations({ type: 'postgres', url: options.url });
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new SqlCacheTimeoutError(`${this.label}: opening the database exceeded ${sqlCacheTuning.initTimeoutMs}ms`)), sqlCacheTuning.initTimeoutMs);
       });
-      const { qualify } = await Promise.race([migrated, timeout]);
-      return { sql, table: qualify(CACHE_TABLE) };
+      await Promise.race([migrated, timeout]);
+      return { sql, table: `"${schema}".${QUOTED_CACHE_TABLE}` };
     } catch (err) {
       void sql.close({ timeout: 0 }).catch(() => {});
       throw err;

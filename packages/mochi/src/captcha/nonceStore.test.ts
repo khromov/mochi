@@ -1,24 +1,33 @@
-import { describe, expect, test, afterAll } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { Database } from 'bun:sqlite';
-import { MemoryNonceStore, SqliteNonceStore } from './nonceStore';
+import { MemoryNonceStore, SqlNonceStore } from './nonceStore';
+import { startTestPostgres, type TestPostgres } from '../__fixtures__/postgres/startTestPostgres';
+import type { MochiStorage } from '../migrations/storage';
 
 const dir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-nonce-test-'));
 
-// Track every SqliteNonceStore so afterAll can close its handle before removing
-// the temp dir — Windows refuses to delete a DB file while a handle is open.
-const stores: SqliteNonceStore[] = [];
-function sqliteStore(file: string): SqliteNonceStore {
-  const store = new SqliteNonceStore(file);
+// Every store is tracked so afterAll can close its handle before removing the temp dir, which Windows requires.
+const stores: SqlNonceStore[] = [];
+function sqlStore(storage: MochiStorage): SqlNonceStore {
+  const store = new SqlNonceStore(storage);
   stores.push(store);
   return store;
 }
+const sqlite = (name: string): MochiStorage => ({ type: 'sqlite', path: path.join(dir, name) });
 
-afterAll(() => {
+let pg: TestPostgres;
+
+beforeAll(async () => {
+  pg = await startTestPostgres({ maxConnections: Infinity });
+});
+
+afterAll(async () => {
   for (const store of stores) {
-    store.close();
+    await store.close();
   }
+  await pg?.close();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -38,53 +47,95 @@ describe('MemoryNonceStore', () => {
   });
 });
 
-describe('SqliteNonceStore', () => {
-  test('a nonce is consumable exactly once', () => {
-    const store = sqliteStore(path.join(dir, 'once.sqlite'));
-    expect(store.consume('a', future())).toBe(true);
-    expect(store.consume('a', future())).toBe(false);
+describe('SqlNonceStore (sqlite)', () => {
+  test('rejects anything that is not a database descriptor', () => {
+    expect(() => new SqlNonceStore({ type: 'sqlite', path: ':memory:' })).toThrow(/SqlNonceStore: expected/);
+    expect(() => new SqlNonceStore('nonces.sqlite' as unknown as MochiStorage)).toThrow(/SqlNonceStore: expected/);
   });
 
-  test('an expired nonce is pruned and consumable again', () => {
-    const store = sqliteStore(path.join(dir, 'expired.sqlite'));
-    expect(store.consume('a', Date.now() - 1)).toBe(true);
-    expect(store.consume('a', future())).toBe(true);
+  test('a nonce is consumable exactly once', async () => {
+    const store = sqlStore(sqlite('once.sqlite'));
+    expect(await store.consume('a', future())).toBe(true);
+    expect(await store.consume('a', future())).toBe(false);
   });
 
-  test('seen nonces survive across store instances on the same file', () => {
-    const file = path.join(dir, 'persist.sqlite');
-    expect(sqliteStore(file).consume('a', future())).toBe(true);
-    expect(sqliteStore(file).consume('a', future())).toBe(false);
+  test('concurrent consumes of one nonce let exactly one through', async () => {
+    const store = sqlStore(sqlite('race.sqlite'));
+    const results = await Promise.all(Array.from({ length: 20 }, () => store.consume('a', future())));
+    expect(results.filter(Boolean)).toHaveLength(1);
   });
 
-  // There is no background sweeper: pruning rides on consume. That's sound only
-  // because a row can't appear without a consume, so the table stays bounded by
-  // what was spent inside the expiry window rather than growing forever.
-  test('expired rows are pruned by later consumes, so the table stays bounded', () => {
-    const file = path.join(dir, 'bounded.sqlite');
-    const store = sqliteStore(file);
-    const db = new Database(file);
-    const rows = () => (db.query('SELECT COUNT(*) AS n FROM nonces').get() as { n: number }).n;
+  test('an expired nonce is pruned and consumable again', async () => {
+    const store = sqlStore(sqlite('expired.sqlite'));
+    expect(await store.consume('a', Date.now() - 1)).toBe(true);
+    expect(await store.consume('a', future())).toBe(true);
+  });
 
+  test('seen nonces survive across store instances on the same file', async () => {
+    const storage = sqlite('persist.sqlite');
+    expect(await sqlStore(storage).consume('a', future())).toBe(true);
+    expect(await sqlStore(storage).consume('a', future())).toBe(false);
+  });
+
+  // There is no background sweeper: pruning rides on consume. That's sound only because a row can't appear without a
+  // consume, so the table stays bounded by what was spent inside the expiry window rather than growing forever.
+  test('expired rows are pruned by later consumes, so the table stays bounded', async () => {
+    const storage = sqlite('bounded.sqlite');
+    const store = sqlStore(storage);
     for (let i = 0; i < 50; i++) {
-      store.consume(`expired-${i}`, Date.now() - 1);
+      await store.consume(`expired-${i}`, Date.now() - 1);
     }
-    store.consume('live', future());
-    expect(rows()).toBe(1);
+    await store.consume('live', future());
+    const db = new Database(path.join(dir, 'bounded.sqlite'), { readonly: true });
+    expect((db.query('SELECT count(*) AS n FROM mochi_captcha_nonces').get() as { n: number }).n).toBe(1);
     db.close();
   });
 
-  test('prunes via an index rather than scanning the table', () => {
-    const file = path.join(dir, 'indexed.sqlite');
-    sqliteStore(file);
-    const db = new Database(file);
+  test('prunes via an index rather than scanning the table', async () => {
+    await sqlStore(sqlite('indexed.sqlite')).consume('a', future());
+    const db = new Database(path.join(dir, 'indexed.sqlite'), { readonly: true });
     const plan = db
-      .query('EXPLAIN QUERY PLAN DELETE FROM nonces WHERE expires_at < ?')
+      .query('EXPLAIN QUERY PLAN DELETE FROM mochi_captcha_nonces WHERE expires_at < ?')
       .all(Date.now())
       .map((r) => (r as { detail: string }).detail)
       .join(' ');
-    expect(plan).toContain('USING INDEX nonces_expires_at');
-    expect(plan).not.toContain('SCAN nonces');
     db.close();
+    expect(plan).toContain('USING INDEX mochi_captcha_nonces_expires_at_idx');
+    expect(plan).not.toContain('SCAN mochi_captcha_nonces');
+  });
+
+  test("gets its table from the framework's internal migrations, applied to the file before first use", async () => {
+    const file = path.join(dir, 'schema.sqlite');
+    await sqlStore({ type: 'sqlite', path: file }).consume('a', future());
+    const db = new Database(file, { readonly: true });
+    const tables = (db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[]).map((row) => row.name);
+    const tracked = db.query('SELECT id, name FROM mochi_migrations_internal ORDER BY id').all();
+    db.close();
+    expect(tables).toEqual(['mochi_cache', 'mochi_captcha_nonces', 'mochi_migrations_internal']);
+    expect(tracked).toEqual([
+      { id: 1, name: 'mochi_cache' },
+      { id: 2, name: 'mochi_captcha_nonces' },
+    ]);
+  });
+});
+
+describe('SqlNonceStore (postgres)', () => {
+  test('a nonce is consumable exactly once, across instances and under concurrency', async () => {
+    const storage: MochiStorage = { type: 'postgres', url: pg.url };
+    const store = sqlStore(storage);
+    expect(await store.consume('a', future())).toBe(true);
+    expect(await store.consume('a', future())).toBe(false);
+    expect(await sqlStore(storage).consume('a', future())).toBe(false);
+
+    const results = await Promise.all(Array.from({ length: 20 }, () => store.consume('b', future())));
+    expect(results.filter(Boolean)).toHaveLength(1);
+  });
+
+  test('an expired nonce is pruned and consumable again', async () => {
+    const store = sqlStore({ type: 'postgres', url: pg.url });
+    expect(await store.consume('expired', Date.now() - 1)).toBe(true);
+    expect(await store.consume('expired', future())).toBe(true);
+    const rows = await pg.query<{ n: number }>("SELECT count(*)::int AS n FROM mochi_captcha_nonces WHERE nonce = 'expired'");
+    expect(rows.rows[0]!.n).toBe(1);
   });
 });

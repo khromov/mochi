@@ -80,6 +80,6 @@ export const persistenceRows: PersistenceRow[] = [
     memory: { status: 'yes', isDefault: true },
     file: { status: 'no' },
     sqlite: { status: 'yes' },
-    postgres: { status: 'no' },
+    postgres: { status: 'yes' },
   },
 ];

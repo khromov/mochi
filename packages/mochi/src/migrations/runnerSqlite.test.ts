@@ -3,6 +3,7 @@ import { SQL } from 'bun';
 import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { runMigrations } from './runner';
+import { ensureInternalMigrations } from './startup';
 
 const root = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-migrate-sqlite-'));
 let dir: string;
@@ -229,5 +230,78 @@ describe('runMigrations (sqlite)', () => {
     await runMigrations({ storage: { type: 'sqlite', path: db }, dir, table: 'custom_migrations' });
     expect((await rows('SELECT id FROM custom_migrations')).map((r) => r.id)).toEqual([1]);
     await expect(runMigrations({ storage: { type: 'sqlite', path: db }, dir, table: 'bad"name' })).rejects.toThrow(/not a valid table name/);
+  });
+});
+
+describe('runMigrations on a database that is already up to date', () => {
+  const sources = [
+    { filename: '1_a.sql', contents: 'CREATE TABLE a (x integer);' },
+    { filename: '2_b.sql', contents: 'CREATE TABLE b (x integer);' },
+  ];
+
+  test('takes its migrations from memory when given sources, under the same rules as files', async () => {
+    const storage = { type: 'sqlite', path: path.join(root, 'sources.db') } as const;
+    const applied = await runMigrations({ storage, dir: 'embedded/set', sources, table: 'mochi_migrations_test', label: 'test' });
+    expect(applied.map((m) => m.filename)).toEqual(['1_a.sql', '2_b.sql']);
+    expect(await runMigrations({ storage, dir: 'embedded/set', sources, table: 'mochi_migrations_test', label: 'test' })).toEqual([]);
+    await expect(runMigrations({ storage, dir: 'embedded/set', sources: [{ filename: '2_gap.sql', contents: 'SELECT 1;' }] })).rejects.toThrow();
+  });
+
+  test('only reads, so it does not wait for a write lock another connection holds', async () => {
+    const file = path.join(root, 'warm.db');
+    const storage = { type: 'sqlite', path: file } as const;
+    await runMigrations({ storage, dir: 'embedded/set', sources, table: 'mochi_migrations_test' });
+
+    const holder = new SQL({ adapter: 'sqlite', filename: file });
+    await holder.unsafe('PRAGMA journal_mode = WAL');
+    await holder.unsafe('BEGIN IMMEDIATE');
+    try {
+      // A run that locked or created anything would sit out the 30s busy timeout here, with the lock holder unable to move.
+      const started = performance.now();
+      expect(await runMigrations({ storage, dir: 'embedded/set', sources, table: 'mochi_migrations_test' })).toEqual([]);
+      expect(performance.now() - started).toBeLessThan(2_000);
+    } finally {
+      await holder.unsafe('ROLLBACK');
+      await holder.close();
+    }
+  }, 60_000);
+
+  test('a tolerated history mismatch warns and returns without locking either', async () => {
+    const file = path.join(root, 'warm-skew.db');
+    const storage = { type: 'sqlite', path: file } as const;
+    await runMigrations({ storage, dir: 'embedded/set', sources, table: 'mochi_migrations_test' });
+
+    const holder = new SQL({ adapter: 'sqlite', filename: file });
+    await holder.unsafe('PRAGMA journal_mode = WAL');
+    await holder.unsafe("INSERT INTO mochi_migrations_test (id, name, hash) VALUES (3, 'c', 'abc')");
+    await holder.unsafe('BEGIN IMMEDIATE');
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const started = performance.now();
+      expect(await runMigrations({ storage, dir: 'embedded/set', sources, table: 'mochi_migrations_test', label: 'test', tolerateHistoryMismatch: true })).toEqual([]);
+      expect(performance.now() - started).toBeLessThan(2_000);
+      expect(warn.mock.calls.flat().join(' ')).toContain('Database test migration is at version 3 ("c") but you are booting an older version');
+    } finally {
+      warn.mockRestore();
+      await holder.unsafe('ROLLBACK');
+      await holder.close();
+    }
+  }, 60_000);
+});
+
+describe('ensureInternalMigrations', () => {
+  test("applies the framework's own set once per database per process", async () => {
+    const storage = { type: 'sqlite', path: path.join(root, 'internal.db') } as const;
+    const first = ensureInternalMigrations(storage);
+    expect(ensureInternalMigrations({ type: 'sqlite', path: `${root}/./internal.db` })).toBe(first);
+    expect((await first).map((m) => m.filename)).toEqual(['1_mochi_cache.sql', '2_mochi_captcha_nonces.sql']);
+
+    const sql = new SQL({ adapter: 'sqlite', filename: storage.path });
+    try {
+      const tables = (await sql.unsafe("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")) as { name: string }[];
+      expect(tables.map((row) => row.name)).toEqual(['mochi_cache', 'mochi_captcha_nonces', 'mochi_migrations_internal']);
+    } finally {
+      await sql.close();
+    }
   });
 });

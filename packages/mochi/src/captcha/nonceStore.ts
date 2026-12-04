@@ -1,4 +1,9 @@
-import { Database } from 'bun:sqlite';
+import { SQL } from 'bun';
+import { resolve } from 'node:path';
+import { CAPTCHA_NONCES_TABLE } from '../migrations/internal';
+import { ensureInternalMigrations } from '../migrations/startup';
+import { isValidStorage, type MochiStorage } from '../migrations/storage';
+import { parsePostgresUrl } from '../utils/postgresUrl';
 import type { NonceStore } from './types';
 
 export class MemoryNonceStore implements NonceStore {
@@ -21,30 +26,60 @@ export class MemoryNonceStore implements NonceStore {
   }
 }
 
-export class SqliteNonceStore implements NonceStore {
-  private db: Database;
+const TABLE = `"${CAPTCHA_NONCES_TABLE}"`;
 
-  constructor(path: string) {
-    this.db = new Database(path, { create: true });
-    this.db.run('CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, expires_at INTEGER NOT NULL)');
-    // Without this the prune below is a full table scan on every consume — the
-    // primary key indexes `nonce`, not `expires_at`.
-    this.db.run('CREATE INDEX IF NOT EXISTS nonces_expires_at ON nonces (expires_at)');
+/**
+ * Spent nonces in a SQLite or Postgres database, so replay protection survives a restart and, on a shared database,
+ * holds across instances. The table comes from the framework's internal migrations.
+ */
+export class SqlNonceStore implements NonceStore {
+  private client?: Promise<SQL>;
+
+  constructor(private readonly storage: MochiStorage) {
+    if (!isValidStorage(storage)) {
+      throw new Error(`SqlNonceStore: expected { type: 'sqlite', path: 'path/to.db' } or { type: 'postgres', url }.`);
+    }
   }
 
-  consume(nonce: string, expiresAt: number): boolean {
-    // Pruning rides on consume rather than a background sweeper: a row is only
-    // ever added by a consume, so the table can't grow while nothing is calling
-    // this. That makes it self-limiting — no timer to own or shut down.
-    this.db.run('DELETE FROM nonces WHERE expires_at < ?', [Date.now()]);
-    const result = this.db.run('INSERT OR IGNORE INTO nonces (nonce, expires_at) VALUES (?, ?)', [nonce, expiresAt]);
-    return result.changes === 1;
+  async consume(nonce: string, expiresAt: number): Promise<boolean> {
+    const sql = await this.open();
+    // Pruning rides on consume rather than a background sweeper: a row is only ever added by a consume, so the table
+    // can't grow while nothing is calling this.
+    await sql.unsafe(`DELETE FROM ${TABLE} WHERE expires_at < $1`, [Date.now()]);
+    const inserted = (await sql.unsafe(`INSERT INTO ${TABLE} (nonce, expires_at) VALUES ($1, $2) ON CONFLICT (nonce) DO NOTHING RETURNING nonce`, [nonce, expiresAt])) as unknown[];
+    return inserted.length === 1;
   }
 
-  // Release the underlying SQLite handle. Optional in production (the store lives
-  // for the process), but Windows won't delete the DB file while a handle is open,
-  // so tests must close before removing their temp dir.
-  close(): void {
-    this.db.close();
+  async close(): Promise<void> {
+    const client = this.client;
+    this.client = undefined;
+    const sql = await client?.catch(() => undefined);
+    await sql?.close();
+  }
+
+  private open(): Promise<SQL> {
+    if (!this.client) {
+      const opening = this.connect();
+      this.client = opening;
+      // A failed open is tried again by the next consume rather than remembered.
+      opening.catch(() => {
+        if (this.client === opening) {
+          this.client = undefined;
+        }
+      });
+    }
+    return this.client;
+  }
+
+  private async connect(): Promise<SQL> {
+    // A no-op for the app's own `storage`, which `Mochi.serve()` migrated at boot; any other database gets the schema here.
+    await ensureInternalMigrations(this.storage);
+    if (this.storage.type === 'postgres') {
+      return new SQL({ adapter: 'postgres', ...parsePostgresUrl(this.storage.url).options, max: 2, idleTimeout: 30, prepare: false });
+    }
+    const sql = new SQL({ adapter: 'sqlite', filename: resolve(this.storage.path.trim()) });
+    // Another process writing to a shared file holds the lock only briefly, and without a wait a consume landing in that moment would fail.
+    await sql.unsafe('PRAGMA busy_timeout = 250');
+    return sql;
   }
 }
