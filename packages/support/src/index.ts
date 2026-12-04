@@ -55,8 +55,7 @@ await Mochi.serve({
   captcha: {
     bits: Number(process.env.CAPTCHA_POW_BITS) || DEFAULT_CAPTCHA_BITS,
     minAgeMs: Number.isFinite(Number(process.env.CAPTCHA_MIN_AGE_MS)) ? Number(process.env.CAPTCHA_MIN_AGE_MS) : 2000,
-    store: process.env.CAPTCHA_NONCE_STORE === 'sqlite' ? 'sqlite' : 'memory',
-    ...(process.env.CAPTCHA_NONCE_DB ? { storePath: process.env.CAPTCHA_NONCE_DB } : {}),
+    storage: process.env.CAPTCHA_NONCE_STORE === 'sqlite' ? { type: 'sqlite', path: process.env.CAPTCHA_NONCE_DB || '.mochi/captcha-nonces.sqlite' } : 'memory',
   },
   eventHooks: {
     // Boot-only, not a module-level throw: `mochi-framework build` imports this entry without SMTP env, and its capturing stub halts at serve() before hooks run.

@@ -38,8 +38,8 @@ export interface Storage {
   /** Optional list of all stored keys, in no particular order, for observability (e.g. the dev debug bar). `FileStorage` and `MemoryStorage` both implement it. */
   keys?(): string[] | Promise<string[]>;
   /**
-   * Optional teardown, to be awaited. Every built-in storage stops its background sweep; `SqliteStorage` and
-   * `PostgresStorage` also release their database client and reject calls made afterwards.
+   * Optional teardown, to be awaited. Every built-in storage stops its background sweep; `SqlStorage` also releases
+   * its database client and rejects calls made afterwards.
    */
   dispose?(): void | Promise<void>;
 }

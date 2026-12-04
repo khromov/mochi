@@ -3,7 +3,7 @@ import type { Server } from 'bun';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { Mochi } from './Mochi';
-import type { SqliteStorage } from './cache/cache-storage';
+import type { SqlStorage } from './cache/cache-storage';
 import { resetStartupMilestones } from './lifecycle';
 import { toPosixPath } from './utils';
 
@@ -12,7 +12,7 @@ let server: Server<undefined> | undefined;
 
 afterAll(async () => {
   server?.stop(true);
-  const stores = ((globalThis as Record<string, unknown>).__testSsrCacheStores ?? []) as SqliteStorage[];
+  const stores = ((globalThis as Record<string, unknown>).__testSsrCacheStores ?? []) as SqlStorage[];
   for (const store of stores) {
     await store.dispose();
   }
@@ -21,7 +21,7 @@ afterAll(async () => {
   rmSync(projectDir, { recursive: true, force: true });
 });
 
-describe('SqliteStorage inside compiled Svelte SSR pages', () => {
+describe('SqlStorage inside compiled Svelte SSR pages', () => {
   test('applies its embedded schema and caches across requests from bundled .mochi SSR chunks', async () => {
     const sharedDb = toPosixPath(path.join(projectDir, 'app.db'));
     const standaloneDb = toPosixPath(path.join(projectDir, 'standalone-cache.db'));
@@ -32,10 +32,10 @@ describe('SqliteStorage inside compiled Svelte SSR pages', () => {
     writeFileSync(
       pagePath,
       `<script module lang="ts">
-  import { MochiCache, SqliteStorage } from 'mochi-framework';
+  import { MochiCache, SqlStorage } from 'mochi-framework';
 
-  const s1 = new SqliteStorage({ path: '${sharedDb}', namespace: 'ssr-shared', purgeInterval: 0 });
-  const s2 = new SqliteStorage({ path: '${standaloneDb}', namespace: 'ssr-standalone', purgeInterval: 0 });
+  const s1 = new SqlStorage({ storage: { type: 'sqlite', path: '${sharedDb}' }, namespace: 'ssr-shared', purgeInterval: 0 });
+  const s2 = new SqlStorage({ storage: { type: 'sqlite', path: '${standaloneDb}' }, namespace: 'ssr-standalone', purgeInterval: 0 });
   (globalThis as Record<string, unknown>).__testSsrCacheStores = [s1, s2];
 
   let sharedCalls = 0;

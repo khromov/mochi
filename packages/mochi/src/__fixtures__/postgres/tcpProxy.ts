@@ -10,6 +10,8 @@ export interface TcpProxy {
   accepted(): number;
   /** While stalled, nothing a client sends reaches the server, so every query hangs. */
   stall(on: boolean): void;
+  /** While on, a connection still completes its handshake but no query on it reaches the server: a peer that accepts and then goes silent. */
+  stallQueries(on: boolean): void;
   /** Drop everything on the connections open now, in both directions and for good, as a firewall that forgot the flows does; new connections work. */
   silence(): void;
   close(): void;
@@ -20,6 +22,7 @@ interface ProxyState {
   queue: Uint8Array[];
   seenData: boolean;
   silenced: boolean;
+  holding: boolean;
 }
 
 const CANCEL_REQUEST = 80877102;
@@ -29,10 +32,14 @@ export function startTcpProxy(targetPort: number): TcpProxy {
   const clients = new Set<Socket<ProxyState>>();
   let accepted = 0;
   let stalled = false;
+  let queriesStalled = false;
+  // Frontend messages that start a statement: simple Query, and Parse of the extended protocol.
+  const QUERY = 0x51;
+  const PARSE = 0x50;
 
   const flush = (client: Socket<ProxyState>) => {
     const { upstream, queue } = client.data;
-    if (!upstream || stalled) {
+    if (!upstream || stalled || client.data.holding) {
       return;
     }
     for (const chunk of queue.splice(0)) {
@@ -45,7 +52,7 @@ export function startTcpProxy(targetPort: number): TcpProxy {
     port: 0,
     socket: {
       open(client) {
-        client.data = { queue: [], seenData: false, silenced: false };
+        client.data = { queue: [], seenData: false, silenced: false, holding: false };
         clients.add(client);
         accepted++;
         void Bun.connect({
@@ -81,6 +88,9 @@ export function startTcpProxy(targetPort: number): TcpProxy {
           return;
         }
         client.data.seenData = true;
+        if (queriesStalled && (chunk[0] === QUERY || chunk[0] === PARSE)) {
+          client.data.holding = true;
+        }
         // Copied because Bun reuses the buffer once this callback returns.
         client.data.queue.push(new Uint8Array(chunk));
         flush(client);
@@ -104,6 +114,15 @@ export function startTcpProxy(targetPort: number): TcpProxy {
       stalled = on;
       if (!on) {
         for (const client of clients) {
+          flush(client);
+        }
+      }
+    },
+    stallQueries(on) {
+      queriesStalled = on;
+      if (!on) {
+        for (const client of clients) {
+          client.data.holding = false;
           flush(client);
         }
       }

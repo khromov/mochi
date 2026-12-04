@@ -1,22 +1,27 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import path from 'node:path';
 import { mintCaptcha, verifyCaptcha, consumeCaptcha, solveCaptcha } from './captcha';
 import { CAPTCHA_STEPS, chainInput, powInput, leadingZeroBits, sha256Hex, solvePowSlice } from './pow';
-import { DEFAULT_CAPTCHA_BITS, DEFAULT_CAPTCHA_DRIFT_ALLOWANCE_MS } from './config';
+import { DEFAULT_CAPTCHA_BITS, DEFAULT_CAPTCHA_DRIFT_ALLOWANCE_MS, closeCaptchaRuntime, getCaptchaRuntime } from './config';
+import { MemoryNonceStore, type SqlNonceStore } from './nonceStore';
 import { DEFAULT_CAPTCHA_SOLVE_BUDGET_MS } from './pow';
 import { encryptPayload, decryptPayload } from '../islands/payloadCrypto';
 import { initExtensions } from '../extensions';
 import { mochiEvents } from '../events';
 import type { MochiCaptchaVerifyEvent } from '../events';
+import type { MochiStorage } from '../migrations/storage';
 import type { CaptchaResult, MochiCaptchaOptions } from './types';
 
 const GLOBAL_CONFIG_KEY = '__mochi_config__';
 const GLOBAL_RUNTIME_KEY = '__mochi_captcha_runtime__';
 
 // Difficulty is kept low so the tests spend milliseconds, not seconds, hashing.
-function installConfig(captcha: MochiCaptchaOptions = { bits: 8, minAgeMs: 0 }) {
+function installConfig(captcha: MochiCaptchaOptions = { bits: 8, minAgeMs: 0 }, storage?: MochiStorage) {
   (globalThis as unknown as Record<string, unknown>)[GLOBAL_CONFIG_KEY] = {
-    options: { captcha },
+    options: { captcha, storage },
     secretKey: Buffer.from('test-key-for-unit-tests-32bytes!'),
   };
 }
@@ -258,7 +263,7 @@ describe('clock-drift allowance', () => {
     const out = { iat: 0 };
     const first = await verifyAged(10_000, out);
     expect(first.ok).toBe(true);
-    expect(first.ok && first.expiresAt).toBe(out.iat + 1000 + DEFAULT_CAPTCHA_DRIFT_ALLOWANCE_MS);
+    expect(first.ok && first.expiresAt).toBe(out.iat + 1000 + 2 * DEFAULT_CAPTCHA_DRIFT_ALLOWANCE_MS);
     expect(first.ok && first.expiresAt > Date.now()).toBe(true);
     expect((await verifyAged(10_000, out)).ok).toBe(true); // different nonce, unaffected
 
@@ -413,8 +418,8 @@ describe('replay protection', () => {
     installConfig({
       bits: 8,
       minAgeMs: 0,
-      store: {
-        consume: (nonce) => {
+      storage: {
+        consume: (nonce: string) => {
           seen.push(nonce);
           return Promise.resolve(true);
         },
@@ -422,6 +427,70 @@ describe('replay protection', () => {
     });
     expect((await verifyCaptcha(fields(solveCaptcha(mintCaptcha())))).ok).toBe(true);
     expect(seen).toHaveLength(1);
+  });
+
+  test("keeps spent nonces in the app's storage database by default, and in memory when told to", async () => {
+    const file = path.join(mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-captcha-test-')), 'app.sqlite');
+    const appStorage = { type: 'sqlite', path: file } as const;
+    const nonces = () => {
+      const db = new Database(file, { readonly: true });
+      try {
+        return (db.query('SELECT count(*) AS n FROM mochi_captcha_nonces').get() as { n: number }).n;
+      } finally {
+        db.close();
+      }
+    };
+    try {
+      installConfig({ bits: 8, minAgeMs: 0 }, appStorage);
+      const solved = fields(solveCaptcha(mintCaptcha()));
+      expect((await verifyCaptcha(solved)).ok).toBe(true);
+      expect(await verifyCaptcha(solved)).toMatchObject({ ok: false, reason: 'replay' });
+      expect(nonces()).toBe(1);
+      await (getCaptchaRuntime().store as SqlNonceStore).close();
+
+      delete (globalThis as unknown as Record<string, unknown>)[GLOBAL_RUNTIME_KEY];
+      installConfig({ bits: 8, minAgeMs: 0, storage: 'memory' }, appStorage);
+      expect((await verifyCaptcha(fields(solveCaptcha(mintCaptcha())))).ok).toBe(true);
+      expect(getCaptchaRuntime().store).toBeInstanceOf(MemoryNonceStore);
+      expect(nonces()).toBe(1);
+    } finally {
+      rmSync(path.dirname(file), { recursive: true, force: true });
+    }
+  });
+
+  test('a nonce spent on one instance is not forgotten by another whose clock runs ahead within the drift allowance', async () => {
+    const file = path.join(mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-captcha-test-')), 'shared.sqlite');
+    try {
+      installConfig({ bits: 8, minAgeMs: 0, maxAgeMs: 1000, storage: { type: 'sqlite', path: file } });
+      // Minted 15s ago: past maxAgeMs, still inside the drift allowance, so this instance accepts it.
+      const token = sealToken({ iat: Date.now() - 15_000 });
+      const solved = fields({ captcha_token: token, captcha_pow: powFor(token, 8, true) });
+      expect((await verifyCaptcha(solved)).ok).toBe(true);
+
+      // An instance sharing the database, 20s ahead, consumes an unrelated nonce and prunes with its own clock.
+      const store = getCaptchaRuntime().store as SqlNonceStore;
+      const ahead = Date.now() + 20_000;
+      const clock = spyOn(Date, 'now').mockReturnValue(ahead);
+      try {
+        expect(await store.consume('unrelated', ahead + 60_000)).toBe(true);
+      } finally {
+        clock.mockRestore();
+      }
+
+      expect(await verifyCaptcha(solved)).toMatchObject({ ok: false, reason: 'replay' });
+      await closeCaptchaRuntime();
+      expect((globalThis as unknown as Record<string, unknown>)[GLOBAL_RUNTIME_KEY]).toBeUndefined();
+    } finally {
+      rmSync(path.dirname(file), { recursive: true, force: true });
+    }
+  });
+
+  test('refuses the removed store and storePath options instead of ignoring them', () => {
+    installConfig({ bits: 8, minAgeMs: 0, store: 'sqlite' } as MochiCaptchaOptions);
+    expect(() => mintCaptcha()).toThrow('the `store` and `storePath` options were removed');
+    // A conditional spread is the form TypeScript does not report.
+    installConfig({ bits: 8, minAgeMs: 0, ...({ storePath: '.db/nonces.sqlite' } as object) });
+    expect(() => mintCaptcha()).toThrow('the `store` and `storePath` options were removed');
   });
 });
 

@@ -1,6 +1,7 @@
 import { getMochiConfig } from '../mochiConfig';
 import { applyFilter } from '../extensions';
-import { MemoryNonceStore, SqliteNonceStore } from './nonceStore';
+import type { MochiStorage } from '../migrations/storage';
+import { MemoryNonceStore, SqlNonceStore } from './nonceStore';
 import { DEFAULT_CAPTCHA_SOLVE_BUDGET_MS } from './pow';
 import type { MochiCaptchaOptions, NonceStore, ResolvedCaptchaOptions } from './types';
 
@@ -28,6 +29,10 @@ export const DEFAULT_CAPTCHA_BITS = 19;
 
 export function resolveCaptchaOptions(opts: MochiCaptchaOptions | undefined): ResolvedCaptchaOptions {
   const o = opts ?? {};
+  // Ignoring a removed option would quietly move nonces to another place, which for replay protection is worth a boot error.
+  if ('store' in o || 'storePath' in o) {
+    throw new Error("Captcha: the `store` and `storePath` options were removed. Use `storage` instead: a `{ type, path | url }` database, `'memory'`, or your own NonceStore.");
+  }
   // Filtered before validating, so a filter can't smuggle past the bounds.
   const bits = applyFilter('captcha:bits', o.bits ?? DEFAULT_CAPTCHA_BITS, { options: o, configured: o.bits !== undefined });
   if (!Number.isInteger(bits) || bits < 1 || bits > 32) {
@@ -56,8 +61,7 @@ export function resolveCaptchaOptions(opts: MochiCaptchaOptions | undefined): Re
     maxAgeMs,
     driftAllowanceMs,
     solveBudgetMs,
-    store: o.store ?? 'memory',
-    storePath: o.storePath ?? '.mochi/captcha-nonces.sqlite',
+    storage: o.storage,
   };
 }
 
@@ -76,18 +80,26 @@ export function getCaptchaRuntime(): CaptchaRuntime {
   if (!runtime) {
     const { options } = getMochiConfig();
     const resolved = resolveCaptchaOptions(options.captcha);
-    runtime = { options: resolved, store: createStore(resolved) };
+    runtime = { options: resolved, store: createStore(resolved.storage ?? options.storage ?? 'memory') };
     g[GLOBAL_KEY] = runtime;
   }
   return runtime;
 }
 
-function createStore(options: ResolvedCaptchaOptions): NonceStore {
-  if (options.store === 'memory') {
+/** Release the nonce store's database handle on shutdown; the next use builds a new runtime. */
+export async function closeCaptchaRuntime(): Promise<void> {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const runtime = g[GLOBAL_KEY] as CaptchaRuntime | undefined;
+  delete g[GLOBAL_KEY];
+  await runtime?.store.close?.();
+}
+
+function createStore(storage: MochiStorage | 'memory' | NonceStore): NonceStore {
+  if (storage === 'memory') {
     return new MemoryNonceStore();
   }
-  if (options.store === 'sqlite') {
-    return new SqliteNonceStore(options.storePath);
+  if (typeof (storage as NonceStore).consume === 'function') {
+    return storage as NonceStore;
   }
-  return options.store;
+  return new SqlNonceStore(storage as MochiStorage);
 }

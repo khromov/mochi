@@ -1,44 +1,26 @@
-import { SQL } from 'bun';
-import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { CACHE_TABLE, cacheMigrations } from './migrations';
+import type { SQL } from 'bun';
 import { applyFilter } from '../extensions';
-import { applyStoreMigrations } from '../migrations/storeMigrations';
+import { CACHE_TABLE } from '../migrations/internal';
 import { pinGlobal } from '../utils/globalState';
-import type { PostgresConnectionOptions } from '../utils/postgresUrl';
+import { acquireSqlClient, type SqlClientHandle, type SqlConnection, type SqlQuery, type SqlTarget } from '../utils/sqlClient';
 
 /** Internal limits of the SQL cache backends. Not public API: exported so tests can shrink them. */
 export const sqlCacheTuning = {
-  /** Postgres connections per database, shared by every namespace on it. */
-  poolMax: 4,
-  idleTimeoutSeconds: 30,
-  connectionTimeoutSeconds: 5,
   /** Client-side limit on one Postgres cache statement. */
   queryTimeoutMs: 5_000,
-  /** Limit on opening the database and applying the cache schema. */
-  initTimeoutMs: 10_000,
   /** How long calls fail fast after the database was unreachable or too slow. */
   unavailableCooldownMs: 5_000,
   /** How long writes fail fast after SQLite reported the write lock busy. */
   busyCooldownMs: 1_000,
-  /** SQLite waits for a lock by sleeping the only thread, so a cache statement gives up quickly and reads as a miss. */
+  /** How long a SQLite cache statement keeps trying while another connection holds the lock: short, because a late answer is worth less than a miss. */
   sqliteBusyTimeoutMs: 250,
-  /** Opening and migrating happens once per process, where waiting out a peer's cold boot beats failing. */
-  sqliteInitBusyTimeoutMs: 5_000,
-  /** How long a client being closed may wait for its running statements, so one stuck on the server cannot hold it open. */
-  closeTimeoutSeconds: 5,
   sweepBatchSize: 1_000,
 };
 
-export type SqlTarget = { type: 'sqlite'; key: string; file: string } | { type: 'postgres'; key: string; options: PostgresConnectionOptions; host: string };
+const LABEL = 'SqlStorage';
 
 /** A `sweep` is a write whose own failure does not count against the backend: slow maintenance must not switch foreground caching off. */
 export type OpKind = 'read' | 'write' | 'sweep';
-
-/** A lazy Bun.SQL query: it starts when awaited, and `cancel()` asks Postgres to stop it. */
-export interface SqlQuery<T> extends PromiseLike<T> {
-  cancel?(): unknown;
-}
 
 export type SqlOp<T> = (sql: SQL, table: string, type: SqlTarget['type']) => SqlQuery<T>;
 
@@ -81,8 +63,8 @@ function defaultLimits(storage: SqlTarget['type']): Limits {
   };
 }
 
-// Resolved when a client opens rather than when a storage is constructed, which usually happens at module scope
-// before `Mochi.serve()` has registered any filter.
+// Resolved when a connection is first used rather than when a storage is constructed, which usually happens at module
+// scope before `Mochi.serve()` has registered any filter.
 function resolveLimits(storage: SqlTarget['type']): Limits {
   const defaults = defaultLimits(storage);
   const cooldown = (reason: 'unavailable' | 'busy', fallback: number) =>
@@ -106,10 +88,6 @@ const POSTGRES_UNREACHABLE = /^ERR_POSTGRES_(CONNECTION|IDLE_TIMEOUT|LIFETIME_TI
 const POSTGRES_UNAVAILABLE_SQLSTATE = /^(08|28|3D|53|57|58)|^55P03$/;
 const SQLITE_CONTENDED = /^SQLITE_(BUSY|LOCKED)/;
 const SQLITE_UNUSABLE = /^SQLITE_(IOERR|FULL|CANTOPEN|READONLY|CORRUPT|NOTADB|PROTOCOL|NOMEM)/;
-
-export function isSqliteBusy(err: unknown): boolean {
-  return SQLITE_CONTENDED.test(String((err as { code?: unknown } | null)?.code ?? ''));
-}
 
 // Only failures that say the backend itself is unreachable, overloaded or locked trip the gate; an error about one
 // statement's data must not switch the cache off for every other key.
@@ -166,7 +144,8 @@ class FailureGate {
       this.probing = false;
     }
     if (typeof outcome === 'object') {
-      this.until[outcome.scope] = Date.now() + outcome.cooldownMs;
+      // No cool-off means no gate at all: even a single probe would refuse the calls made while it runs.
+      this.until[outcome.scope] = outcome.cooldownMs > 0 ? Date.now() + outcome.cooldownMs : 0;
       this.lastError = error;
     } else if (probe && outcome === 'ok') {
       this.until.all = 0;
@@ -177,83 +156,21 @@ class FailureGate {
   }
 }
 
-function withTimeout<T>(query: SqlQuery<T>, ms: number, describe: () => string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      reject(new SqlCacheTimeoutError(describe()));
-      // Frees the pooled connection; the query's own late rejection is absorbed by the handlers below.
-      try {
-        query.cancel?.();
-      } catch {
-        /* the query had already settled */
-      }
-    }, ms);
-    query.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (err) => {
-        clearTimeout(timer);
-        reject(err);
-      },
-    );
-  });
-}
-
-function journalMode(rows: unknown): string {
-  return String((rows as { journal_mode?: unknown }[])[0]?.journal_mode ?? '').toLowerCase();
-}
-
-// The switch to WAL takes its lock on a path SQLite's busy handler does not cover, so a peer's write or its own switch
-// fails this one at once whatever busy_timeout says; retry with jitter so cold-booting processes don't stay in step.
-async function enableWal(sql: SQL, file: string): Promise<void> {
-  const deadline = Date.now() + sqlCacheTuning.sqliteInitBusyTimeoutMs;
-  for (let attempt = 0; ; attempt++) {
-    let problem: string;
-    try {
-      if (journalMode(await sql.unsafe('PRAGMA journal_mode')) === 'wal') {
-        return;
-      }
-      const mode = journalMode(await sql.unsafe('PRAGMA journal_mode = WAL'));
-      if (mode === 'wal') {
-        return;
-      }
-      problem = `journal_mode stayed "${mode}"`;
-    } catch (err) {
-      if (!isSqliteBusy(err)) {
-        throw err;
-      }
-      problem = (err as Error).message;
-    }
-    if (Date.now() >= deadline) {
-      throw new Error(`SqliteStorage: could not switch ${file} to WAL mode within ${sqlCacheTuning.sqliteInitBusyTimeoutMs}ms (${problem}).`);
-    }
-    await Bun.sleep(Math.min(200, 5 * 2 ** attempt) * (0.5 + Math.random()));
-  }
-}
-
-interface Connection {
-  sql: SQL;
-  table: string;
-}
-
 /**
- * One SQL client per database, shared by every `SqliteStorage` / `PostgresStorage` instance and namespace on it and
- * closed when the last of them releases it — so dev reloads and extra namespaces never multiply connections.
+ * The cache's policy on one database, shared by every `SqlStorage` instance and namespace on it: statement limits and
+ * the circuit breaker, on top of the client the framework's features share.
  */
 class SqlBackend {
   private refs = 0;
-  private opened = false;
-  private connection?: Promise<Connection>;
   private limits: Limits;
-  private readonly gate: FailureGate;
-  private readonly label: string;
+  private limitsFor?: Promise<SqlConnection>;
+  private readyFor?: Promise<SqlConnection>;
+  private readonly client: SqlClientHandle;
+  private readonly gate = new FailureGate(LABEL);
 
   constructor(private readonly target: SqlTarget) {
-    this.label = target.type === 'sqlite' ? 'SqliteStorage' : 'PostgresStorage';
-    this.gate = new FailureGate(this.label);
     this.limits = defaultLimits(target.type);
+    this.client = acquireSqlClient(target);
   }
 
   get references(): number {
@@ -264,7 +181,7 @@ class SqlBackend {
     this.refs++;
   }
 
-  /** Drop one reference; the last one closes the client. Resolves once this backend holds no open client on its behalf. */
+  /** Drop one reference; the last one gives the client up. Resolves once this backend holds nothing open on its behalf. */
   async release(): Promise<void> {
     if (--this.refs > 0) {
       return;
@@ -272,35 +189,38 @@ class SqlBackend {
     if (backends.get(this.target.key) === this) {
       backends.delete(this.target.key);
     }
-    const connection = this.connection;
-    this.connection = undefined;
-    const opened = await connection?.catch(() => undefined);
-    await opened?.sql.close({ timeout: sqlCacheTuning.closeTimeoutSeconds }).catch(() => {});
+    await this.client.release();
   }
 
   /** `afterOpening` runs only for a call that had to wait for the database to open, and may throw to abandon it. */
   async run<T>(kind: OpKind, op: SqlOp<T>, afterOpening?: () => void): Promise<T> {
-    // A released backend has left the registry, so a client opened now would never be closed.
     if (this.refs <= 0) {
-      throw new Error(`${this.label}: the database client was released.`);
+      throw new Error(`${LABEL}: the database client was released.`);
     }
     const probe = this.gate.admit(kind);
-    let connecting: Promise<Connection> | undefined;
     let connected = false;
     try {
-      const waited = !this.opened;
-      connecting = this.connect();
-      const { sql, table } = await connecting;
+      const connecting = this.client.connect();
+      const waited = this.readyFor !== connecting;
+      if (this.limitsFor !== connecting) {
+        this.limits = resolveLimits(this.target.type);
+        this.limitsFor = connecting;
+      }
+      if (waited) {
+        await connecting;
+        // The cache's writes are frequent and small, which is what WAL is for; another feature on this connection alone would not switch it.
+        await this.client.sqliteWal(connecting);
+        this.readyFor = connecting;
+      }
       connected = true;
       if (waited) {
         afterOpening?.();
       }
-      const query = op(sql, table, this.target.type);
-      // SQLite runs the statement inside the call that starts it, where no timer can fire; busy_timeout bounds it instead.
-      const result =
-        this.target.type === 'postgres'
-          ? await withTimeout(query, this.limits.statementTimeoutMs, () => `${this.label}: statement exceeded ${this.limits.statementTimeoutMs}ms`)
-          : await query;
+      const { statementTimeoutMs } = this.limits;
+      const result = await this.client.statement(connecting, (connection) => op(connection.sql, connection.qualify(CACHE_TABLE), connection.type), {
+        waitMs: statementTimeoutMs,
+        timeoutError: () => new SqlCacheTimeoutError(`${LABEL}: statement exceeded ${statementTimeoutMs}ms`),
+      });
       this.gate.settle(kind, probe, 'ok');
       return result;
     } catch (err) {
@@ -308,9 +228,6 @@ class SqlBackend {
         // A failed open is not retried, and the schema not re-applied, until the cool-off ends.
         this.gate.settle(kind, probe, { scope: 'all', cooldownMs: this.limits.unavailableCooldownMs }, err);
       } else {
-        if (err instanceof SqlCacheTimeoutError && connecting) {
-          this.abandon(connecting);
-        }
         // An error about one statement's data means the backend answered, which is all a probe needs to know. A failed
         // sweep leaves an open gate alone, but as the probe of a closed one it has to keep it closed.
         this.gate.settle(kind, probe, kind === 'sweep' && !probe ? 'neutral' : (failureOf(err, kind, this.limits) ?? 'ok'), err);
@@ -318,89 +235,9 @@ class SqlBackend {
       throw err;
     }
   }
-
-  // Cancelling cannot free a connection whose peer went silent, and a pool of those never recovers, so the client a
-  // statement timed out on is replaced; the grace lets its other statements, and the cancellation, finish first.
-  private abandon(connecting: Promise<Connection>): void {
-    if (this.connection !== connecting) {
-      return;
-    }
-    this.connection = undefined;
-    this.opened = false;
-    void connecting.then(({ sql }) => sql.close({ timeout: sqlCacheTuning.closeTimeoutSeconds })).catch(() => {});
-  }
-
-  private connect(): Promise<Connection> {
-    if (!this.connection) {
-      this.limits = resolveLimits(this.target.type);
-      const attempt = this.target.type === 'sqlite' ? this.openSqlite(this.target.file) : this.openPostgres(this.target.options, this.target.host);
-      this.connection = attempt;
-      attempt.then(
-        () => {
-          this.opened = this.connection === attempt;
-        },
-        () => {
-          if (this.connection === attempt) {
-            this.connection = undefined;
-          }
-        },
-      );
-    }
-    return this.connection;
-  }
-
-  private async openSqlite(file: string): Promise<Connection> {
-    mkdirSync(dirname(file), { recursive: true });
-    const sql = new SQL({ adapter: 'sqlite', filename: file });
-    try {
-      await sql.unsafe(`PRAGMA busy_timeout = ${sqlCacheTuning.sqliteInitBusyTimeoutMs}`);
-      await enableWal(sql, file);
-      // Without an fsync per write the lock is held a fraction as long; in WAL mode this risks only the newest entries on power loss, never the file.
-      await sql.unsafe('PRAGMA synchronous = NORMAL');
-      const { qualify } = await applyStoreMigrations(sql, 'sqlite', cacheMigrations);
-      await sql.unsafe(`PRAGMA busy_timeout = ${Math.ceil(this.limits.statementTimeoutMs)}`);
-      return { sql, table: qualify(CACHE_TABLE) };
-    } catch (err) {
-      await sql.close().catch(() => {});
-      throw err;
-    }
-  }
-
-  private async openPostgres(options: PostgresConnectionOptions, host: string): Promise<Connection> {
-    const poolSize = filtered(
-      'cache:postgresPoolSize',
-      applyFilter('cache:postgresPoolSize', sqlCacheTuning.poolMax, { host, database: options.database ?? '' }),
-      (n) => Number.isInteger(n) && n >= 1,
-      'a whole number of connections, 1 or more',
-    );
-    // Unnamed statements, autocommit single statements and one transaction-scoped schema step: nothing depends on
-    // session state, so this also works behind a transaction-mode pooler.
-    const sql = new SQL({
-      adapter: 'postgres',
-      ...options,
-      max: poolSize,
-      idleTimeout: sqlCacheTuning.idleTimeoutSeconds,
-      connectionTimeout: sqlCacheTuning.connectionTimeoutSeconds,
-      prepare: false,
-    });
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const migrated = applyStoreMigrations(sql, 'postgres', cacheMigrations, { lockTimeoutMs: sqlCacheTuning.initTimeoutMs });
-      const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new SqlCacheTimeoutError(`${this.label}: opening the database exceeded ${sqlCacheTuning.initTimeoutMs}ms`)), sqlCacheTuning.initTimeoutMs);
-      });
-      const { qualify } = await Promise.race([migrated, timeout]);
-      return { sql, table: qualify(CACHE_TABLE) };
-    } catch (err) {
-      void sql.close({ timeout: 0 }).catch(() => {});
-      throw err;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
 }
 
-// Pinned so duplicate bundled copies of the framework (the server runtime and each SSR chunk) share one client per database.
+// Pinned so duplicate bundled copies of the framework (the server runtime and each SSR chunk) share one gate per database.
 const backends = pinGlobal('__mochi_cache_sql_backends__', () => new Map<string, SqlBackend>());
 
 export type SqlBackendHandle = Pick<SqlBackend, 'run' | 'release'>;
