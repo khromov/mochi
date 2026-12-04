@@ -40,6 +40,24 @@ describe('MemoryStorage', () => {
     expect(await storage.getItem('c')).toBeNull();
   });
 
+  test('rejects option values that would silently empty or never sweep the cache', () => {
+    for (const maxAge of [0, -1, Number.NaN, '1000']) {
+      expect(() => new MemoryStorage({ maxAge: maxAge as number })).toThrow('MemoryStorage: maxAge must be a positive number.');
+    }
+    for (const purgeInterval of [Number.NaN, Number.POSITIVE_INFINITY, '50']) {
+      expect(() => new MemoryStorage({ maxAge: 1_000, purgeInterval: purgeInterval as number })).toThrow(/MemoryStorage: purgeInterval must be a finite number/);
+    }
+    makeStorage({ maxAge: Number.POSITIVE_INFINITY, purgeInterval: 0 });
+  });
+
+  test('a purgeInterval beyond the 32-bit timer limit does not turn into a 1ms sweep storm', async () => {
+    let sweeps = 0;
+    mochiEvents.on('cache:sweep', () => sweeps++);
+    makeStorage({ purgeInterval: 30 * 24 * 60 * 60 * 1_000, maxAge: 5 });
+    await wait(60);
+    expect(sweeps).toBe(0);
+  });
+
   test('sweep is a no-op when maxAge is not configured', async () => {
     const storage = makeStorage();
     await storage.setItem('k', { value: 1 });

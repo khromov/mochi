@@ -112,6 +112,55 @@ describe('FileStorage', () => {
     expect(await fresh.getItem('k')).toBeNull();
   });
 
+  test('rejects option values that would silently empty or never sweep the cache, before purgeOnInit runs', async () => {
+    const directory = makeDir();
+    const keep = makeStorage({ directory });
+    await keep.setItem('k', { value: 1, createdAt: 0 });
+
+    for (const maxAge of [0, -1, Number.NaN, '1000']) {
+      expect(() => new FileStorage({ directory, purgeOnInit: true, maxAge: maxAge as number })).toThrow('FileStorage: maxAge must be a positive number.');
+    }
+    expect(() => new FileStorage({ directory, purgeOnInit: true, purgeInterval: Number.NaN })).toThrow(/FileStorage: purgeInterval must be a finite number/);
+    expect(() => new FileStorage({ directory, purgeOnInit: true, purgeInterval: '50' as unknown as number })).toThrow(/purgeInterval/);
+    expect(() => new FileStorage({ directory, purgeOnInit: 'yes' as unknown as boolean })).toThrow('FileStorage: purgeOnInit must be a boolean.');
+    expect(await keep.getItem('k')).toEqual({ value: 1, createdAt: 0 });
+
+    const forever = makeStorage({ directory, maxAge: Number.POSITIVE_INFINITY });
+    expect(await forever.sweep(Date.now() + 1e12)).toEqual({ removed: 0 });
+  });
+
+  test('a purgeInterval beyond the 32-bit timer limit does not turn into a 1ms sweep storm', async () => {
+    let sweeps = 0;
+    mochiEvents.on('cache:sweep', () => sweeps++);
+    makeStorage({ purgeInterval: 30 * 24 * 60 * 60 * 1_000, maxAge: 5 });
+    await wait(60);
+    expect(sweeps).toBe(0);
+  });
+
+  test('a Date, or any value with toJSON, is stored as JSON.stringify would store it', async () => {
+    class Money {
+      constructor(private readonly cents: number) {}
+      toJSON(): string {
+        return `${this.cents / 100} EUR`;
+      }
+    }
+    const storage = makeStorage();
+    await storage.setItem('k', {
+      at: new Date(0),
+      url: new URL('https://example.com/a?b=1'),
+      price: new Money(1250),
+      list: [new Date(1)],
+      bytes: Buffer.from('hi'),
+    });
+    expect(await storage.getItem('k')).toEqual({
+      at: '1970-01-01T00:00:00.000Z',
+      url: 'https://example.com/a?b=1',
+      price: '12.5 EUR',
+      list: ['1970-01-01T00:00:00.001Z'],
+      bytes: new Uint8Array([104, 105]),
+    });
+  });
+
   test('sweep removes files older than maxAge and keeps fresh ones', async () => {
     const storage = makeStorage({ maxAge: 50 });
     // Stamping before the write puts the file's mtime at or after it, so a sweep as-of `before` always sees it fresh
