@@ -118,9 +118,11 @@ describe('wire format is stable (regression guard)', () => {
   const WIRE = {
     short: 'wT9yKd4HhqlJrSos_BXECSURIy1f4X7PUASy0e9goNTHEg',
     aad: 'WBRAPhaUsZ9YWubbt1nlu0MrxX81soiybXqPIfbNLGiDWw1po2tDPtqEmVL-mO9oJuPQ4BqmrTSj9-7m',
-    long: 'dQeIP5VTltvuxbMF0O0h0sSeFa5qMXOtaAg',
     empty: 'BG88zLVcSZpJ9EH_vpizzSk',
   };
+  // Deflate bytes belong to the Bun release, not the wire format, so a compressed token is pinned for opening only: one
+  // frozen per encoder, Bun ≤ 1.4.5's zlib and the rewrite that replaced it (oven-sh/bun#49603).
+  const WIRE_COMPRESSED = ['dQeIP5VTltvuxbMF0O0h0sSeFa5qMXOtaAg', 'iQqg_nSuVnLVU6PsNdJOMC4ZxCXO-lTo'];
 
   test('short JSON payload seals to a stable token', () => {
     installConfig();
@@ -132,9 +134,12 @@ describe('wire format is stable (regression guard)', () => {
     expect(encryptPayload(JSON.stringify({ src: 'https://example.com/a.png', w: 200 }), { aad: 'a.webp' })).toBe(WIRE.aad);
   });
 
-  test('long compressed payload seals to a stable token', () => {
+  test('long compressed payload opens whichever deflate encoder sealed it', () => {
     installConfig();
-    expect(encryptPayload('x'.repeat(500), { compress: true })).toBe(WIRE.long);
+    const plaintext = 'x'.repeat(500);
+    for (const token of [...WIRE_COMPRESSED, encryptPayload(plaintext, { compress: true })]) {
+      expect(decryptPayload(token)).toBe(plaintext);
+    }
   });
 
   test('empty payload seals to a stable token', () => {
@@ -146,7 +151,6 @@ describe('wire format is stable (regression guard)', () => {
     installConfig();
     expect(decryptPayload(WIRE.short)).toBe(JSON.stringify({ a: 1, b: 'two' }));
     expect(decryptPayload(WIRE.aad, { aad: 'a.webp' })).toBe(JSON.stringify({ src: 'https://example.com/a.png', w: 200 }));
-    expect(decryptPayload(WIRE.long)).toBe('x'.repeat(500));
     expect(decryptPayload(WIRE.empty)).toBe('');
   });
 });
