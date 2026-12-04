@@ -78,6 +78,9 @@ interface CacheEntry {
 
 const identity = (value: unknown) => value;
 
+/** Delays (ms) before each retry of a finished run's marker removal that failed. Not public API: exported so tests can shrink them. */
+export const markerRemovalRetryMs = [2_000, 10_000, 30_000];
+
 /** A key's invalidation counter plus how many fetches/runs currently hold it, so the entry is reclaimed at zero. */
 interface KeyGeneration {
   generation: number;
@@ -450,7 +453,7 @@ export class MochiCache {
    * is one extra duplicate regen. Without a `runId` (delete/invalidate paths),
    * remove unconditionally.
    */
-  private async removeMarker(key: string, runId?: string): Promise<void> {
+  private async removeMarker(key: string, runId?: string, attempt = 0): Promise<void> {
     if (!this.markerLeaseEnabled()) {
       return;
     }
@@ -463,6 +466,12 @@ export class MochiCache {
       }
       await this.storage.removeItem(this.markerKey(key));
     } catch (error) {
+      // A marker its finished run could not remove makes every process defer to a regeneration that is not running
+      // until the lease ends, so the removal is tried again once the storage has had time to recover.
+      const delay = runId === undefined ? undefined : markerRemovalRetryMs[attempt];
+      if (delay !== undefined) {
+        setTimeout(() => void this.removeMarker(key, runId, attempt + 1).catch(() => {}), delay).unref?.();
+      }
       mochiEvents.emit('cache:error', { key, operation: 'remove', error });
     }
   }

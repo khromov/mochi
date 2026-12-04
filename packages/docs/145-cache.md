@@ -132,7 +132,7 @@ A run that throws settles it like any other, so a failing upstream can't leave i
 | `serialize`      | none (`v => v`)   |
 | `deserialize`    | none (`v => v`)   |
 
-Four storage backends ship with the framework: `MemoryStorage` (the default), `FileStorage`, `SqliteStorage`, and `PostgresStorage`. Any other backend — for example Redis — needs a `storage` you write yourself, implementing `getItem` / `setItem` / `removeItem` / `clear`. Those methods may be synchronous or `async`. The cache awaits every call. When a custom backend needs a string or buffer, supply `serialize` / `deserialize` — for example `serialize: JSON.stringify, deserialize: JSON.parse`.
+Four storage backends ship with the framework: `MemoryStorage` (the default), `FileStorage`, and, since 0.10.0, [`SqliteStorage` and `PostgresStorage`](#sqlite-and-postgres-storage). Any other backend — for example Redis — needs a `storage` you write yourself, implementing `getItem` / `setItem` / `removeItem` / `clear`. Those methods may be synchronous or `async`. The cache awaits every call. When a custom backend needs a string or buffer, supply `serialize` / `deserialize` — for example `serialize: JSON.stringify, deserialize: JSON.parse`.
 
 The default `MemoryStorage` accepts `{ maxAge, purgeInterval }` for age-based eviction. With no options it never evicts.
 
@@ -229,23 +229,98 @@ Values must be JSON-serializable: `Date`, `Map`, `BigInt`, and `undefined` do no
 
 #### Schema
 
-The storage creates what it needs the first time it is used: a `mochi_cache` table and a `mochi_migrations_cache` table that tracks the cache's own migrations. Nothing is created until then — `Mochi.serve({ storage })` and `mochi-framework migrate` never touch the cache — and the tables go into the database the storage points at, which need not be the app's.
+The storage creates what it needs the first time it is used: a `mochi_cache` table and a `mochi_migrations_cache` table that tracks the cache's own migrations. Nothing is created until then — a storage that is only constructed never opens the database, and `Mochi.serve({ storage })` and `mochi-framework migrate` never touch the cache — and the tables go into the database the storage points at, which need not be the app's.
+
+An older Mochi release that finds tables a newer one has migrated logs a warning and uses them as they are, so a rollback or a rolling deploy keeps its cache (see [database migrations](/docs/database-migrations/#how-migrations-work)).
 
 On Postgres both tables are created in the connection's current schema (the first entry of `search_path`), so apps that each have their own schema each get their own cache. The role needs `CREATE` on that schema the first time only; once the tables exist, a role without it can use them.
 
 #### Connections
 
-Every `SqliteStorage` / `PostgresStorage` on the same database shares one client, however many instances and namespaces there are. For Postgres that is a pool of at most 4 connections, closed after 30 seconds without use. `await storage.dispose()` stops the instance's background sweeper and releases its share; the client closes when the last instance has released it. A dev-server reload hands the previous copy's sweeper and share to the new one.
+Every `SqliteStorage` / `PostgresStorage` on the same database shares one client, however many instances and namespaces there are. For Postgres that is a pool of at most 4 connections, closed after 30 seconds without use. `await storage.dispose()` stops the instance's background sweeper and releases its share; the client closes when the last instance has released it. After a dev-server reload, the new copy takes the previous copy's sweeper and share over the first time it is used.
 
 `PostgresStorage` uses no session state: single statements without named prepared statements, and one transaction for its schema. It therefore works through a transaction-mode connection pooler such as PgBouncer — unlike [database migrations](/docs/database-migrations/#concurrency), which need a direct connection.
 
-The database, user, host and port named in the URL always apply, even when `PGDATABASE` and the other `PG*` variables are set.
+What the URL names — database, user, host, port — always applies, even when `PGDATABASE` and the other `PG*` variables are set; the variables only fill in what it leaves out. Socket URLs (`?host=/var/run/postgresql`) work as they do with Bun's `SQL`.
 
 #### When the database is slow or unreachable
 
-A cache must not hold a request up, so both backends give up early and let `MochiCache` treat the call as a miss (see the `cache:error` event below):
+A cache must not hold a request up, so both backends give up early and let `MochiCache` treat the call as a miss (see the `cache:error` event below). `consoleLogger()` prints the failure that starts a cool-off, not every call refused during it:
 
-- **Postgres** — connecting may take 5 seconds and one statement 5 seconds. After such a failure every call fails immediately for 5 seconds, then a single call tries the database again.
-- **SQLite** — a statement waits at most 250 ms for another process's write lock, because SQLite waits by blocking the whole server. After a busy write, writes fail immediately for 1 second; reads carry on, since WAL readers never wait for the writer. Opening the file may wait up to 5 seconds, once.
+- **Postgres** — connecting may take 5 seconds, the first use (which also creates or checks the tables) 10 seconds, and one statement 5 seconds. After such a failure every call fails immediately for 5 seconds, then a single call tries the database again. A statement that timed out may be waiting on a dead connection, so that retry runs on a new pool.
+- **SQLite** — a statement waits at most 250 ms for another process's write lock, because SQLite waits by blocking the whole server. After a busy write, writes fail immediately for 1 second; reads carry on, since WAL readers never wait for the writer. Opening the file may wait up to 5 seconds for another process that is creating it; an open that fails is tried again after 5 seconds.
 
-The sweep deletes expired entries 1,000 at a time and yields in between, so a large backlog does not hold a lock, or the server, for long. `SqliteStorage` needs a file system that supports WAL mode.
+The sweep, `clearItems()` and `purgeOnInit` delete entries 1,000 at a time and yield in between, so a large backlog does not hold a lock, or the server, for long. An entry written while `clearItems()` runs may survive it. `SqliteStorage` needs a file system that supports WAL mode.
+
+### Subscribing to cache events
+
+`MochiCache` emits these events on `mochiEvents`:
+
+| Event                     | Payload                                  | When                                                               |
+| ------------------------- | ---------------------------------------- | ------------------------------------------------------------------ |
+| `cache:read`              | `{ key, status }`                        | Every cache lookup.                                                |
+| `cache:revalidate`        | `{ key }`                                | A background refetch starts (stale read).                          |
+| `cache:delete`            | `{ key }`                                | A key was removed via `delete(key)`.                               |
+| `cache:sweep`             | `{ removed, durationMs }`                | A storage's background sweep ran and deleted expired entries.      |
+| `cache:pressure`          | `{ level, removed, caches, durationMs }` | The OS reported low memory and Mochi drained its in-memory caches. |
+| `cache:revalidate:failed` | `{ key, error }`                         | A background refetch threw; the stale value is still served.       |
+| `cache:error`             | `{ key, operation, error }`              | A `storage` `get` / `set` / `remove` call threw.                   |
+
+### Memory pressure
+
+<VersionNote since="0.10.0" message="Memory-pressure cache draining (and the memoryPressure serve option) ships in the next Mochi release (0.10.0). This section describes the upcoming API." />
+
+When the operating system runs low on memory, Bun raises `process.on("memoryPressure")` and Mochi drains every
+in-memory cache before the kernel starts killing processes. `'critical'` (all platforms) clears them outright;
+`'warning'` (macOS only) drops just the aged-out entries, so a store without `maxAge` keeps everything. Each response
+emits one `cache:pressure` event and one `consoleLogger()` warning.
+
+Only `MemoryStorage` participates — it is the backend that holds bytes in RAM. `FileStorage` is disk-backed, so
+dropping it would not help. Turn the whole thing off with `Mochi.serve({ memoryPressure: false })`.
+
+Reclamation runs in production only. In development (`development: true`) it is always disabled — the compile-heavy
+boot hair-triggers the OS signal (Linux reports only `'critical'`), so the reclaim would be a spurious no-op.
+
+The raw signal is also broadcast as a `memory:pressure` event (payload `{ level }`) the moment it arrives, before the
+cache drain. Subscribe to reclaim resources Mochi doesn't own — idle connection pools, worker queues, your own maps:
+
+```ts
+import { mochiEvents } from 'mochi-framework';
+
+mochiEvents.on('memory:pressure', ({ level }) => {
+  if (level === 'critical') pool.drainIdle();
+});
+```
+
+```ts
+// file: src/index.ts
+await Mochi.serve({ memoryPressure: false, routes });
+```
+
+`consoleLogger()` surfaces `cache:revalidate:failed` and `cache:error` as warnings. Use `mochiEvents.setHandler` to attach a custom subscriber — it replaces a prior handler under the same name, so dev re-imports do not pile up listeners:
+
+```ts
+import { mochiEvents } from 'mochi-framework';
+
+mochiEvents.setHandler('metrics:cache-read', 'cache:read', ({ key, status }) => {
+  metrics.increment(`cache.${status}`, { key });
+});
+```
+
+`consoleLogger()` prints `cache:revalidate` lines by default. Pass `{ cache: 'verbose' }` to print every read, or `{ cache: false }` to silence cache logging.
+
+### Per-request memoization
+
+`MochiCache` is process-wide and outlives the request. To collapse repeated work **within** a single render, use the [request cache](/docs/request-cache/) instead. It needs no TTL because entries die with the request.
+
+### Server-only
+
+`MochiCache` lives on the server. Importing it into a hydratable island throws. Construct cache instances in `.ts` modules or page-route scripts, never inside a `mochi:hydrate` component.
+
+<SeeItInAction
+demos={[
+{ href: "/demos/data-loading/", title: "Data Loading", hook: "How server-side data loading works — fetch on the server, cache with MochiCache, and render at request time." },
+{ href: "/demos/cache-events/", title: "Cache Events", hook: "How cache events work — subscribe to MochiCache lifecycle events (hit, miss, set, evict) through mochiEvents for observability." },
+{ href: "/cookie-vary-test/", title: "Cookie Vary Test", hook: "How cookie-partitioned caching works — a page that sets Vary: Cookie so responses key on cookies." },
+]}
+/>

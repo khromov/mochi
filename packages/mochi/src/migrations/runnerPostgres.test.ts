@@ -1,5 +1,6 @@
 import { describe, expect, test, beforeAll, beforeEach, afterAll } from 'bun:test';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { startTestPostgres, type TestPostgres } from '../__fixtures__/postgres/startTestPostgres';
 import { startStartupCapture } from '../__fixtures__/postgres/tcpProxy';
@@ -153,6 +154,22 @@ describe('runMigrations (postgres)', () => {
         process.env.PGDATABASE = previous;
       }
       capture.close();
+    }
+  });
+
+  test.skipIf(process.platform === 'win32')('reaches the unix socket a libpq socket URL names, as it did before the URL was parsed', async () => {
+    writeFileSync(path.join(dir, '1_t.sql'), 'CREATE TABLE t (x integer);');
+    const socketDir = mkdtempSync(path.join(tmpdir(), 'mochi-pg-'));
+    const capture = startStartupCapture(path.join(socketDir, '.s.PGSQL.5432'));
+    try {
+      for (const url of [`postgres://mig_user:pw@localhost/from_url?host=${socketDir}`, `postgres://mig_user:pw@${encodeURIComponent(socketDir)}/from_url`]) {
+        capture.startups.length = 0;
+        await expect(migrate({ storage: { type: 'postgres', url }, dir })).rejects.toThrow();
+        expect(capture.startups[0]).toMatchObject({ user: 'mig_user', database: 'from_url' });
+      }
+    } finally {
+      capture.close();
+      rmSync(socketDir, { recursive: true, force: true });
     }
   });
 

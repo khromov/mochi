@@ -43,6 +43,14 @@ describe('consoleLogger:level changes where a line is written', () => {
     return calls.find((c) => c.text.includes(path));
   };
 
+  test('a cache storage refusing calls during its cool-off is logged for the failure that started it, not per call', () => {
+    const refused = Object.assign(new Error('backend unavailable, failing fast'), { name: 'SqlCacheUnavailableError' });
+    mochiEvents.emit('cache:error', { key: 'tripped', operation: 'set', error: new Error('database is locked') });
+    mochiEvents.emit('cache:error', { key: 'refused', operation: 'get', error: refused });
+    expect(calls.find((c) => c.text.includes('tripped'))?.method).toBe('warn');
+    expect(calls.find((c) => c.text.includes('refused'))).toBeUndefined();
+  });
+
   test('an ordinary request line is written at its default level', () => {
     expect(request('/plain')?.method).toBe('info');
   });

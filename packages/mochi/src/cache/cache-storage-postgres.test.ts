@@ -224,6 +224,10 @@ describe('PostgresStorage validation & core operations', () => {
     expect(await pokemon.keys()).toEqual(['1']);
     expect((await users.keys()).sort()).toEqual(['1', '2']);
 
+    await users.removeItem('1');
+    expect(await pokemon.getItem('1')).toEqual({ value: 'bulbasaur', createdAt: 0 });
+    await users.setItem('1', { value: 'ada', createdAt: 0 });
+
     const swept = await pokemon.sweep(Date.now() + 1_000, { reportKeys: true });
     expect(swept).toEqual({ removed: 1, removedKeys: ['1'] });
     expect(await users.count()).toBe(2);
@@ -292,27 +296,27 @@ describe('PostgresStorage validation & core operations', () => {
     expect(await storage.keys()).toEqual(['seed']);
   }, 120_000);
 
-  test('background sweeper emits cache:sweep and HMR takeover stops superseded sweepers', async () => {
+  test('background sweeper emits cache:sweep, and a newer store on the namespace stops the superseded sweeper on first use', async () => {
     let ticks = 0;
     mochiEvents.on('cache:sweep', () => ticks++);
+    const entry = { value: 1, createdAt: 0 };
 
-    const first = new PostgresStorage({ url: pg.url, maxAge: 5, purgeInterval: 25 });
-    const newest = new PostgresStorage({ url: pg.url, maxAge: 5, purgeInterval: 25 });
-    created.push(first, newest);
-    await newest.setItem('ephemeral', { value: 1, createdAt: 0 });
-
-    await first.dispose();
-    for (let i = 0; i < 200 && ((await newest.getItem('ephemeral')) !== null || ticks === 0); i++) {
+    const first = makeStorage({ maxAge: 5, purgeInterval: 25 });
+    await first.setItem('ephemeral', entry);
+    for (let i = 0; i < 200 && ((await first.getItem('ephemeral')) !== null || ticks === 0); i++) {
       await wait(10);
     }
-    expect(await newest.getItem('ephemeral')).toBeNull();
+    expect(await first.getItem('ephemeral')).toBeNull();
     expect(ticks).toBeGreaterThanOrEqual(1);
 
-    await newest.dispose();
-    await wait(50);
+    // The newer copy never sweeps, so anything swept from here on is the superseded copy, which nothing disposed.
+    const newest = makeStorage({ maxAge: Number.POSITIVE_INFINITY });
+    await newest.setItem('kept', entry);
+    await wait(100);
     const settled = ticks;
     await wait(150);
     expect(ticks).toBe(settled);
+    expect(await newest.getItem('kept')).toEqual(entry);
   });
 });
 
@@ -358,7 +362,7 @@ describe('MochiCache with PostgresStorage (SWR & multi-replica coalescing)', () 
 });
 
 describe('PostgresStorage schema', () => {
-  test('creates its table and its own tracking table in the current schema on first use, under concurrent cold boot', async () => {
+  test('creates its table and its own tracking table in the current schema on first use, once for every store sharing the client', async () => {
     const stores = Array.from({ length: 6 }, (_, i) => makeStorage({ namespace: `replica-${i % 2}` }));
     await Promise.all(stores.map((s, i) => s.setItem(`k-${i}`, { value: i, createdAt: i })));
 

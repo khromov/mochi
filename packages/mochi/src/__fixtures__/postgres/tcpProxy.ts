@@ -1,6 +1,6 @@
 // Test doubles that sit where a Postgres server would, for behaviour PGlite cannot show: how many connections a client
 // opens, what it does when the server stops answering, and which database its startup packet asks for.
-import type { Socket, TCPSocketListener } from 'bun';
+import type { Socket, SocketHandler, TCPSocketListener } from 'bun';
 
 export interface TcpProxy {
   port: number;
@@ -10,6 +10,8 @@ export interface TcpProxy {
   accepted(): number;
   /** While stalled, nothing a client sends reaches the server, so every query hangs. */
   stall(on: boolean): void;
+  /** Drop everything on the connections open now, in both directions and for good, as a firewall that forgot the flows does; new connections work. */
+  silence(): void;
   close(): void;
 }
 
@@ -17,6 +19,7 @@ interface ProxyState {
   upstream?: Socket<undefined>;
   queue: Uint8Array[];
   seenData: boolean;
+  silenced: boolean;
 }
 
 const CANCEL_REQUEST = 80877102;
@@ -42,7 +45,7 @@ export function startTcpProxy(targetPort: number): TcpProxy {
     port: 0,
     socket: {
       open(client) {
-        client.data = { queue: [], seenData: false };
+        client.data = { queue: [], seenData: false, silenced: false };
         clients.add(client);
         accepted++;
         void Bun.connect({
@@ -54,7 +57,9 @@ export function startTcpProxy(targetPort: number): TcpProxy {
               flush(client);
             },
             data(_upstream, chunk) {
-              client.write(chunk);
+              if (!client.data.silenced) {
+                client.write(chunk);
+              }
             },
             close() {
               client.end();
@@ -66,6 +71,9 @@ export function startTcpProxy(targetPort: number): TcpProxy {
         }).catch(() => client.end());
       },
       data(client, chunk) {
+        if (client.data.silenced) {
+          return;
+        }
         // PGlite does not implement cancel requests and its one shared session breaks on them; a real server would
         // stop the statement, here it simply runs to its end.
         if (!client.data.seenData && chunk.length === 16 && Buffer.from(chunk).readInt32BE(4) === CANCEL_REQUEST) {
@@ -100,6 +108,11 @@ export function startTcpProxy(targetPort: number): TcpProxy {
         }
       }
     },
+    silence() {
+      for (const client of clients) {
+        client.data.silenced = true;
+      }
+    },
     close() {
       for (const client of clients) {
         client.end();
@@ -127,30 +140,34 @@ function fatal(message: string): Uint8Array {
   return packet;
 }
 
-/** A server that records each client's startup packet and then refuses the login, so the client fails at once. */
-export function startStartupCapture(): StartupCapture {
+/**
+ * A server that records each client's startup packet and then refuses the login, so the client fails at once. With
+ * `unixSocket` it listens on that socket file instead of a TCP port, and `port` is 0.
+ */
+export function startStartupCapture(unixSocket?: string): StartupCapture {
   const startups: Record<string, string>[] = [];
-  const server = Bun.listen({
-    hostname: '127.0.0.1',
-    port: 0,
-    socket: {
-      data(socket, chunk) {
-        const packet = Buffer.from(chunk);
-        if (packet.length >= 8 && packet.readInt32BE(4) === SSL_REQUEST) {
-          socket.write('N');
-          return;
-        }
-        const parts = packet.subarray(8).toString('utf8').split('\0');
-        const params: Record<string, string> = {};
-        for (let i = 0; i + 1 < parts.length && parts[i] !== ''; i += 2) {
-          params[parts[i]!] = parts[i + 1]!;
-        }
-        startups.push(params);
-        socket.write(fatal('startup captured'));
-        socket.end();
-      },
+  const socket: SocketHandler<undefined> = {
+    data(client, chunk) {
+      const packet = Buffer.from(chunk);
+      if (packet.length >= 8 && packet.readInt32BE(4) === SSL_REQUEST) {
+        client.write('N');
+        return;
+      }
+      const parts = packet.subarray(8).toString('utf8').split('\0');
+      const params: Record<string, string> = {};
+      for (let i = 0; i + 1 < parts.length && parts[i] !== ''; i += 2) {
+        params[parts[i]!] = parts[i + 1]!;
+      }
+      startups.push(params);
+      client.write(fatal('startup captured'));
+      client.end();
     },
-  });
+  };
+  if (unixSocket !== undefined) {
+    const server = Bun.listen({ unix: unixSocket, socket });
+    return { port: 0, startups, close: () => server.stop(true) };
+  }
+  const server = Bun.listen({ hostname: '127.0.0.1', port: 0, socket });
   return { port: server.port, startups, close: () => server.stop(true) };
 }
 

@@ -1,4 +1,6 @@
 import type { SQL } from 'bun';
+import { describeMismatch, historyMismatch, type AppliedHistoryRow } from './historyMismatch';
+import { logger } from '../utils/log';
 
 /** First half of the two-key advisory lock ('moch' in ASCII); the second half is derived from the set's tracking table. */
 const STORE_LOCK_NAMESPACE = 1836016488;
@@ -19,6 +21,8 @@ export interface StoreMigration {
 export interface StoreMigrationSet {
   /** Tracking table, e.g. `mochi_migrations_cache`. */
   table: string;
+  /** Names the set in log lines, e.g. `mochi cache`. */
+  label: string;
   sqlite: StoreMigration[];
   postgres: StoreMigration[];
 }
@@ -34,40 +38,35 @@ export interface StoreMigrationResult {
   qualify(name: string): string;
 }
 
-interface AppliedRow {
-  id: number;
-  hash: string;
-}
-
 function hashOf(migration: StoreMigration): string {
   return new Bun.CryptoHasher('sha256').update(migration.sql.replace(/\r\n/g, '\n')).digest('hex');
 }
 
 const quote = (identifier: string): string => `"${identifier.replaceAll('"', '""')}"`;
 
-function pendingAfter(applied: AppliedRow[], migrations: StoreMigration[], table: string): StoreMigration[] {
-  if (applied.length > migrations.length) {
-    throw new Error(
-      `"${table}" records ${applied.length} applied migration(s) but this mochi-framework version ships ${migrations.length} — the database was migrated by a newer version.`,
-    );
+// With a history this version does not know, usually a newer release's, nothing is safe to apply on top: warn and
+// apply nothing, as the startup run does for framework migrations, so an older release keeps working during a rollback.
+async function pendingAfter(applied: AppliedHistoryRow[], set: StoreMigrationSet, migrations: StoreMigration[]): Promise<StoreMigration[]> {
+  const known = migrations.map((migration) => ({ id: migration.id, hash: hashOf(migration), filename: `${migration.id}_${migration.name}.sql` }));
+  const mismatch = historyMismatch(
+    applied.map((row) => ({ ...row, id: Number(row.id) })),
+    known,
+  );
+  if (!mismatch) {
+    return migrations.slice(applied.length);
   }
-  for (let i = 0; i < applied.length; i++) {
-    const row = applied[i]!;
-    const migration = migrations[i]!;
-    if (Number(row.id) !== migration.id || row.hash !== hashOf(migration)) {
-      throw new Error(`Migration ${migration.id} ("${migration.name}") recorded in "${table}" differs from the one this mochi-framework version ships.`);
-    }
-  }
-  return migrations.slice(applied.length);
+  const label = `${set.label} `;
+  logger.warn(`${await describeMismatch(mismatch, label)} Some features might not work correctly. Skipping ${label}migrations for this database.`);
+  return [];
 }
 
-async function applyPending(tx: SQL, tracking: string, table: string, exists: boolean, migrations: StoreMigration[], appliedAt: string): Promise<StoreMigration[]> {
+async function applyPending(tx: SQL, tracking: string, set: StoreMigrationSet, exists: boolean, migrations: StoreMigration[], appliedAt: string): Promise<StoreMigration[]> {
   // A fully migrated database is only read, so a role without CREATE can use a schema someone else provisioned.
   if (!exists) {
     await tx.unsafe(`CREATE TABLE ${tracking} (id integer PRIMARY KEY, name text NOT NULL, hash text NOT NULL, applied_at ${appliedAt})`);
   }
-  const applied = (await tx.unsafe(`SELECT id, hash FROM ${tracking} ORDER BY id`)) as AppliedRow[];
-  const pending = pendingAfter(applied, migrations, table);
+  const applied = (await tx.unsafe(`SELECT id, name, hash FROM ${tracking} ORDER BY id`)) as AppliedHistoryRow[];
+  const pending = await pendingAfter(applied, set, migrations);
   for (const migration of pending) {
     await tx.unsafe(migration.sql);
     await tx.unsafe(`INSERT INTO ${tracking} (id, name, hash) VALUES ($1, $2, $3)`, [migration.id, migration.name, hashOf(migration)]);
@@ -93,7 +92,7 @@ async function applyPostgres(sql: SQL, set: StoreMigrationSet, opts: StoreMigrat
     await tx.unsafe(`SET LOCAL search_path TO ${schema}`);
     const tracking = `${schema}.${quote(set.table)}`;
     const present = (await tx.unsafe(`SELECT to_regclass($1) IS NOT NULL AS present`, [tracking])) as { present: boolean }[];
-    const applied = await applyPending(tx, tracking, set.table, present[0]?.present === true, set.postgres, 'timestamptz NOT NULL DEFAULT now()');
+    const applied = await applyPending(tx, tracking, set, present[0]?.present === true, set.postgres, 'timestamptz NOT NULL DEFAULT now()');
     return { applied, qualify: (name: string) => `${schema}.${quote(name)}` };
   })) as StoreMigrationResult;
 }
@@ -102,14 +101,17 @@ async function applySqlite(sql: SQL, set: StoreMigrationSet): Promise<StoreMigra
   const tracking = quote(set.table);
   const tracked = async () => ((await sql.unsafe(`SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = $1`, [set.table])) as unknown[]).length > 0;
   // A fully migrated file is only read, so a warm boot never queues behind a peer's write lock.
-  if ((await tracked()) && pendingAfter((await sql.unsafe(`SELECT id, hash FROM ${tracking} ORDER BY id`)) as AppliedRow[], set.sqlite, set.table).length === 0) {
-    return { applied: [], qualify: quote };
+  if (await tracked()) {
+    const applied = (await sql.unsafe(`SELECT id, name, hash FROM ${tracking} ORDER BY id`)) as AppliedHistoryRow[];
+    if ((await pendingAfter(applied, set, set.sqlite)).length === 0) {
+      return { applied: [], qualify: quote };
+    }
   }
   // BEGIN IMMEDIATE takes the write lock up front, so concurrent cold boots queue on the busy timeout instead of
   // failing on a lock upgrade, and the loser sees the winner's tracking row.
   await sql.unsafe('BEGIN IMMEDIATE');
   try {
-    const applied = await applyPending(sql, tracking, set.table, await tracked(), set.sqlite, `text NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))`);
+    const applied = await applyPending(sql, tracking, set, await tracked(), set.sqlite, `text NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))`);
     await sql.unsafe('COMMIT');
     return { applied, qualify: quote };
   } catch (err) {
@@ -120,7 +122,8 @@ async function applySqlite(sql: SQL, set: StoreMigrationSet): Promise<StoreMigra
 
 /**
  * Apply a feature's pending migrations on the caller's own client, atomically: either every pending migration and its
- * tracking row commit, or none do. Applied migrations must remain an unchanged prefix of the set (verified by hash).
+ * tracking row commit, or none do. When the applied migrations are not an unchanged prefix of the set (verified by
+ * hash), the run warns and applies nothing instead of throwing, so the feature keeps using the schema it finds.
  */
 export function applyStoreMigrations(sql: SQL, type: 'sqlite' | 'postgres', set: StoreMigrationSet, opts: StoreMigrationOptions = {}): Promise<StoreMigrationResult> {
   if (!TABLE_NAME_PATTERN.test(set.table)) {

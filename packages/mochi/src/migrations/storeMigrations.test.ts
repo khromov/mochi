@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { SQL } from 'bun';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
@@ -12,7 +12,7 @@ let pg: TestPostgres;
 const one = { id: 1, name: 'things', sql: 'CREATE TABLE things (id integer PRIMARY KEY);\nCREATE INDEX things_idx ON things (id);' };
 const two = { id: 2, name: 'more', sql: 'CREATE TABLE more_things (id integer PRIMARY KEY);' };
 const broken = { id: 2, name: 'broken', sql: 'CREATE TABLE more_things (id integer PRIMARY KEY); CREATE TABLE things (id integer);' };
-const setOf = (...migrations: (typeof one)[]): StoreMigrationSet => ({ table: 'mochi_migrations_things', sqlite: migrations, postgres: migrations });
+const setOf = (...migrations: (typeof one)[]): StoreMigrationSet => ({ table: 'mochi_migrations_things', label: 'mochi things', sqlite: migrations, postgres: migrations });
 
 function sqlite(name: string): SQL {
   const sql = new SQL({ adapter: 'sqlite', filename: path.join(root, name) });
@@ -114,14 +114,41 @@ describe('applyStoreMigrations (sqlite)', () => {
     await holder.unsafe('ROLLBACK');
   });
 
-  test('refuses a database migrated by a newer version or with a different migration', async () => {
-    const sql = sqlite('skew.sqlite');
+  test('a database migrated by a newer version warns, applies nothing, and stays usable', async () => {
+    const sql = sqlite('ahead.sqlite');
     await applyStoreMigrations(sql, 'sqlite', setOf(one, two));
-    await expect(applyStoreMigrations(sql, 'sqlite', setOf(one))).rejects.toThrow(/migrated by a newer version/);
-    await expect(applyStoreMigrations(sql, 'sqlite', setOf({ ...one, sql: `${one.sql}\n-- edited` }, two))).rejects.toThrow(
-      /differs from the one this mochi-framework version ships/,
-    );
-    expect(() => applyStoreMigrations(sql, 'sqlite', { ...setOf(one), table: 'bad name;' })).toThrow(/not a valid table name/);
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const result = await applyStoreMigrations(sql, 'sqlite', setOf(one));
+      expect(result.applied).toEqual([]);
+      expect(result.qualify('things')).toBe('"things"');
+      const logged = warn.mock.calls.flat().join(' ');
+      expect(logged).toContain('Database mochi things migration is at version 2 ("more") but you are booting an older version');
+      expect(logged).toContain('which knows mochi things migrations up to 1');
+      expect(logged).toContain('Skipping mochi things migrations for this database.');
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('a changed applied migration warns and applies nothing after it', async () => {
+    const sql = sqlite('changed.sqlite');
+    await applyStoreMigrations(sql, 'sqlite', setOf(one));
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const result = await applyStoreMigrations(sql, 'sqlite', setOf({ ...one, sql: `${one.sql}\n-- edited` }, two));
+      expect(result.applied).toEqual([]);
+      expect(warn.mock.calls.flat().join(' ')).toContain('Database mochi things migration 1 ("things") does not match the "1_things.sql"');
+      const tables = (await sql.unsafe("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")) as { name: string }[];
+      expect(tables.map((row) => row.name)).toEqual(['mochi_migrations_things', 'things']);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('rejects a tracking table name that is not an identifier', () => {
+    expect(() => applyStoreMigrations(sqlite('name.sqlite'), 'sqlite', { ...setOf(one), table: 'bad name;' })).toThrow(/not a valid table name/);
   });
 });
 
@@ -156,6 +183,19 @@ describe('applyStoreMigrations (postgres)', () => {
     const { sql, log } = recording(postgres());
     expect((await applyStoreMigrations(sql, 'postgres', setOf(one))).applied).toEqual([]);
     expect(log.some((entry) => /CREATE|INSERT/.test(entry))).toBe(false);
+  });
+
+  test('a database migrated by a newer version warns, applies nothing, and stays usable', async () => {
+    await applyStoreMigrations(postgres(), 'postgres', setOf(one, two));
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const result = await applyStoreMigrations(postgres(), 'postgres', setOf(one));
+      expect(result.applied).toEqual([]);
+      expect(result.qualify('things')).toBe('"public"."things"');
+      expect(warn.mock.calls.flat().join(' ')).toContain('Database mochi things migration is at version 2 ("more") but you are booting an older version');
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   // Skipped on Windows: an aborted transaction stalls @electric-sql/pglite-socket's query queue there (see

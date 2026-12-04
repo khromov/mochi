@@ -24,6 +24,8 @@ export const sqlCacheTuning = {
   sqliteBusyTimeoutMs: 250,
   /** Opening and migrating happens once per process, where waiting out a peer's cold boot beats failing. */
   sqliteInitBusyTimeoutMs: 5_000,
+  /** How long a client being closed may wait for its running statements, so one stuck on the server cannot hold it open. */
+  closeTimeoutSeconds: 5,
   sweepBatchSize: 1_000,
 };
 
@@ -73,7 +75,7 @@ function failureOf(err: unknown, kind: OpKind): Failure | undefined {
   const { code, errno } = (err ?? {}) as { code?: unknown; errno?: unknown };
   const name = String(code ?? '');
   // WAL readers never wait for the writer, so a busy write lock stops writes only.
-  const sqliteScope = kind === 'write' ? 'write' : 'all';
+  const sqliteScope = kind === 'read' ? 'all' : 'write';
   if (SQLITE_CONTENDED.test(name)) {
     return { scope: sqliteScope, cooldownMs: sqlCacheTuning.busyCooldownMs };
   }
@@ -226,8 +228,7 @@ class SqlBackend {
     const connection = this.connection;
     this.connection = undefined;
     const opened = await connection?.catch(() => undefined);
-    // Bounded, so a statement stuck on the server cannot hold dispose() forever.
-    await opened?.sql.close({ timeout: 5 }).catch(() => {});
+    await opened?.sql.close({ timeout: sqlCacheTuning.closeTimeoutSeconds }).catch(() => {});
   }
 
   /** `afterOpening` runs only for a call that had to wait for the database to open, and may throw to abandon it. */
@@ -237,10 +238,12 @@ class SqlBackend {
       throw new Error(`${this.label}: the database client was released.`);
     }
     const probe = this.gate.admit(kind);
+    let connecting: Promise<Connection> | undefined;
     let connected = false;
     try {
       const waited = !this.opened;
-      const { sql, table } = await this.connect();
+      connecting = this.connect();
+      const { sql, table } = await connecting;
       connected = true;
       if (waited) {
         afterOpening?.();
@@ -258,11 +261,26 @@ class SqlBackend {
         // A failed open is not retried, and the schema not re-applied, until the cool-off ends.
         this.gate.settle(kind, probe, { scope: 'all', cooldownMs: sqlCacheTuning.unavailableCooldownMs }, err);
       } else {
-        // An error about one statement's data means the backend answered, which is all a probe needs to know.
-        this.gate.settle(kind, probe, kind === 'sweep' ? 'neutral' : (failureOf(err, kind) ?? 'ok'), err);
+        if (err instanceof SqlCacheTimeoutError && connecting) {
+          this.abandon(connecting);
+        }
+        // An error about one statement's data means the backend answered, which is all a probe needs to know. A failed
+        // sweep leaves an open gate alone, but as the probe of a closed one it has to keep it closed.
+        this.gate.settle(kind, probe, kind === 'sweep' && !probe ? 'neutral' : (failureOf(err, kind) ?? 'ok'), err);
       }
       throw err;
     }
+  }
+
+  // Cancelling cannot free a connection whose peer went silent, and a pool of those never recovers, so the client a
+  // statement timed out on is replaced; the grace lets its other statements, and the cancellation, finish first.
+  private abandon(connecting: Promise<Connection>): void {
+    if (this.connection !== connecting) {
+      return;
+    }
+    this.connection = undefined;
+    this.opened = false;
+    void connecting.then(({ sql }) => sql.close({ timeout: sqlCacheTuning.closeTimeoutSeconds })).catch(() => {});
   }
 
   private connect(): Promise<Connection> {

@@ -242,12 +242,17 @@ export function consoleLogger(options: ConsoleLoggerOptions = {}): void {
     note: `${styleText('red', 'revalidate failed')} ${styleText('dim', errorMessage(payload.error))}`,
     level: 'warn',
   }));
-  subscribe('cache:error', (payload) => ({
-    label: 'CACHE',
-    path: payload.key,
-    note: `${styleText('red', `storage ${payload.operation} failed`)} ${styleText('dim', errorMessage(payload.error))}`,
-    level: 'warn',
-  }));
+  subscribe('cache:error', (payload) =>
+    // A storage in its cool-off refuses every call, so only the failure that started the cool-off gets a line.
+    (payload.error as { name?: unknown } | null)?.name === 'SqlCacheUnavailableError'
+      ? null
+      : {
+          label: 'CACHE',
+          path: payload.key,
+          note: `${styleText('red', `storage ${payload.operation} failed`)} ${styleText('dim', errorMessage(payload.error))}`,
+          level: 'warn',
+        },
+  );
 
   // Queue lifecycle is operational signal, so `added` and `completed` pin at `warn` to survive the production default;
   // at `info` they'd vanish, leaving `completed` visible only when a job trips the slow-escalation. Per-attempt `active`

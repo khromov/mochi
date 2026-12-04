@@ -86,6 +86,27 @@ describe('PostgresStorage when the database misbehaves', () => {
     expect(await cache.fetch('k', () => 'never')).toBe('cached');
   });
 
+  test('connections that go silent are replaced, so the cache recovers as soon as new ones are answered', async () => {
+    sqlCacheTuning.queryTimeoutMs = 300;
+    sqlCacheTuning.unavailableCooldownMs = 500;
+    sqlCacheTuning.closeTimeoutSeconds = 1;
+    const { proxy, url } = makeProxy();
+    const storage = makeStorage({ url });
+    const entry = (i: number) => ({ value: i, createdAt: 0 });
+    // Fills the pool, so every connection it would open on its own is among the silenced ones.
+    await Promise.all(Array.from({ length: 16 }, (_, i) => storage.setItem(`k-${i}`, entry(i))));
+    expect(proxy.open()).toBe(sqlCacheTuning.poolMax);
+
+    proxy.silence();
+    const during = await Promise.allSettled(Array.from({ length: 8 }, (_, i) => storage.getItem(`k-${i}`)));
+    expect(during.map((result) => (result.status === 'rejected' ? (result.reason as Error).name : 'fulfilled'))).toEqual(Array.from({ length: 8 }, () => 'SqlCacheTimeoutError'));
+
+    // Cancelling frees none of them, so a client that kept its pool would time out on every retry from here on.
+    await wait(600);
+    expect(await storage.getItem('k-1')).toEqual(entry(1));
+    expect(await storage.getItem('k-2')).toEqual(entry(2));
+  });
+
   test('an unreachable database costs one connection timeout, not one per call', async () => {
     sqlCacheTuning.connectionTimeoutSeconds = 1;
     sqlCacheTuning.unavailableCooldownMs = 10_000;

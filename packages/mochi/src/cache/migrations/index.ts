@@ -8,6 +8,7 @@ export const CACHE_TABLE = 'mochi_cache';
 
 export const cacheMigrations: StoreMigrationSet = {
   table: 'mochi_migrations_cache',
+  label: 'mochi cache',
   sqlite: [{ id: 1, name: 'mochi_cache', sql: sqlite1 }],
   postgres: [{ id: 1, name: 'mochi_cache', sql: postgres1 }],
 };

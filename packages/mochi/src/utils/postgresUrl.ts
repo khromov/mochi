@@ -1,18 +1,17 @@
 export interface PostgresConnectionOptions {
   url: string;
-  hostname?: string;
-  port?: number;
-  username?: string;
-  password?: string;
   database?: string;
 }
 
 export interface PostgresTarget {
   /** Spread into `new SQL({ adapter: 'postgres', … })`. */
   options: PostgresConnectionOptions;
-  /** Canonical identity, equal for URLs that reach the same database with the same credentials and parameters. */
+  /** Canonical identity: URLs with the same key reach the same database with the same credentials and parameters. */
   key: string;
 }
+
+// libpq's socket form (`postgres://user@/db?host=/dir`) has no host, which `URL` rejects once credentials are present.
+const EMPTY_HOST_AFTER_CREDENTIALS = /^(postgres(?:ql)?:\/\/[^/?#]*@)(?=[/?#]|$)/i;
 
 function decode(part: string): string {
   try {
@@ -22,38 +21,40 @@ function decode(part: string): string {
   }
 }
 
+function parse(url: string): { parsed: URL; hostname: string } | undefined {
+  try {
+    const parsed = new URL(url);
+    return { parsed, hostname: parsed.hostname };
+  } catch {
+    try {
+      return { parsed: new URL(url.replace(EMPTY_HOST_AFTER_CREDENTIALS, '$1placeholder')), hostname: '' };
+    } catch {
+      return undefined;
+    }
+  }
+}
+
 /**
- * Bun.SQL lets `$PGDATABASE` override the database named in a connection URL, so every field the URL names is also
- * passed as an explicit option, which the environment cannot override.
+ * Bun.SQL lets `$PGDATABASE` override the database named in a connection URL, so that one field is also passed as an
+ * explicit option. Host, port and credentials are left to Bun, which already prefers the URL for them and alone knows
+ * its socket forms (`?host=/dir`, a percent-encoded path as the host) — an explicit `hostname` would override those.
  */
 export function parsePostgresUrl(rawUrl: string): PostgresTarget {
   const url = rawUrl.trim();
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
+  const result = parse(url);
+  if (!result) {
     return { options: { url }, key: `postgres:${url}` };
   }
+  const { parsed, hostname } = result;
   const options: PostgresConnectionOptions = { url };
-  if (parsed.hostname) {
-    options.hostname = parsed.hostname;
-  }
-  if (parsed.port) {
-    options.port = Number(parsed.port);
-  }
-  if (parsed.username) {
-    options.username = decode(parsed.username);
-  }
-  if (parsed.password) {
-    options.password = decode(parsed.password);
-  }
   const database = decode(parsed.pathname.replace(/^\//, ''));
   if (database) {
     options.database = database;
   }
   const params = [...parsed.searchParams.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const query = params.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
-  const auth = `${encodeURIComponent(options.username ?? '')}:${encodeURIComponent(options.password ?? '')}`;
-  const key = `postgres://${auth}@${parsed.hostname.toLowerCase()}:${options.port ?? 5432}/${encodeURIComponent(database)}${query ? `?${query}` : ''}`;
+  const auth = `${encodeURIComponent(decode(parsed.username))}:${encodeURIComponent(decode(parsed.password))}`;
+  // The port is kept as written: a URL without one takes `$PGPORT`, so it is not the same target as an explicit 5432.
+  const key = `postgres://${auth}@${hostname.toLowerCase()}:${parsed.port}/${encodeURIComponent(database)}${query ? `?${query}` : ''}`;
   return { options, key };
 }

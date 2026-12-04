@@ -78,9 +78,9 @@ function hashKey(key: string): string {
 const yieldToEventLoop = (): Promise<void> => new Promise((done) => setImmediate(done));
 
 /**
- * One sweep batch: delete up to `$3` rows of namespace `$1` older than `$2` (`$4` repeats `$2`). The batch is
- * addressed by physical row id because, for any lookup by column, each planner can decide (Postgres on stale statistics)
- * to walk the whole namespace once per batch. Exported for the tests that pin its plan.
+ * One batch of a sweep or a clear: delete up to `$3` rows of namespace `$1` older than `$2` (`$4` repeats `$2`). The
+ * batch is addressed by physical row id because, for any lookup by column, each planner can decide (Postgres on stale
+ * statistics) to walk the whole namespace once per batch. Exported for the tests that pin its plan.
  */
 export function sweepBatchSql(type: SqlTarget['type'], table: string, reportKeys: boolean): string {
   const rowId = type === 'sqlite' ? 'rowid' : 'ctid';
@@ -126,6 +126,8 @@ abstract class SqlCacheStorage implements Storage {
   protected readonly namespace: string;
   private readonly maxAge: number;
   private readonly purgeOnInit: boolean;
+  private readonly sweepIntervalMs?: number;
+  private claimed = false;
   private purged = false;
   private purging?: Promise<void>;
   private backend?: SqlBackendHandle;
@@ -161,11 +163,8 @@ abstract class SqlCacheStorage implements Storage {
     this.namespace = namespace;
     this.maxAge = maxAge;
     this.purgeOnInit = options.purgeOnInit ?? false;
-
-    // Skip timers when maxAge is Infinity (nothing ever expires) or while `mochi-framework build` / `migrate` inspects the entry.
-    if (purgeInterval > 0 && Number.isFinite(maxAge) && !isBuildingEntry()) {
-      this.startSweeper(Math.min(purgeInterval, MAX_TIMER_MS));
-    }
+    // Nothing ever expires with an infinite maxAge, so there is nothing to sweep.
+    this.sweepIntervalMs = purgeInterval > 0 && Number.isFinite(maxAge) ? Math.min(purgeInterval, MAX_TIMER_MS) : undefined;
   }
 
   async getItem(key: string): Promise<unknown> {
@@ -202,7 +201,8 @@ abstract class SqlCacheStorage implements Storage {
   }
 
   async clear(): Promise<void> {
-    await this.run('write', (sql, table) => sql.unsafe(`DELETE FROM ${table} WHERE namespace = $1`, [this.namespace]));
+    await this.ready();
+    await this.clearNamespace();
   }
 
   async count(): Promise<number> {
@@ -217,10 +217,7 @@ abstract class SqlCacheStorage implements Storage {
     return rows.map((row) => JSON.parse(row.key_json) as string);
   }
 
-  /**
-   * Delete entries older than `maxAge`, a bounded batch per statement with a yield in between, so a large backlog
-   * neither holds SQLite's write lock (and the event loop with it) nor one long Postgres transaction.
-   */
+  /** Delete entries older than `maxAge`. */
   async sweep(now: number = Date.now(), options: SweepOptions = {}): Promise<SweepResult> {
     if (typeof now !== 'number' || !Number.isFinite(now)) {
       throw new Error(`${this.label}.sweep(): now must be a finite timestamp.`);
@@ -228,27 +225,8 @@ abstract class SqlCacheStorage implements Storage {
     if (!Number.isFinite(this.maxAge)) {
       return options.reportKeys ? { removed: 0, removedKeys: [] } : { removed: 0 };
     }
-    const cutoff = Math.floor(now - this.maxAge);
-    const batchSize = sqlCacheTuning.sweepBatchSize;
-    let removed = 0;
-    const removedKeys: string[] = [];
-    for (;;) {
-      const result = (await this.run('sweep', (sql, table, type) =>
-        sql.unsafe(sweepBatchSql(type, table, options.reportKeys === true), [this.namespace, cutoff, batchSize, cutoff]),
-      )) as {
-        key_json: string;
-      }[] & { count?: number };
-      // The driver reports affected rows, so nothing is materialised unless the caller asked for the keys.
-      const deleted = options.reportKeys ? result.length : Number(result.count ?? 0);
-      removed += deleted;
-      for (const row of options.reportKeys ? result : []) {
-        removedKeys.push(JSON.parse(row.key_json) as string);
-      }
-      if (deleted < batchSize) {
-        break;
-      }
-      await yieldToEventLoop();
-    }
+    await this.ready();
+    const { removed, removedKeys } = await this.deleteBatches('sweep', Math.floor(now - this.maxAge), options.reportKeys === true);
     return options.reportKeys ? { removed, removedKeys } : { removed };
   }
 
@@ -278,15 +256,22 @@ abstract class SqlCacheStorage implements Storage {
     return backend ? backend.release() : Promise.resolve();
   }
 
-  private async run<T>(kind: OpKind, op: SqlOp<T>): Promise<T> {
+  private assertOpen(): void {
     if (this.disposed) {
       throw new Error(`${this.label} has been disposed.`);
     }
-    // Attached on first use, and again after a newer instance took this one's reference over.
-    const backend = (this.backend ??= acquireSqlBackend(this.target));
+  }
+
+  private async run<T>(kind: OpKind, op: SqlOp<T>): Promise<T> {
+    await this.ready();
+    return this.exec(kind, op);
+  }
+
+  private async ready(): Promise<void> {
+    this.assertOpen();
+    this.claim();
     if (this.purgeOnInit && !this.purged) {
-      this.purging ??= backend
-        .run('write', (sql, table) => sql.unsafe(`DELETE FROM ${table} WHERE namespace = $1`, [this.namespace]))
+      this.purging ??= this.clearNamespace()
         .then(() => {
           this.purged = true;
         })
@@ -295,12 +280,55 @@ abstract class SqlCacheStorage implements Storage {
         });
       await this.purging;
     }
+  }
+
+  private exec<T>(kind: OpKind, op: SqlOp<T>): Promise<T> {
+    // Attached on first use, and again after a newer instance took this one's reference over; never once disposed,
+    // because nothing would release that reference again.
+    if (!this.backend) {
+      this.assertOpen();
+      this.backend = acquireSqlBackend(this.target);
+    }
     // A call issued before dispose() still completes on an open database; one that was waiting for it to open does not.
-    return backend.run(kind, op, () => {
-      if (this.disposed) {
-        throw new Error(`${this.label} has been disposed.`);
+    return this.backend.run(kind, op, () => this.assertOpen());
+  }
+
+  // Bounded by the newest entry present when the call began, so writers that keep adding entries cannot keep it running.
+  private async clearNamespace(): Promise<void> {
+    const rows = (await this.exec('read', (sql, table) => sql.unsafe(`SELECT max(written_at) AS latest FROM ${table} WHERE namespace = $1`, [this.namespace]))) as {
+      latest: number | bigint | string | null;
+    }[];
+    const latest = rows[0]?.latest;
+    if (latest !== null && latest !== undefined) {
+      await this.deleteBatches('write', Number(latest) + 1, false);
+    }
+  }
+
+  /**
+   * Delete this namespace's entries written before `cutoff`, a bounded batch per statement with a yield in between, so
+   * a large backlog neither holds SQLite's write lock (and the event loop with it) nor one long Postgres transaction.
+   */
+  private async deleteBatches(kind: OpKind, cutoff: number, reportKeys: boolean): Promise<{ removed: number; removedKeys: string[] }> {
+    const batchSize = sqlCacheTuning.sweepBatchSize;
+    let removed = 0;
+    const removedKeys: string[] = [];
+    for (;;) {
+      this.assertOpen();
+      const result = (await this.exec(kind, (sql, table, type) => sql.unsafe(sweepBatchSql(type, table, reportKeys), [this.namespace, cutoff, batchSize, cutoff]))) as {
+        key_json: string;
+      }[] & { count?: number };
+      // The driver reports affected rows, so nothing is materialised unless the caller asked for the keys.
+      const deleted = reportKeys ? result.length : Number(result.count ?? 0);
+      removed += deleted;
+      for (const row of reportKeys ? result : []) {
+        removedKeys.push(JSON.parse(row.key_json) as string);
       }
-    });
+      // Only an empty batch ends the run: a short one may have skipped rows another process rewrote or swept meanwhile.
+      if (deleted === 0) {
+        return { removed, removedKeys };
+      }
+      await yieldToEventLoop();
+    }
   }
 
   private stopSweepTimers(): void {
@@ -314,8 +342,34 @@ abstract class SqlCacheStorage implements Storage {
     this.intervalTimer = undefined;
   }
 
-  private startSweeper(intervalMs: number): void {
-    const run = async (): Promise<void> => {
+  /**
+   * On first use, take this (database, namespace)'s slot over from any earlier instance and start sweeping. Waiting for
+   * a first use keeps an instance that is only constructed from ever touching the database, and lets one constructed
+   * while the entry is inspected, as on every dev reload, still take over once requests reach it.
+   */
+  private claim(): void {
+    if (this.claimed || isBuildingEntry()) {
+      return;
+    }
+    this.claimed = true;
+    // Keyed per (database, namespace) so HMR reloads replace dead sweepers while distinct namespaces keep their own maxAge schedule.
+    const key = `${this.target.key}\0${this.namespace}`;
+    sweeperOwners.get(key)?.stop();
+    this.sweepKey = key;
+    // A superseded instance is usually a dead HMR copy nobody can dispose(), so the takeover also drops its reference
+    // on the shared client; if something still uses it, its next call simply attaches again.
+    this.sweepOwner = {
+      stop: () => {
+        this.stopSweepTimers();
+        void this.detach();
+      },
+    };
+    sweeperOwners.set(key, this.sweepOwner);
+
+    if (this.sweepIntervalMs === undefined) {
+      return;
+    }
+    const tick = async (): Promise<void> => {
       if (this.disposed || this.activeSweep) {
         return;
       }
@@ -341,25 +395,10 @@ abstract class SqlCacheStorage implements Storage {
         }
       }
     };
-
-    // Keyed per (database, namespace) so HMR reloads replace dead sweepers while distinct namespaces keep their own maxAge schedule.
-    const key = `${this.target.key}\0${this.namespace}`;
-    sweeperOwners.get(key)?.stop();
-    this.sweepKey = key;
-    // A superseded instance is usually a dead HMR copy nobody can dispose(), so the takeover also drops its reference
-    // on the shared client; if something still uses it, its next call simply attaches again.
-    this.sweepOwner = {
-      stop: () => {
-        this.stopSweepTimers();
-        void this.detach();
-      },
-    };
-
-    this.initialTimer = setTimeout(run, 1_000);
-    this.intervalTimer = setInterval(run, intervalMs);
+    this.initialTimer = setTimeout(tick, 1_000);
+    this.intervalTimer = setInterval(tick, this.sweepIntervalMs);
     this.initialTimer.unref?.();
     this.intervalTimer.unref?.();
-    sweeperOwners.set(key, this.sweepOwner);
   }
 }
 

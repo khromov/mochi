@@ -186,6 +186,24 @@ describe('SqliteStorage under cross-process lock contention', () => {
     expect(await storage.getItem('new')).toEqual({ value: 2, createdAt: 0 });
   });
 
+  test('a sweep that is the first call after a cool-off and finds the lock still busy keeps writes failing fast', async () => {
+    sqlCacheTuning.sqliteBusyTimeoutMs = 50;
+    sqlCacheTuning.busyCooldownMs = 300;
+    const entry = { value: 1, createdAt: 0 };
+    const dbPath = makeDbPath('sweep-probe.sqlite');
+    const storage = makeStorage({ path: dbPath, maxAge: 1 });
+    await storage.setItem('old', entry);
+
+    const lock = await holdWriteLock(dbPath, 2_000);
+    await expect(storage.setItem('k', entry)).rejects.toThrow(/locked|busy/i);
+    await wait(350);
+    await expect(storage.sweep(Date.now() + 1_000)).rejects.toThrow(/locked|busy/i);
+    // Had the failed sweep left the gate as it found it, this write would wait on the lock again instead of being refused.
+    await expect(storage.setItem('k', entry)).rejects.toThrow(/failing fast/);
+    expect(await storage.getItem('old')).toEqual(entry);
+    expect(await lock.exited).toBe(0);
+  });
+
   test('separate processes cold-booting on a brand-new file all succeed', async () => {
     const dbPath = makeDbPath('cold-boot.sqlite');
     const script = `const { SqliteStorage } = await import(process.argv[1]);
