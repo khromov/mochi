@@ -16,7 +16,7 @@ describe('queues during a mochi-framework build', () => {
   test('adds are suppressed: no runtime boots, no storage is touched', async () => {
     markBuilding();
     const file = path.join(dataDir, 'never-created.sqlite');
-    const q = Mochi.queue<{ n: number }>('build-q', { storage: { sqlite: file } });
+    const q = Mochi.queue<{ n: number }>('build-q', { storage: { type: 'sqlite', path: file } });
 
     expect(await q.add({ n: 1 })).toBeNull();
     expect(await q.addBulk([{ data: { n: 2 } }])).toEqual([]);
@@ -24,7 +24,7 @@ describe('queues during a mochi-framework build', () => {
     expect(await q.addDebounced({ n: 4 }, 60)).toBeNull();
     await q.stop();
 
-    const worker = Mochi.worker({ queues: [q] });
+    const worker = Mochi.worker({ queue: { queues: [q] } });
     await worker.start();
     await worker.stop();
 

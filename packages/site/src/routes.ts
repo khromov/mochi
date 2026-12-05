@@ -416,8 +416,8 @@ export const routes: Record<string, MochiRouteValue> = {
   ...yourFirstMochiAppRoutes,
 };
 
-// Background job queues, mounted in Mochi.serve({ queues }) (see src/index.ts).
+// Background job queues, mounted in Mochi.serve({ queue: { queues } }) (see src/index.ts).
 export const queues: MochiQueueConfig[] = [...queueQueues];
 
-// Scheduled jobs, mounted in Mochi.serve({ cron }) (see src/index.ts).
+// Scheduled jobs, mounted in Mochi.serve({ cron: { jobs } }) (see src/index.ts).
 export const cron: MochiCronConfig[] = [...cronJobs];

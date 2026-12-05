@@ -26,35 +26,38 @@ const cleanup = Mochi.cron('cleanup', '0 3 * * *', async () => {
   await purgeExpiredSessions();
 });
 
-await Mochi.serve({ cron: [cleanup], routes });
+await Mochi.serve({ cron: { jobs: [cleanup] }, routes });
 ```
 
 The third argument is the handler — a bare function as above, or `{ run, … }` when you need [options](#options). The descriptor is inert until `Mochi.serve()` starts it, so declaring one at module scope is free.
 
 ### Storage
 
-`cronStorage` sets where schedules and their jobs live:
+`cron.storage` sets where schedules and their jobs live:
 
 ```ts
 await Mochi.serve({
-  queueStorage: { postgres: process.env.DATABASE_URL },
-  cronStorage: { sqlite: '.db/cron.sqlite' }, // cron on its own store
-  cron: [cleanup],
+  storage: { type: 'postgres', url: process.env.DATABASE_URL }, // queues, and everything else, default to this
+  cron: {
+    jobs: [cleanup],
+    storage: { type: 'sqlite', path: '.db/cron.sqlite' }, // cron on its own store
+  },
 });
 ```
 
-- Accepts `memory`, `{ sqlite }`, `{ postgres }`, or `{ pglite }`.
-- **Defaults to the app's [`storage`](/docs/database-migrations/) database, and to `memory` when the app has none**, independent of `queueStorage`. Cron always runs on its own instance under its own `mochi_cron` namespace — a Postgres schema, or a table-name prefix on SQLite — so queues and cron never share tables even when pointed at the same store.
+- Accepts a database in the same form as the app's `storage` (`{ type: 'sqlite', path }` or `{ type: 'postgres', url }`), `'memory'`, or `{ pglite }`.
+- **Defaults to the app's [`storage`](/docs/database-migrations/) database, and to `memory` when the app has none**, independent of `queue.storage`. Cron always runs on its own instance under its own `mochi_cron` namespace — a Postgres schema, or a table-name prefix on SQLite — so queues and cron never share tables even when pointed at the same store.
+- On Postgres its pool holds at most 2 connections; the [`queue:postgresPoolSize`](/docs/extensions/#queuepostgrespoolsize) filter changes that.
 
 <Callout type="info">
 
-Pointing both at the **same SQLite file** is safe table-wise but puts two writers on one file. Give cron its own file when both are durable.
+With a SQLite `storage` database, queues and cron share that file by default. That is safe table-wise, but it puts two more writers on one file. If you see lock waits, give cron a file of its own through `cron.storage`.
 
 </Callout>
 
 <Callout type="warning">
 
-`memory` (and any per-node store) coordinates the run-once guarantee only **within one process**. For a multi-node deployment, point `cronStorage` at shared storage — Postgres, or a SQLite file on a shared volume.
+`memory` (and any per-node store) coordinates the run-once guarantee only **within one process**. For a multi-node deployment, point `cron.storage` at shared storage — Postgres, or a SQLite file on a shared volume.
 
 </Callout>
 
@@ -111,7 +114,7 @@ The `cron-` prefix is reserved: a `Mochi.queue()` name may not start with it, so
 
 ### Editing and removing jobs
 
-Schedules persist in the database. On each boot Mochi reconciles: it registers the declared jobs and **removes any schedule it manages that is no longer declared**, so deleting a `Mochi.cron()` line cleans up its schedule instead of leaving an orphan that keeps enqueuing jobs no worker consumes. In development, editing the `cron` array re-registers on save — no dev-server restart needed.
+Schedules persist in the database. On each boot Mochi reconciles: it registers the declared jobs and **removes any schedule it manages that is no longer declared**, so deleting a `Mochi.cron()` line cleans up its schedule instead of leaving an orphan that keeps enqueuing jobs no worker consumes. In development, editing `cron.jobs` re-registers on save — no dev-server restart needed.
 
 ### Shutdown
 

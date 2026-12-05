@@ -47,17 +47,17 @@ throw new Error('serve should have halted execution before this line');`,
     // build). The test simply completing proves nothing kept the event loop alive.
     const entry = writeEntry(
       `import { Mochi } from 'mochi-framework';
-await Mochi.serve({ routes: {}, queueStorage: 'memory', queues: [Mochi.queue('emails', { process: async () => ({ sent: true }), concurrency: 2 })] });
+await Mochi.serve({ routes: {}, queue: { storage: 'memory', queues: [Mochi.queue('emails', { process: async () => ({ sent: true }), concurrency: 2 })] } });
 throw new Error('serve should have halted execution before this line');`,
     );
 
     const options = await extractServeOptions(entry);
 
-    expect(options?.queues).toBeDefined();
-    expect(options?.queues?.[0]?.__mochiQueue).toBe(true);
-    expect(options?.queues?.[0]?.name).toBe('emails');
-    expect(options?.queues?.[0]?.options).toEqual({ concurrency: 2 });
-    expect(options?.queueStorage).toBe('memory');
+    expect(options?.queue?.queues).toBeDefined();
+    expect(options?.queue?.queues?.[0]?.__mochiQueue).toBe(true);
+    expect(options?.queue?.queues?.[0]?.name).toBe('emails');
+    expect(options?.queue?.queues?.[0]?.options).toEqual({ concurrency: 2 });
+    expect(options?.queue?.storage).toBe('memory');
   });
 
   test('marks isBuilding true while executing the entry', async () => {

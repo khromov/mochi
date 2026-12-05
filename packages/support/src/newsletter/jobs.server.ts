@@ -19,7 +19,7 @@ export interface NewsletterEmailJob {
   id: number;
 }
 
-// Shares the durable queue store the support queue uses (`queueStorage: { sqlite }` in index.ts), so a confirmation
+// Shares the durable queue store the support queue uses (`queue.storage` in index.ts), so a confirmation
 // queued before a restart is still delivered from there — the subscriber row only tracks status for the admin panel.
 export const newsletterEmailQueue = Mochi.queue<NewsletterEmailJob>(NEWSLETTER_EMAIL_QUEUE, {
   concurrency: 2,

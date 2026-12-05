@@ -39,11 +39,11 @@ describe('rateLimit route option', () => {
           rateLimit: { limit: 1, window: '1m', key: (_req, ctx) => ctx.cookies.get('uid') ?? 'anon' },
         }),
         // Two routes with their OWN configs pointing at the same store instance.
-        '/api/shared-a': Mochi.api(async () => json({ ok: true }), { rateLimit: { limit: 1, window: '1m', store: sharedStore } }),
-        '/api/shared-b': Mochi.api(async () => json({ ok: true }), { rateLimit: { limit: 1, window: '1m', store: sharedStore } }),
+        '/api/shared-a': Mochi.api(async () => json({ ok: true }), { rateLimit: { limit: 1, window: '1m', storage: sharedStore } }),
+        '/api/shared-b': Mochi.api(async () => json({ ok: true }), { rateLimit: { limit: 1, window: '1m', storage: sharedStore } }),
         // Explicit group opts two routes back into a shared bucket.
-        '/api/grouped-a': Mochi.api(async () => json({ ok: true }), { rateLimit: { limit: 1, window: '1m', store: sharedStore, group: 'team' } }),
-        '/api/grouped-b': Mochi.api(async () => json({ ok: true }), { rateLimit: { limit: 1, window: '1m', store: sharedStore, group: 'team' } }),
+        '/api/grouped-a': Mochi.api(async () => json({ ok: true }), { rateLimit: { limit: 1, window: '1m', storage: sharedStore, group: 'team' } }),
+        '/api/grouped-b': Mochi.api(async () => json({ ok: true }), { rateLimit: { limit: 1, window: '1m', storage: sharedStore, group: 'team' } }),
         '/page': Mochi.page(FIXTURE_PAGE, { rateLimit: { limit: 1, window: '1m' } }),
       },
     });

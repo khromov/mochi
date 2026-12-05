@@ -49,7 +49,7 @@ Fires right after `Bun.serve()` returns the bound server, before queues mount an
 
 #### `mochi:queuesMounted`
 
-Fires once every queue in the `Mochi.serve({ queues })` array is live. `ctx.queues` lists the mounted names. Earliest point at which [`Mochi.getQueue()`](/docs/queues/#adding-jobs) and [`Mochi.boss()`](/docs/queues/#mochiboss) resolve. A [standalone producer](/docs/queues/#standalone-producers) process never fires it — there, readiness is the first `add()` resolving. Async.
+Fires once every queue in the `Mochi.serve({ queue: { queues } })` array is live. `ctx.queues` lists the mounted names. Earliest point at which [`Mochi.getQueue()`](/docs/queues/#adding-jobs) and [`Mochi.boss()`](/docs/queues/#mochiboss) resolve. A [standalone producer](/docs/queues/#standalone-producers) process never fires it — there, readiness is the first `add()` resolving. Async.
 
 #### `mochi:ready`
 
@@ -424,11 +424,26 @@ await Mochi.serve({
 
 The returned value must exceed the worst-case runtime of `process` — a job that outlives it is handed out again while the original still runs.
 
+#### `queue:postgresPoolSize`
+
+<VersionNote since="0.10.0" message="The queue:postgresPoolSize filter ships in 0.10.0, with Postgres queue storage." />
+
+How many connections a Postgres pool for [queues](/docs/queues/#storage) or [scheduled jobs](/docs/scheduled-jobs/#storage) may open. Each has a pool of its own; `runtime` is `'queue'` or `'cron'`. Resolved when the pool is made, at boot. Must be a whole number, 1 or more. Sync. Default `4` for queues, `2` for scheduled jobs. A [`Mochi.worker()`](/docs/queues/#standalone-workers) process registers no filters, so its pool is always 4.
+
+```ts
+await Mochi.serve({
+  filters: {
+    'queue:postgresPoolSize': (size, { runtime }) => (runtime === 'queue' ? 8 : size),
+  },
+  routes,
+});
+```
+
 #### `cache:postgresPoolSize`
 
-<VersionNote since="0.10.0" message="The cache:postgresPoolSize filter ships in 0.10.0, with SqlStorage." />
+<VersionNote since="0.10.0" message="The cache:postgresPoolSize filter ships in 0.10.0, with PostgresStorage." />
 
-How many connections the pool of a [`SqlStorage`](/docs/cache/#sql-storage) on Postgres may open. One pool serves every instance and namespace on a database, and the [captcha nonce store](/docs/captcha/#replay-protection) when its nonces are in that database. Resolved each time the pool is opened, which is on first use. `host` and `database` are in context. Must be a whole number, 1 or more. Sync. Default `4`.
+How many connections the pool behind a [cache on Postgres](/docs/cache/#sqlite-and-postgres-storage) may open. One pool serves every instance and namespace on a database, and the [captcha nonce store](/docs/captcha/#replay-protection) and the [rate limiter](/docs/rate-limiting/#storage) when their state is in that database. Resolved each time the pool is opened, which is on first use. `host` and `database` are in context. Must be a whole number, 1 or more. Sync. Default `4`.
 
 ```ts
 await Mochi.serve({
@@ -441,9 +456,9 @@ await Mochi.serve({
 
 #### `cache:statementTimeoutMs`
 
-<VersionNote since="0.10.0" message="The cache:statementTimeoutMs filter ships in 0.10.0, with SqlStorage." />
+<VersionNote since="0.10.0" message="The cache:statementTimeoutMs filter ships in 0.10.0, with SqliteStorage and PostgresStorage." />
 
-How long one `SqlStorage` statement may hold a request up before the storage gives up and the call counts as a miss. On Postgres it is the time a statement may run; on SQLite the time it may wait for a write lock that another connection holds. `storage` (`'sqlite'` or `'postgres'`) is in context. Resolved on the storage's first use, and again when its connection is replaced. Must be positive and finite. Sync. Default `5_000` for Postgres, `250` for SQLite.
+How long one statement of a cache in a database may hold a request up before the storage gives up and the call counts as a miss. On Postgres it is the time a statement may run; on SQLite the time it may wait for a write lock that another connection holds. `storage` (`'sqlite'` or `'postgres'`) is in context. Resolved on the storage's first use, and again when its connection is replaced. Must be positive and finite. Sync. Default `5_000` for Postgres, `250` for SQLite.
 
 ```ts
 await Mochi.serve({
@@ -456,9 +471,9 @@ await Mochi.serve({
 
 #### `cache:cooldownMs`
 
-<VersionNote since="0.10.0" message="The cache:cooldownMs filter ships in 0.10.0, with SqlStorage." />
+<VersionNote since="0.10.0" message="The cache:cooldownMs filter ships in 0.10.0, with SqliteStorage and PostgresStorage." />
 
-How long a `SqlStorage` fails calls immediately after a failure, before one call tries the database again. `reason` is `'unavailable'` after a timeout or a lost connection, and `'busy'` after a SQLite write found the write lock held (only writes are refused then). `storage` is in context too. Resolved on the storage's first use, and again when its connection is replaced. `0` turns the cool-off off. Sync. Default `5_000` for `'unavailable'`, `1_000` for `'busy'`.
+How long a cache in a database fails calls immediately after a failure, before one call tries the database again. `reason` is `'unavailable'` after a timeout or a lost connection, and `'busy'` after a SQLite write found the write lock held (only writes are refused then). `storage` is in context too. Resolved on the storage's first use, and again when its connection is replaced. `0` turns the cool-off off. Sync. Default `5_000` for `'unavailable'`, `1_000` for `'busy'`.
 
 ```ts
 await Mochi.serve({

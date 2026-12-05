@@ -87,7 +87,7 @@ describe('runMigrateCommand', () => {
       path.join(cwd, 'worker.ts'),
       `import { Mochi } from 'mochi-framework';
 const q = Mochi.queue('emails', { storage: 'memory', process: async () => {} });
-const worker = Mochi.worker({ queues: [q], storage: { type: 'sqlite', path: './worker.db' } });
+const worker = Mochi.worker({ queue: { queues: [q] }, storage: { type: 'sqlite', path: './worker.db' } });
 await worker.start();
 `,
     );

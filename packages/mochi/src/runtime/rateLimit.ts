@@ -2,12 +2,10 @@ import { checkLimit, memoryStore as hitlimitMemoryStore, DEFAULT_LIMIT, DEFAULT_
 import type { HitLimitResult, ResolvedConfig } from '@joint-ops/hitlimit-bun';
 import { sqliteStore as hitlimitSqliteStore } from '@joint-ops/hitlimit-bun/stores/sqlite';
 import { postgresStore as hitlimitPostgresStore } from '@joint-ops/hitlimit-bun/stores/postgres';
-import { SQL } from 'bun';
-import path from 'node:path';
-import type { MochiStorage } from '../migrations/storage';
+import type { SQL } from 'bun';
+import { isValidStorage, type MochiStorage } from '../migrations/storage';
 import { logger } from '../utils/log';
-import { parsePostgresUrl } from '../utils/postgresUrl';
-import { isSqliteBusy } from '../utils/sqlClient';
+import { SqlRateLimitStore } from './rateLimitSqlStore';
 import { getRequestContext } from './requestContext';
 import type { MochiRequestContext } from './requestContext';
 
@@ -102,8 +100,12 @@ export interface MochiRateLimitOptions {
   tier?: MochiRateLimitTier;
   response?: Record<string, unknown> | MochiRateLimitResponseFormatter;
   headers?: MochiRateLimitHeadersConfig;
-  /** Where counters live. Default: one store on the app's `storage` database for every limiter, or an in-memory store per limiter when the app has none. */
-  store?: MochiRateLimitStore;
+  /**
+   * Where counters live: a database in the same form as the app's `storage` (`{ type: 'sqlite', path }` or
+   * `{ type: 'postgres', url }`), `'memory'`, or your own `MochiRateLimitStore`. Limiters naming the same database
+   * share one store. Unset, it is the app's `storage` database, and memory when the app has none.
+   */
+  storage?: MochiStorage | 'memory' | MochiRateLimitStore;
   onStoreError?: MochiRateLimitStoreErrorHandler;
   skip?: MochiRateLimitSkip;
   ban?: MochiRateLimitBanConfig;
@@ -167,50 +169,29 @@ export function rateLimitSqliteStore(options?: MochiRateLimitSqliteStoreOptions)
   return store;
 }
 
-/** Limits of the store limiters share on the app's database. Not public API: exported so tests can shrink them. */
-export const rateLimitAppStoreTuning = {
-  /** Postgres connections of the store's own pool. */
-  poolMax: 4,
-  idleTimeoutSeconds: 30,
-  connectionTimeoutSeconds: 5,
-  /** Opening the SQLite file is retried at boot, when another process may be creating the same tables. */
-  sqliteOpenAttempts: 40,
-};
+export function isRateLimitStore(value: unknown): value is MochiRateLimitStore {
+  return typeof value === 'object' && value !== null && typeof (value as { hit?: unknown }).hit === 'function';
+}
 
 /**
- * The store limiters use when they name none and the app has a `storage` database: counters in that database, so every
- * instance on it counts together and a restart does not reset them. Whoever creates it shuts it down.
+ * The store for limiters whose `storage` is a database, the app's included. It opens nothing until its first check,
+ * so making one at boot costs nothing and leaves nothing behind when the boot fails. Whoever creates it shuts it down.
  */
-export function rateLimitAppStore(storage: MochiStorage): MochiRateLimitStore {
-  if (storage.type === 'sqlite') {
-    const file = path.resolve(storage.path.trim());
-    for (let attempt = 1; ; attempt++) {
-      try {
-        return rateLimitSqliteStore({ path: file });
-      } catch (err) {
-        if (!isSqliteBusy(err) || attempt >= rateLimitAppStoreTuning.sqliteOpenAttempts) {
-          throw err;
-        }
-        Bun.sleepSync(25);
-      }
-    }
+export function rateLimitDatabaseStore(storage: MochiStorage): MochiRateLimitStore {
+  return new SqlRateLimitStore(storage);
+}
+
+/** Rejects a config no limiter can be built from. Separate from building one, so a whole config is checked before anything is made for it. */
+export function assertRateLimitOptions(options: MochiRateLimitOptions): void {
+  // Shipped as `store`: one left behind would quietly count in memory, per process.
+  if ('store' in options) {
+    throw new Error("rateLimit: the `store` option is now `storage`. It takes the same store, a `{ type, path | url }` database, or 'memory'.");
   }
-  // A client of our own, because `url` alone lets $PGDATABASE replace the database the URL names.
-  const client = new SQL({
-    adapter: 'postgres',
-    ...parsePostgresUrl(storage.url).options,
-    max: rateLimitAppStoreTuning.poolMax,
-    idleTimeout: rateLimitAppStoreTuning.idleTimeoutSeconds,
-    connectionTimeout: rateLimitAppStoreTuning.connectionTimeoutSeconds,
-    prepare: false,
-  });
-  const store = rateLimitPostgresStore({ client, tablePrefix: 'mochi_rate_limit' });
-  const shutdown = store.shutdown?.bind(store);
-  store.shutdown = async () => {
-    await shutdown?.();
-    await client.close();
-  };
-  return store;
+  const { storage } = options;
+  if (storage !== undefined && storage !== 'memory' && !isRateLimitStore(storage) && !isValidStorage(storage)) {
+    throw new Error("rateLimit: `storage` must be { type: 'sqlite', path }, { type: 'postgres', url }, 'memory', or a MochiRateLimitStore.");
+  }
+  parseWindow(options.window ?? DEFAULT_WINDOW);
 }
 
 export type RouteLimitOutcome =
@@ -228,7 +209,7 @@ export interface RouteLimiter {
   check(req: Request, getClientAddress: () => string | null): Promise<RouteLimitOutcome>;
   reset(key: string): void | Promise<void>;
   store: MochiRateLimitStore;
-  /** True when the limiter created its own store (no `store` option, no shared one) — only those are shut down with it. */
+  /** True when the limiter created its own store (not given one, and not on a shared one) — only those are shut down with it. */
   ownsStore: boolean;
 }
 
@@ -255,7 +236,9 @@ function parseWindow(window: string | number): number {
  * `group` wins, and is how you opt back into cross-route sharing.
  */
 export function createRouteLimiter(options: MochiRateLimitOptions, autoGroup?: string, sharedStore?: MochiRateLimitStore): RouteLimiter {
-  const store = options.store ?? sharedStore ?? rateLimitMemoryStore();
+  assertRateLimitOptions(options);
+  const ownStore = isRateLimitStore(options.storage) ? options.storage : undefined;
+  const store = ownStore ?? sharedStore ?? rateLimitMemoryStore();
   const userKey = options.key;
   const userTier = options.tier;
   const userSkip = options.skip;
@@ -287,7 +270,7 @@ export function createRouteLimiter(options: MochiRateLimitOptions, autoGroup?: s
   };
   return {
     store,
-    ownsStore: !options.store && !sharedStore,
+    ownsStore: !ownStore && !sharedStore,
     // Stored keys are namespaced `group:<id>:<key>` when a group applies, so reset must target the qualified key. Under
     // a dynamic `group` callback the namespace is per-request and unknowable here, so callers pass the full stored key.
     reset: (key) => store.reset(staticGroup === null ? key : `group:${staticGroup}:${key}`),

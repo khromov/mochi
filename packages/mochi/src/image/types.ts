@@ -1,4 +1,5 @@
 import type { Storage } from '../cache/cache';
+import type { MochiStorage } from '../migrations/storage';
 
 export type ImageFormat = 'webp' | 'jpeg' | 'png' | 'avif';
 
@@ -102,6 +103,8 @@ export interface InvalidateImageOptions {
   hard?: boolean;
 }
 
+export type MochiImageStorage = MochiStorage | 'memory' | 'file' | Storage;
+
 /** Image API configuration, set under `Mochi.serve({ image: { … } })`. Every field is optional; see `resolveImageOptions` for defaults. */
 export interface MochiImageOptions {
   /** Mount the `/_mochi/image/*` endpoint. Default: `true`. */
@@ -110,8 +113,12 @@ export interface MochiImageOptions {
   sizes?: Record<string, ImageSize>;
   /** Disk cache directory. Must NOT be under `publicDir`. Default: `./.mochi/image-cache`. Unused when `storage` is set or the app has a `storage` database. */
   cacheDir?: string;
-  /** Override the default backend (the app's `storage` database, or `FileStorage(cacheDir)` without one), e.g. `new MemoryStorage({ maxAge })`. See the "Custom cache storage" docs section for trade-offs. */
-  storage?: Storage;
+  /**
+   * Where the cache lives: a database in the same form as the app's `storage` (`{ type: 'sqlite', path }` or
+   * `{ type: 'postgres', url }`), `'memory'`, `'file'` (files under `cacheDir`), or your own `Storage`. Unset, it is the
+   * app's `storage` database, and `'file'` when the app has none. See the "Cache storage" docs section for trade-offs.
+   */
+  storage?: MochiImageStorage;
   /** Output format when the caller doesn't specify one. Default: `webp`. */
   defaultFormat?: ImageFormat;
   /** Default encode quality 1-100. Default: `80`. */
@@ -149,7 +156,7 @@ export interface ResolvedImageOptions {
   enabled: boolean;
   sizes: Record<string, ResolvedImageSize>;
   cacheDir: string;
-  storage?: Storage;
+  storage?: MochiImageStorage;
   defaultFormat: ImageFormat;
   defaultQuality: number;
   outputFormats: ImageFormat[];

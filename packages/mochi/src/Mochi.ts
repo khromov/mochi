@@ -87,8 +87,10 @@ import {
   getQueue,
   getBoss,
   closeAllQueueResources,
-  defaultQueueStorage,
+  assertNoMovedQueueOptions,
   isValidQueueStorage,
+  QUEUE_STORAGE_FORMS,
+  resolveCronStorage,
   createQueueDescriptor,
   createWorker,
   storageEquals,
@@ -101,19 +103,21 @@ import {
 } from './queue';
 import { pinGlobal } from './utils/globalState';
 import { isValidStorage } from './migrations/storage';
+import { sqlTargetFor } from './utils/sqlClient';
 import { runStartupMigrations } from './migrations/startup';
 import { resetStartupMilestones } from './lifecycle';
 import type { MochiQueue, MochiQueueOptions, MochiQueueDescriptor, MochiQueueStorage, MochiWorker } from './queue';
 import type { BunBoss } from 'bun-boss';
 import { clientCookieDefaults, finalizeCookieHeaders, MochiCookieJar, type CookieSerializeOptions } from './runtime/cookies';
 import { makeRequestContextBuilder, mirrorsSlashForm } from './runtime/requestSetup';
-import { createRouteLimiter, applyRateLimitHeaders, rateLimitAppStore } from './runtime/rateLimit';
+import { assertRateLimitOptions, createRouteLimiter, applyRateLimitHeaders, isRateLimitStore, rateLimitDatabaseStore } from './runtime/rateLimit';
 import type { MochiRateLimitOptions, MochiRateLimitStore, RouteLimiter } from './runtime/rateLimit';
 import { decryptProps } from './islands/serverIslandCrypto';
 import { DEFAULT_INLINE_BUDGET } from './islands/inlineServerIslands';
 import { createImageHandler } from './image/imageEndpoint';
 import { createLocalAssetHandler } from './image/localAssetRegistry';
 import { closeImageRuntime, getImageRuntime } from './image/config';
+import { releaseAppCacheStorages } from './cache/app-storage';
 import { startImageCacheSweeper } from './image/sweeper';
 import { getEmailRuntime, closeEmailTransport } from './email/config';
 import { onDevEmailRecorded } from './email/devOutbox';
@@ -275,7 +279,7 @@ export class Mochi {
   }
 
   /**
-   * Declare a background job queue. The returned descriptor is both the declaration `Mochi.serve({ queues: [q] })`
+   * Declare a background job queue. The returned descriptor is both the declaration `Mochi.serve({ queue: { queues: [q] } })`
    * mounts (workers start there, and the queue drains gracefully on shutdown) and a directly-usable producer handle:
    * `q.add(...)` works anywhere. In a process that never serves, give it `storage` and the first add lazily connects a
    * producer-only runtime — no server, no workers; tear down with `Mochi.stop()`.
@@ -285,7 +289,7 @@ export class Mochi {
   }
 
   /**
-   * Declare a scheduled job — inert until `Mochi.serve({ cron: [job] })` starts it. Invalid schedules throw here at
+   * Declare a scheduled job — inert until `Mochi.serve({ cron: { jobs: [job] } })` starts it. Invalid schedules throw here at
    * import time, not at boot.
    */
   static cron(name: string, schedule: string, config: MochiCronOptions | MochiCronHandler): MochiCronJob {
@@ -293,7 +297,7 @@ export class Mochi {
   }
 
   /**
-   * Resolve the handle for a queue declared in `Mochi.serve({ queues })` so jobs can be `.add()`ed to it, passing the
+   * Resolve the handle for a queue declared in `Mochi.serve({ queue: { queues } })` so jobs can be `.add()`ed to it, passing the
    * payload type explicitly (`Mochi.getQueue<JobData>(name)`). Throws for an undeclared name, or before `Mochi.serve()` mounts its queues.
    */
   static getQueue<T = unknown>(name: string): MochiQueue<T> {
@@ -303,16 +307,17 @@ export class Mochi {
   /**
    * Declare a standalone worker: consume queues in a process that never calls `Mochi.serve()`. `start()` applies
    * pending migrations when a `storage` is given (see `Mochi.serve({ storage })`), connects to the app's queue
-   * storage (from the descriptors or the `queueStorage` option), creates-or-verifies the declared queue
-   * config (code is authoritative — see `queueConfig`), and begins polling. No hooks or milestones fire, and signal
+   * storage (from the descriptors, `queue.storage`, or the worker's `storage` database), creates-or-verifies the declared
+   * queue config (code is authoritative — see `queue.config`), and begins polling. No hooks or milestones fire, and signal
    * handling is yours to wire (`Mochi.stop()` drains and closes the runtime).
    */
   static worker(options: MochiWorkerOptions): MochiWorker {
-    return createWorker(options.queues, options.queueStorage, options.queueConfig, options.queueShutdownTimeout, options.storage);
+    assertNoMovedQueueOptions('Mochi.worker', options);
+    return createWorker(options.queue?.queues ?? [], options.queue?.storage, options.queue?.config, options.queue?.shutdownTimeout, options.storage);
   }
 
   /**
-   * The shared bun-boss instance behind `Mochi.serve({ queues })` — the escape hatch for everything Mochi doesn't wrap:
+   * The shared bun-boss instance behind `Mochi.serve({ queue: { queues } })` — the escape hatch for everything Mochi doesn't wrap:
    * `fetch`, `cancel`, `retry`, `redrive`, `findJobs`, `getQueueStats`, …. Available from the `mochi:queuesMounted` hook
    * onwards; throws before that, or when no queues are declared.
    */
@@ -441,20 +446,29 @@ export class Mochi {
     }
 
     // Same fail-fast rule for the queue declarations: a bad descriptor, duplicate name, deadLetter, or storage shape rejects here.
-    const declaredQueues = options.queues ?? [];
+    assertNoMovedQueueOptions('Mochi.serve', options);
+    if (options.rateLimit) {
+      // Here too, because the limiter for it is only built once a route inherits it.
+      assertRateLimitOptions(options.rateLimit);
+    }
+    const declaredQueues = options.queue?.queues ?? [];
     const queueNames = new Set<string>();
     for (const config of declaredQueues) {
       if (!isMochiQueue(config)) {
-        throw new Error(`Mochi.serve({ queues }): every element must be a descriptor created with Mochi.queue(name, …).`);
+        throw new Error(`Mochi.serve({ queue: { queues } }): every element must be a descriptor created with Mochi.queue(name, …).`);
       }
       if (typeof config.name !== 'string' || !/^[\w.\-/]+$/.test(config.name)) {
-        throw new Error(`Mochi.serve({ queues }): "${config.name}" is not a valid queue name. Names may only contain letters, digits, underscores, dots, dashes, and slashes.`);
+        throw new Error(
+          `Mochi.serve({ queue: { queues } }): "${config.name}" is not a valid queue name. Names may only contain letters, digits, underscores, dots, dashes, and slashes.`,
+        );
       }
       if (config.name.startsWith('cron-')) {
-        throw new Error(`Mochi.serve({ queues }): "${config.name}" uses the reserved "cron-" prefix — that namespace is for scheduled jobs (Mochi.cron). Rename the queue.`);
+        throw new Error(
+          `Mochi.serve({ queue: { queues } }): "${config.name}" uses the reserved "cron-" prefix — that namespace is for scheduled jobs (Mochi.cron). Rename the queue.`,
+        );
       }
       if (queueNames.has(config.name)) {
-        throw new Error(`Mochi.serve({ queues }): two queues are named "${config.name}". Queue names must be unique.`);
+        throw new Error(`Mochi.serve({ queue: { queues } }): two queues are named "${config.name}". Queue names must be unique.`);
       }
       queueNames.add(config.name);
       // Descriptor form is self-sufficient — the target is ensured on its own; only a bare name needs the array.
@@ -462,36 +476,40 @@ export class Mochi {
       const deadLetter = config.options?.deadLetter;
       if (typeof deadLetter === 'string' && !declaredQueues.some((q) => q.name === deadLetter)) {
         throw new Error(
-          `Mochi.serve({ queues }): "${config.name}" names "${deadLetter}" as its deadLetter queue, but no queue with that name is declared in the same queues array. Declare it there, or pass its descriptor (deadLetter: Mochi.queue("${deadLetter}", …)) so it is ensured on its own.`,
+          `Mochi.serve({ queue: { queues } }): "${config.name}" names "${deadLetter}" as its deadLetter queue, but no queue with that name is declared in the same queue.queues array. Declare it there, or pass its descriptor (deadLetter: Mochi.queue("${deadLetter}", …)) so it is ensured on its own.`,
         );
       }
     }
     // An app has one queue storage: declared on the descriptors (deadLetter targets included), app-wide via
-    // queueStorage, or both when they agree.
+    // queue.storage, or both when they agree.
     let declaredStorage: { name: string; storage: MochiQueueStorage } | undefined;
-    for (const { name, storage } of collectQueueClosure(declaredQueues, 'Mochi.serve({ queues })')) {
+    for (const { name, storage } of collectQueueClosure(declaredQueues, 'Mochi.serve({ queue: { queues } })')) {
       if (storage === undefined) {
         continue;
       }
       if (declaredStorage && !storageEquals(declaredStorage.storage, storage)) {
-        throw new Error(`Mochi.serve({ queues }): "${name}" and "${declaredStorage.name}" declare different storages — an app has one queue storage.`);
+        throw new Error(`Mochi.serve({ queue: { queues } }): "${name}" and "${declaredStorage.name}" declare different storages — an app has one queue storage.`);
       }
       declaredStorage ??= { name, storage };
     }
-    if (options.queueStorage !== undefined && declaredStorage && !storageEquals(declaredStorage.storage, options.queueStorage)) {
+    const ownQueueStorage = options.queue?.storage;
+    if (ownQueueStorage !== undefined && !isValidQueueStorage(ownQueueStorage)) {
+      throw new Error(`Mochi.serve({ queue: { storage } }): expected ${QUEUE_STORAGE_FORMS}.`);
+    }
+    if (ownQueueStorage !== undefined && declaredStorage && !storageEquals(declaredStorage.storage, ownQueueStorage)) {
       throw new Error(
-        `Mochi.serve({ queueStorage }): "${declaredStorage.name}" declares a different storage — an app has one queue storage. Align the two declarations, or drop one.`,
+        `Mochi.serve({ queue: { storage } }): "${declaredStorage.name}" declares a different storage — an app has one queue storage. Align the two declarations, or drop one.`,
       );
     }
     if (options.storage !== undefined && !isValidStorage(options.storage)) {
       throw new Error(`Mochi.serve({ storage }): expected { type: 'sqlite', path: 'path/to.db' } or { type: 'postgres', url }.`);
     }
-    const queueStorage = options.queueStorage ?? declaredStorage?.storage ?? defaultQueueStorage(options.storage);
+    const queueStorage = ownQueueStorage ?? declaredStorage?.storage ?? options.storage ?? 'memory';
     if (!isValidQueueStorage(queueStorage)) {
-      throw new Error(`Mochi.serve({ queueStorage }): expected 'memory', { sqlite: 'path/to.db' }, { postgres: url }, or { pglite: instance }.`);
+      throw new Error(`Mochi.serve({ queue: { storage } }): expected ${QUEUE_STORAGE_FORMS}.`);
     }
-    if (options.queueStorage !== undefined && declaredQueues.length === 0) {
-      logger.warn(`Mochi.serve({ queueStorage }) has no effect without a non-empty queues array — the queue runtime only starts when queues are declared.`);
+    if (ownQueueStorage !== undefined && declaredQueues.length === 0) {
+      logger.warn(`Mochi.serve({ queue: { storage } }) has no effect without a non-empty queue.queues array — the queue runtime only starts when queues are declared.`);
     }
     if (declaredQueues.length > 0) {
       // Fail before the config singleton pins and the server binds — rejecting this deep in the boot would wedge the process.
@@ -500,25 +518,24 @@ export class Mochi {
 
     // Same fail-fast rule for cron: a bad descriptor or duplicate name rejects before the config singleton pins and
     // the socket binds, so a typo can never leave a half-scheduled server listening.
-    const declaredCron = options.cron ?? [];
+    const declaredCron = options.cron?.jobs ?? [];
     const cronNames = new Set<string>();
     for (const job of declaredCron) {
       if (!isMochiCron(job)) {
-        throw new Error(`Mochi.serve({ cron }): every element must be a descriptor created with Mochi.cron(name, schedule, …).`);
+        throw new Error(`Mochi.serve({ cron: { jobs } }): every element must be a descriptor created with Mochi.cron(name, schedule, …).`);
       }
       if (typeof job.name !== 'string' || !/^[\w.\-/]+$/.test(job.name)) {
-        throw new Error(`Mochi.serve({ cron }): "${job.name}" is not a valid cron job name. Names may only contain letters, digits, underscores, dots, dashes, and slashes.`);
+        throw new Error(
+          `Mochi.serve({ cron: { jobs } }): "${job.name}" is not a valid cron job name. Names may only contain letters, digits, underscores, dots, dashes, and slashes.`,
+        );
       }
       if (cronNames.has(job.name)) {
-        throw new Error(`Mochi.serve({ cron }): two cron jobs are named "${job.name}". Cron job names must be unique.`);
+        throw new Error(`Mochi.serve({ cron: { jobs } }): two cron jobs are named "${job.name}". Cron job names must be unique.`);
       }
       cronNames.add(job.name);
     }
-    // Independent of queueStorage: cron always runs on its own bun-boss instance, with the same default.
-    const cronStorage = options.cronStorage ?? defaultQueueStorage(options.storage);
-    if (declaredCron.length > 0 && !isValidQueueStorage(cronStorage)) {
-      throw new Error(`Mochi.serve({ cronStorage }): expected 'memory', { sqlite: 'path/to.db' }, { postgres: url }, or { pglite: instance }.`);
-    }
+    // Independent of queue.storage: cron always runs on its own bun-boss instance, with the same default.
+    const cronStorage = resolveCronStorage(options);
 
     // Same fail-fast rule: an unmountable prefix rejects here rather than 404ing at runtime.
     const staticDirMounts = options.staticDirs ? resolveStaticDirs(options.staticDirs, normalizeAssetPrefix(options.assetPrefix)) : [];
@@ -893,17 +910,23 @@ export class Mochi {
     const allRoutes = Object.keys(internalRoutes).length > 0 ? { ...internalRoutes, ...options.routes } : options.routes;
 
     const rateLimitStores = new Set<MochiRateLimitStore>();
-    // One store on the app's database serves every limiter that names none, so instances sharing it count together.
-    let appRateLimitStore: MochiRateLimitStore | undefined;
+    // One store per database serves every limiter on it (the app's database for those that name none), so the
+    // limiters, and the instances sharing that database, count together. Closed after the last request, unlike the
+    // per-limiter stores above, because a check during the drain would otherwise open one again.
+    const databaseRateLimitStores = new Map<string, MochiRateLimitStore>();
     function sharedRateLimitStore(cfg: MochiRateLimitOptions): MochiRateLimitStore | undefined {
-      if (cfg.store || !options.storage) {
+      assertRateLimitOptions(cfg);
+      const wanted = cfg.storage ?? options.storage;
+      if (wanted === undefined || wanted === 'memory' || isRateLimitStore(wanted)) {
         return undefined;
       }
-      if (!appRateLimitStore) {
-        appRateLimitStore = rateLimitAppStore(options.storage);
-        rateLimitStores.add(appRateLimitStore);
+      const { key } = sqlTargetFor(wanted);
+      let store = databaseRateLimitStores.get(key);
+      if (!store) {
+        store = rateLimitDatabaseStore(wanted);
+        databaseRateLimitStores.set(key, store);
       }
-      return appRateLimitStore;
+      return store;
     }
     // Route closures look their limiter up per request so the dev watcher can swap one in place when a route's
     // `rateLimit` config changes; capturing it in a const would pin the boot-time config until restart. A null entry
@@ -962,8 +985,11 @@ export class Mochi {
       if (!routeLimiters.has(pattern)) {
         return;
       }
+      // Built before the old one is retired: a config that throws must leave the route its current limiter, or the
+      // next save, with the typo fixed, would find no limiter here to replace.
+      const next = buildLimiter(routeCfg, pattern);
       retireLimiter(pattern);
-      resolveLimiter(routeCfg, pattern);
+      routeLimiters.set(pattern, next);
     }
 
     interface RouteLimitGate {
@@ -2081,7 +2107,6 @@ export class Mochi {
       handle: _handle,
       markdown: _markdown,
       cron: _cron,
-      cronStorage: _cronStorage,
       websocket: userWebSocketOptions,
       bun: bunPassthrough,
       ...bunOptions
@@ -2175,9 +2200,32 @@ export class Mochi {
       // The shutdown path calls `stop()` twice — graceful, then forced once the grace period lapses — and a second
       // teardown would double-close an already-closed transport.
       let cleanedUp = false;
+      let released = false;
+      // What a request can still reach (the image cache, captcha nonces, rate-limit counters in a database) is given
+      // up only once no request is left; closed earlier, one in the drain would open it again with nothing to close it.
+      const releaseAfterStop = async (): Promise<void> => {
+        if (released) {
+          return;
+        }
+        released = true;
+        const closing: [string, () => unknown][] = [
+          ['the caches in the app database', releaseAppCacheStorages],
+          ['the image cache', closeImageRuntime],
+          ['the captcha nonce store', closeCaptchaRuntime],
+          ...[...databaseRateLimitStores.values()].map((store): [string, () => unknown] => ['a rate limit store', () => store.shutdown?.()]),
+        ];
+        for (const [what, close] of closing) {
+          try {
+            await close();
+          } catch (err) {
+            logger.warn(`Closing ${what} failed: ${err instanceof Error ? err.message : err}`);
+          }
+        }
+      };
       server.stop = (async (closeActiveConnections?: boolean) => {
         if (cleanedUp) {
-          return stopServer(closeActiveConnections);
+          await stopServer(closeActiveConnections);
+          return releaseAfterStop();
         }
         cleanedUp = true;
         // Subsystem cleanup must never gate the socket close: a transport whose
@@ -2203,10 +2251,7 @@ export class Mochi {
           logger.warn(`Subsystem cleanup failed during shutdown: ${err instanceof Error ? err.message : err}`);
         }
         await stopServer(closeActiveConnections);
-        // After the requests this stop lets finish, which may still read the image cache.
-        await closeImageRuntime().catch((err: unknown) => {
-          logger.warn(`Closing the image cache failed: ${err instanceof Error ? err.message : err}`);
-        });
+        await releaseAfterStop();
       }) as typeof server.stop;
     }
 
@@ -2238,7 +2283,7 @@ export class Mochi {
       if (declaredQueues.length > 0) {
         // kind 'serve' adopts a standalone producer runtime already connected to the same storage.
         await startQueueRuntime(queueStorage, { kind: 'serve' });
-        await mountQueues(declaredQueues, resolveQueueConfigMode(options.queueConfig), options.queueShutdownTimeout);
+        await mountQueues(declaredQueues, resolveQueueConfigMode(options.queue?.config), options.queue?.shutdownTimeout);
       }
     } catch (err) {
       await closeAllQueueResources();
@@ -2253,7 +2298,7 @@ export class Mochi {
     // just-bound server down rather than leaving it listening with half a schedule registered.
     if (declaredCron.length > 0) {
       try {
-        await startCronRuntime(declaredCron, { cronStorage, development, jitterMs: development ? 0 : CRON_JITTER_MS, shutdownTimeout: options.queueShutdownTimeout });
+        await startCronRuntime(declaredCron, { cronStorage, development, jitterMs: development ? 0 : CRON_JITTER_MS, shutdownTimeout: options.queue?.shutdownTimeout });
       } catch (err) {
         await closeAllQueueResources();
         await server.stop(true);
@@ -2382,8 +2427,11 @@ const shutdownState = pinGlobal<ShutdownState>('__mochi_shutdown_state__', () =>
 async function runShutdown(signal?: NodeJS.Signals): Promise<void> {
   const { server, options } = shutdownState;
   if (!server || !options) {
-    // Nothing served in this process — at most a standalone producer queue runtime is up.
+    // Nothing served in this process — at most a standalone producer queue runtime is up, and a worker's caches.
     await closeAllQueueResources();
+    await releaseAppCacheStorages().catch((err: unknown) => {
+      logger.warn(`Closing the caches in the app database failed: ${err instanceof Error ? err.message : err}`);
+    });
     resetStartupMilestones();
     return;
   }
@@ -2414,14 +2462,6 @@ async function runShutdown(signal?: NodeJS.Signals): Promise<void> {
   // Caught so a rejection can't escape the signal handler before its process.exit(0) or skip the clearing below.
   await server.stop(true).catch((err: unknown) => {
     logger.warn(`Forced stop failed: ${err instanceof Error ? err.message : err}`);
-  });
-  // After the last request, which may still verify a captcha and would otherwise open a store nothing closes.
-  await closeCaptchaRuntime().catch((err: unknown) => {
-    logger.warn(`Closing the captcha nonce store failed: ${err instanceof Error ? err.message : err}`);
-  });
-  // A graceful stop that the grace period cut short never got to this itself.
-  await closeImageRuntime().catch((err: unknown) => {
-    logger.warn(`Closing the image cache failed: ${err instanceof Error ? err.message : err}`);
   });
   // Cleared so a later stop() takes the no-server path instead of re-firing the hook against a dead server.
   shutdownState.server = null;

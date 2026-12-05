@@ -15,25 +15,21 @@ import { applyFilter } from './extensions';
 import { startupMilestoneReached } from './lifecycle';
 import { mochiEvents } from './events';
 import { logger } from './utils/log';
+import { parsePostgresUrl } from './utils/postgresUrl';
 import type { MochiCronJob, MochiCronRun } from './cron';
 
 /**
- * Where queue jobs live: `'memory'` (SQLite `:memory:`, lost on restart), a SQLite file, a Postgres database, or a
- * caller-owned embedded PGlite instance (Mochi never closes it).
+ * Where queue jobs live: `'memory'` (SQLite `:memory:`, lost on restart), a database in the same form as the app's
+ * `storage` (`{ type: 'sqlite', path }` or `{ type: 'postgres', url }`), or a caller-owned embedded PGlite instance
+ * (Mochi never closes it).
  */
-export type MochiQueueStorage = 'memory' | { sqlite: string } | { postgres: string } | { pglite: PGliteLike };
+export type MochiQueueStorage = 'memory' | MochiStorage | { pglite: PGliteLike };
 export type { PGliteLike };
 
-const storageChecks: Record<string, (value: unknown) => boolean> = {
-  sqlite: (value) => typeof value === 'string' && value.length > 0,
-  postgres: (value) => typeof value === 'string' && value.length > 0,
-  pglite: (value) => {
-    const instance = value as Partial<PGliteLike> | null;
-    return typeof instance === 'object' && instance !== null && typeof instance.query === 'function' && typeof instance.exec === 'function';
-  },
-};
+/** The forms a queue or cron `storage` takes, for error messages. */
+export const QUEUE_STORAGE_FORMS = "'memory', { type: 'sqlite', path: 'path/to.db' }, { type: 'postgres', url }, or { pglite: instance }";
 
-/** Runtime-validates what the types already promise, because `queueStorage` often arrives from untyped config. */
+/** Runtime-validates what the types already promise, because a `storage` often arrives from untyped config. */
 export function isValidQueueStorage(storage: MochiQueueStorage): boolean {
   if (storage === 'memory') {
     return true;
@@ -41,20 +37,49 @@ export function isValidQueueStorage(storage: MochiQueueStorage): boolean {
   if (typeof storage !== 'object' || storage === null) {
     return false;
   }
-  const [entry, ...extra] = Object.entries(storageChecks).filter(([key]) => key in storage);
-  if (!entry || extra.length > 0) {
-    return false;
+  if ('pglite' in storage) {
+    const instance = storage.pglite as Partial<PGliteLike> | null;
+    return Object.keys(storage).length === 1 && typeof instance === 'object' && instance !== null && typeof instance.query === 'function' && typeof instance.exec === 'function';
   }
-  const [key, check] = entry;
-  return check((storage as unknown as Record<string, unknown>)[key]);
+  return isValidStorage(storage);
 }
 
-/** Where queues and cron keep their jobs when nothing says otherwise: the app's `storage` database, or memory without one. */
-export function defaultQueueStorage(appStorage: MochiStorage | undefined): MochiQueueStorage {
-  if (!appStorage) {
-    return 'memory';
+/**
+ * Where cron keeps its schedules, after checking the `cron` option's shape. One function for boot and for the dev
+ * reload, so the two cannot come to differ.
+ */
+export function resolveCronStorage(options: { cron?: { storage?: MochiQueueStorage }; storage?: MochiStorage }): MochiQueueStorage {
+  if (Array.isArray(options.cron)) {
+    throw new Error('Mochi.serve({ cron }) takes { jobs: [Mochi.cron(name, schedule, …)] }, not the array itself.');
   }
-  return appStorage.type === 'sqlite' ? { sqlite: appStorage.path.trim() } : { postgres: appStorage.url.trim() };
+  const storage = options.cron?.storage ?? options.storage ?? 'memory';
+  if (!isValidQueueStorage(storage)) {
+    throw new Error(`Mochi.serve({ cron: { storage } }): expected ${QUEUE_STORAGE_FORMS}.`);
+  }
+  return storage;
+}
+
+const MOVED_QUEUE_OPTIONS: Record<string, string> = {
+  queues: 'queue: { queues }',
+  queueStorage: 'queue: { storage }',
+  queueConfig: 'queue: { config }',
+  queueShutdownTimeout: 'queue: { shutdownTimeout }',
+  cronStorage: 'cron: { storage }',
+};
+
+/**
+ * TypeScript does not flag an unknown serve option, so an old name left behind would start no queue, or keep jobs
+ * somewhere other than where the app meant, without a word.
+ */
+export function assertNoMovedQueueOptions(caller: 'Mochi.serve' | 'Mochi.worker', options: object): void {
+  for (const [old, now] of Object.entries(MOVED_QUEUE_OPTIONS)) {
+    if (old in options) {
+      throw new Error(`${caller}({ ${old} }) moved: pass ${now} instead.`);
+    }
+  }
+  if (Array.isArray((options as { queue?: unknown }).queue)) {
+    throw new Error(`${caller}({ queue }) takes { queues: [Mochi.queue(name, …)] }, not the array itself.`);
+  }
 }
 
 /** Deliberately narrow — data, not bun-boss's job row — so userland can't reach behind the abstraction. */
@@ -165,7 +190,7 @@ export interface MochiQueueOptions<T, R = unknown> extends MochiQueueRuntimeOpti
   on?: Partial<MochiQueueListeners<T, R>>;
   /**
    * The app's queue storage, declared on the descriptor: a standalone producer's first `add*()` lazily connects a
-   * producer-only runtime to it, and `Mochi.serve()` inherits it when `queueStorage` is unset. An app has one queue
+   * producer-only runtime to it, and `Mochi.serve()` inherits it when `queue.storage` is unset. An app has one queue
    * storage — a conflicting declaration anywhere is a boot error.
    */
   storage?: MochiQueueStorage;
@@ -184,7 +209,7 @@ export interface MochiQueue<T> {
 }
 
 /**
- * What `Mochi.queue(name, …)` returns: both the declaration `Mochi.serve({ queues })` mounts and a directly-usable
+ * What `Mochi.queue(name, …)` returns: both the declaration `Mochi.serve({ queue: { queues } })` mounts and a directly-usable
  * producer handle. In a process that never serves, the first `add*()` lazily connects to the declared `storage`.
  */
 export interface MochiQueueDescriptor<T = unknown, R = unknown> extends MochiQueue<T> {
@@ -227,9 +252,9 @@ interface QueueRegistry {
   storage: MochiQueueStorage | null;
   /** In-flight standalone boot, so concurrent first-adds share one `start()`. */
   starting: Promise<void> | null;
-  /** Graceful drain budget (ms) for shutdown, from `queueShutdownTimeout`; see `closeAllQueueResources`. */
+  /** Graceful drain budget (ms) for shutdown, from `queue.shutdownTimeout`; see `closeAllQueueResources`. */
   shutdownTimeout: number;
-  /** Dedicated cron boss when cron uses a store other than queueStorage; null when cron rides the queue boss or is unused. */
+  /** Dedicated cron boss when cron uses a store other than the queue storage; null when cron rides the queue boss or is unused. */
   cronBoss: BunBoss | null;
   /** SQL handle owned by a dedicated sqlite/memory cron boss, closed on shutdown. */
   cronOwnedSql: SQL | null;
@@ -262,16 +287,13 @@ export function storageEquals(a: MochiQueueStorage | null, b: MochiQueueStorage)
   if (a === 'memory' || b === 'memory') {
     return a === b;
   }
-  if ('sqlite' in a && 'sqlite' in b) {
-    return path.resolve(a.sqlite) === path.resolve(b.sqlite);
+  if ('pglite' in a || 'pglite' in b) {
+    return 'pglite' in a && 'pglite' in b && a.pglite === b.pglite;
   }
-  if ('postgres' in a && 'postgres' in b) {
-    return a.postgres === b.postgres;
+  if (a.type === 'sqlite' && b.type === 'sqlite') {
+    return path.resolve(a.path.trim()) === path.resolve(b.path.trim());
   }
-  if ('pglite' in a && 'pglite' in b) {
-    return a.pglite === b.pglite;
-  }
-  return false;
+  return a.type === 'postgres' && b.type === 'postgres' && a.url.trim() === b.url.trim();
 }
 
 // Postgres URLs carry credentials and PGlite instances aren't printable, so those are identified by kind alone.
@@ -282,10 +304,10 @@ function describeStorage(storage: MochiQueueStorage | null): string {
   if (storage === 'memory') {
     return "'memory'";
   }
-  if ('sqlite' in storage) {
-    return `{ sqlite: "${toPosixPath(storage.sqlite)}" }`;
+  if ('pglite' in storage) {
+    return '{ pglite: … }';
   }
-  return 'pglite' in storage ? '{ pglite: … }' : '{ postgres: … }';
+  return storage.type === 'sqlite' ? `{ type: 'sqlite', path: "${toPosixPath(storage.path.trim())}" }` : "{ type: 'postgres', url: … }";
 }
 
 export const DEFAULT_EXPIRE_IN_SECONDS = queueOptionDefaults.expireInSeconds as number;
@@ -363,7 +385,7 @@ function queueConfigMismatchError(context: string, name: string, diffs: QueueCon
   const declared = diffs.map((d) => `${d.field} ${formatQueueValue(d.declared)}`).join(', ');
   const hint = diffs.map((d) => `${d.field}: ${typeof d.declared === 'string' ? `"${d.declared}"` : String(d.declared)}`).join(', ');
   return new Error(
-    `${context}: "${name}" already exists in storage with ${stored}, but this code declares ${declared}. Code is authoritative for queue config — update the declaration to match, migrate the store with Mochi.boss().updateQueue("${name}", { ${hint} }) and restart, or boot once with MOCHI_QUEUE_SYNC=1 (or queueConfig: 'sync') to apply the declared config.`,
+    `${context}: "${name}" already exists in storage with ${stored}, but this code declares ${declared}. Code is authoritative for queue config — update the declaration to match, migrate the store with Mochi.boss().updateQueue("${name}", { ${hint} }) and restart, or boot once with MOCHI_QUEUE_SYNC=1 (or queue.config: 'sync') to apply the declared config.`,
   );
 }
 
@@ -411,7 +433,7 @@ function toBossQueueOptions(name: string, options: MochiQueueRuntimeOptions | un
 function requireBoss(): BunBoss {
   if (!registry.boss) {
     throw new Error(
-      'Mochi.boss(): the queue runtime is not running. It starts when Mochi.serve({ queues }) mounts a non-empty queues array (call from the "mochi:queuesMounted" hook onwards), or when a standalone Mochi.queue(name, { storage }) descriptor performs its first add.',
+      'Mochi.boss(): the queue runtime is not running. It starts when Mochi.serve({ queue: { queues } }) mounts a non-empty queues array (call from the "mochi:queuesMounted" hook onwards), or when a standalone Mochi.queue(name, { storage }) descriptor performs its first add.',
     );
   }
   return registry.boss;
@@ -423,14 +445,14 @@ function requireBoss(): BunBoss {
  * first run against a fresh store.
  */
 /**
- * Reject a serve whose queueStorage differs from an already-connected standalone producer runtime. Called by
+ * Reject a serve whose queue storage differs from an already-connected standalone producer runtime. Called by
  * `Mochi.serve()` during fail-fast validation — before the config singleton pins and the server binds — and again by
  * `startQueueRuntime` as a belt-and-braces for a standalone connect racing the serve boot.
  */
 export function assertNoConflictingStandaloneRuntime(storage: MochiQueueStorage): void {
   if (registry.boss && registry.kind === 'standalone' && !storageEquals(registry.storage, storage)) {
     throw new Error(
-      `Mochi.serve({ queueStorage }): a standalone queue runtime is already connected to ${describeStorage(registry.storage)}, which is not the serve queueStorage ${describeStorage(storage)}. Use the same storage in both, or Mochi.stop() first.`,
+      `Mochi.serve({ queue: { storage } }): a standalone queue runtime is already connected to ${describeStorage(registry.storage)}, which is not the serve queue storage ${describeStorage(storage)}. Use the same storage in both, or Mochi.stop() first.`,
     );
   }
 }
@@ -477,6 +499,18 @@ export function formatQueueWarning(warning: Warning): string {
   return warning.message;
 }
 
+/** Postgres connections per pool, before the `queue:postgresPoolSize` filter. Not public API: exported so tests can shrink them. */
+export const queuePoolTuning = { queue: 4, cron: 2 };
+
+// Resolved when a pool is made rather than at declaration, which runs before `Mochi.serve()` has registered any filter.
+function postgresPoolSize(runtime: 'queue' | 'cron'): number {
+  const size: unknown = applyFilter('queue:postgresPoolSize', queuePoolTuning[runtime], { runtime });
+  if (typeof size !== 'number' || !Number.isInteger(size) || size < 1) {
+    throw new Error(`The 'queue:postgresPoolSize' filter must return a whole number of connections, 1 or more, but returned ${String(size)}.`);
+  }
+  return size;
+}
+
 interface ConstructBossOptions {
   /** A real schema on postgres/pglite; a table-name prefix on sqlite, which has no schemas. */
   schema: string;
@@ -497,8 +531,8 @@ function constructBoss(storage: MochiQueueStorage, opts: ConstructBossOptions): 
     ...(opts.cronMonitorIntervalSeconds ? { cronMonitorIntervalSeconds: opts.cronMonitorIntervalSeconds } : {}),
     ...(opts.cronWorkerIntervalSeconds ? { cronWorkerIntervalSeconds: opts.cronWorkerIntervalSeconds } : {}),
   };
-  if (storage === 'memory' || 'sqlite' in storage) {
-    const file = storage === 'memory' ? ':memory:' : storage.sqlite;
+  if (storage === 'memory' || (!('pglite' in storage) && storage.type === 'sqlite')) {
+    const file = storage === 'memory' ? ':memory:' : storage.path.trim();
     if (file !== ':memory:') {
       mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
     }
@@ -511,7 +545,11 @@ function constructBoss(storage: MochiQueueStorage, opts: ConstructBossOptions): 
     // The caller constructs and owns the PGlite instance (bun-boss's adapter contract), so nothing is owned for closing.
     return { boss: new BunBoss({ backend: 'pglite', db: fromPglite(storage.pglite), schema: opts.schema, ...extra }), ownedSql: null };
   }
-  return { boss: new BunBoss({ url: storage.postgres, backend: 'postgres', schema: opts.schema, ...extra }), ownedSql: null };
+  // Uncapped, each pool grows to the driver's ten connections, and an app has two of them next to its other pools.
+  const max = postgresPoolSize(opts.schedule ? 'cron' : 'queue');
+  // `url` alone lets $PGDATABASE replace the database the URL names, which would put the queues in another database
+  // than everything else that reads the same `storage`.
+  return { boss: new BunBoss({ ...parsePostgresUrl(storage.url).options, backend: 'postgres', schema: opts.schema, max, ...extra }), ownedSql: null };
 }
 
 /** Wire error/warning logging before start(): an 'error' emit with no listener kills the process (EventEmitter semantics). */
@@ -651,7 +689,7 @@ const QUEUE_NAME_RE = /^[\w.\-/]+$/;
 
 function noStorageError(name: string): Error {
   return new Error(
-    `Mochi.queue("${name}"): this queue has no storage and no Mochi.serve({ queues }) has mounted it. Declare it as Mochi.queue("${name}", { storage: … }) to produce to it standalone, or include it in the Mochi.serve({ queues }) array.`,
+    `Mochi.queue("${name}"): this queue has no storage and no Mochi.serve({ queue: { queues } }) has mounted it. Declare it as Mochi.queue("${name}", { storage: … }) to produce to it standalone, or include it in the Mochi.serve({ queue: { queues } }) array.`,
   );
 }
 
@@ -713,7 +751,7 @@ function assertProducibleUnderServe(name: string): void {
     );
   }
   throw new Error(
-    `Mochi.queue("${name}"): this queue is not in this process's Mochi.serve({ queues }) array (mounted: ${[...registry.byName.keys()].join(', ') || 'none'}). One queue runtime per process — declare it there to produce to it here.`,
+    `Mochi.queue("${name}"): this queue is not in this process's Mochi.serve({ queue: { queues } }) array (mounted: ${[...registry.byName.keys()].join(', ') || 'none'}). One queue runtime per process — declare it there to produce to it here.`,
   );
 }
 
@@ -896,7 +934,7 @@ export interface StartCronOptions {
   cronMonitorIntervalSeconds?: number;
   cronWorkerIntervalSeconds?: number;
   workerPollingSeconds?: number;
-  /** Graceful drain budget (ms) for the cron boss, from `queueShutdownTimeout`. */
+  /** Graceful drain budget (ms) for the cron boss, from `queue.shutdownTimeout`. */
   shutdownTimeout?: number;
 }
 
@@ -1019,7 +1057,7 @@ export function createQueueDescriptor<T = unknown, R = unknown>(name: string, co
   }
   const { process, on, storage, ...options } = config;
   if (storage !== undefined && !isValidQueueStorage(storage)) {
-    throw new Error(`Mochi.queue("${name}", { storage }): expected 'memory', { sqlite: 'path/to.db' }, { postgres: url }, or { pglite: instance }.`);
+    throw new Error(`Mochi.queue("${name}", { storage }): expected ${QUEUE_STORAGE_FORMS}.`);
   }
   const base = producerMethods<T>(name);
   const descriptor: MochiQueueDescriptor<T, R> = {
@@ -1070,13 +1108,13 @@ export function createQueueDescriptor<T = unknown, R = unknown>(name: string, co
 }
 
 /**
- * Mount every queue declared in `Mochi.serve({ queues })` on the running boss: ensure each exists with its declared
+ * Mount every queue declared in `Mochi.serve({ queue: { queues } })` on the running boss: ensure each exists with its declared
  * config, then start a worker for each that has a processor.
  */
 export async function mountQueues(queues: MountableQueue[], mode: 'verify' | 'sync' = 'verify', shutdownTimeout: number = DEFAULT_QUEUE_SHUTDOWN_TIMEOUT): Promise<void> {
   const boss = requireBoss();
   registry.shutdownTimeout = shutdownTimeout;
-  await verifyOrCreateQueues(queues, 'Mochi.serve({ queues })', mode);
+  await verifyOrCreateQueues(queues, 'Mochi.serve({ queue: { queues } })', mode);
   // Only the declared array is registered — implicit descriptor-form deadLetter targets are ensured, not mounted.
   for (const config of queues) {
     registry.byName.set(config.name, producerMethods(config.name));
@@ -1139,17 +1177,17 @@ export function createWorker(
   }
   if (queueStorage !== undefined) {
     if (!isValidQueueStorage(queueStorage)) {
-      throw new Error(`Mochi.worker({ queueStorage }): expected 'memory', { sqlite: 'path/to.db' }, { postgres: url }, or { pglite: instance }.`);
+      throw new Error(`Mochi.worker({ queue: { storage } }): expected ${QUEUE_STORAGE_FORMS}.`);
     }
     if (declared && !storageEquals(declared.storage, queueStorage)) {
-      throw new Error(`Mochi.worker({ queueStorage }): "${declared.name}" declares a different storage — an app has one queue storage.`);
+      throw new Error(`Mochi.worker({ queue: { storage } }): "${declared.name}" declares a different storage — an app has one queue storage.`);
     }
   }
   if (appStorage !== undefined && !isValidStorage(appStorage)) {
     throw new Error(`Mochi.worker({ storage }): expected { type: 'sqlite', path: 'path/to.db' } or { type: 'postgres', url }.`);
   }
   // A worker on memory would consume jobs nobody else can add, so without any database there is still nothing to connect to.
-  const workerStorage = queueStorage ?? declared?.storage ?? (appStorage ? defaultQueueStorage(appStorage) : undefined);
+  const workerStorage = queueStorage ?? declared?.storage ?? appStorage;
   let started = false;
   return {
     async start() {
@@ -1160,7 +1198,7 @@ export function createWorker(
         return;
       }
       if (!workerStorage) {
-        throw new Error('Mochi.worker(): no queue storage declared. Give the worker a storage or queueStorage, or a queue descriptor a storage, to connect to.');
+        throw new Error('Mochi.worker(): no queue storage declared. Give the worker a storage or a queue.storage, or a queue descriptor a storage, to connect to.');
       }
       started = true;
       try {
@@ -1177,7 +1215,7 @@ export function createWorker(
         }
         // Checked after the boot loop on purpose: it also catches a racing Mochi.serve() that won an in-flight boot.
         if (registry.kind === 'serve') {
-          throw new Error('Mochi.worker(): this process is serving — declare the queues in Mochi.serve({ queues }) instead.');
+          throw new Error('Mochi.worker(): this process is serving — declare the queues in Mochi.serve({ queue: { queues } }) instead.');
         }
         if (!storageEquals(registry.storage, workerStorage)) {
           throw new Error(
@@ -1215,7 +1253,7 @@ export function createWorker(
 }
 
 /**
- * Resolve the handle for a queue declared in `Mochi.serve({ queues })`, to add jobs to it. Throws for an undeclared name
+ * Resolve the handle for a queue declared in `Mochi.serve({ queue: { queues } })`, to add jobs to it. Throws for an undeclared name
  * — a typo, or a call before `Mochi.serve()` mounted its queues — since producing to an unknown queue would silently drop every job.
  */
 export function getQueue<T = unknown>(name: string): MochiQueue<T> {
@@ -1225,14 +1263,14 @@ export function getQueue<T = unknown>(name: string): MochiQueue<T> {
     // can't distinguish them, since an empty registry means "too early" for one app and "declared nothing" for another.
     if (!startupMilestoneReached('mochi:queuesMounted')) {
       throw new Error(
-        `Mochi.getQueue("${name}"): queues are not mounted yet. Mochi.serve({ queues }) mounts them after the "mochi:init" hook and after the server binds, so call getQueue() somewhere that runs later: the "mochi:ready" hook, or any request handler. In a process that never serves, add jobs through the Mochi.queue("${name}", { storage }) descriptor itself — getQueue() resolves a standalone queue only after its first add connects it.`,
+        `Mochi.getQueue("${name}"): queues are not mounted yet. Mochi.serve({ queue: { queues } }) mounts them after the "mochi:init" hook and after the server binds, so call getQueue() somewhere that runs later: the "mochi:ready" hook, or any request handler. In a process that never serves, add jobs through the Mochi.queue("${name}", { storage }) descriptor itself — getQueue() resolves a standalone queue only after its first add connects it.`,
       );
     }
     if (registry.byName.size === 0) {
-      throw new Error(`Mochi.getQueue("${name}"): no queues were declared. Add it to Mochi.serve({ queues: [Mochi.queue("${name}", …)] }) before adding jobs to it.`);
+      throw new Error(`Mochi.getQueue("${name}"): no queues were declared. Add it to Mochi.serve({ queue: { queues: [Mochi.queue("${name}", …)] } }) before adding jobs to it.`);
     }
     throw new Error(
-      `Mochi.getQueue("${name}"): no such queue. Declare it via Mochi.serve({ queues: [Mochi.queue("${name}", …)] }) before adding jobs to it. Mounted queues: ${[...registry.byName.keys()].join(', ')}.`,
+      `Mochi.getQueue("${name}"): no such queue. Declare it via Mochi.serve({ queue: { queues: [Mochi.queue("${name}", …)] } }) before adding jobs to it. Mounted queues: ${[...registry.byName.keys()].join(', ')}.`,
     );
   }
   return handle as MochiQueue<T>;
@@ -1268,7 +1306,7 @@ export async function closeAllQueueResources(): Promise<void> {
     try {
       // bun-boss drains in-flight handlers within the graceful window and settles their cleanups before closing
       // the store; a job still running when the window lapses is failed and follows its retry policy. Raising
-      // `queueShutdownTimeout` above the job duration lets it finish instead of being re-run.
+      // `queue.shutdownTimeout` above the job duration lets it finish instead of being re-run.
       await boss.stop({ graceful: true, timeout: shutdownTimeout });
     } catch (err) {
       logger.warn(`[queue] shutdown: ${err instanceof Error ? err.message : String(err)}`);

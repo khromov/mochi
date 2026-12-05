@@ -27,7 +27,7 @@ describe('rateLimit rateLimitPostgresStore backend', () => {
       logger: { enabled: false },
       outDir,
       routes: {
-        '/api/limited': Mochi.api(async () => json({ ok: true }), { rateLimit: { limit: 2, window: '1m', store } }),
+        '/api/limited': Mochi.api(async () => json({ ok: true }), { rateLimit: { limit: 2, window: '1m', storage: store } }),
       },
     });
     base = `http://localhost:${server.port}`;

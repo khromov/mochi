@@ -249,8 +249,8 @@ await Mochi.serve({
     'consoleLogger:line': (line, ctx) => (ctx.path.startsWith('/health') ? null : silenceInternalRoutes(line, ctx)),
   },
   routes,
-  queues,
-  cron,
+  queue: { queues },
+  cron: { jobs: cron },
 });
 
 logger.info('Server running at ' + origin);

@@ -126,6 +126,7 @@ export interface MochiFilterValue {
   'captcha:driftAllowanceMs': number;
   'captcha:solveBudgetMs': number;
   'queue:expireInSeconds': number;
+  'queue:postgresPoolSize': number;
   'cache:postgresPoolSize': number;
   'cache:statementTimeoutMs': number;
   'cache:cooldownMs': number;
@@ -211,6 +212,10 @@ export interface MochiFilterContext {
     /** Whether this queue set `expireInSeconds` itself, so the incoming value is its choice, not the framework default. */
     explicit: boolean;
   };
+  'queue:postgresPoolSize': {
+    /** Which pool is being sized: the queues' own, or the one scheduled jobs run on. */
+    runtime: 'queue' | 'cron';
+  };
   'cache:postgresPoolSize': {
     /** Host and database the pool connects to, as named in the storage's URL; empty when the URL names none. */
     host: string;
@@ -252,6 +257,7 @@ export interface MochiFilterKindMap {
   'captcha:driftAllowanceMs': 'sync';
   'captcha:solveBudgetMs': 'sync';
   'queue:expireInSeconds': 'sync';
+  'queue:postgresPoolSize': 'sync';
   'cache:postgresPoolSize': 'sync';
   'cache:statementTimeoutMs': 'sync';
   'cache:cooldownMs': 'sync';
@@ -306,6 +312,7 @@ const FILTER_KINDS: { [K in keyof MochiFilterValue]: MochiKind } = {
   'captcha:driftAllowanceMs': 'sync',
   'captcha:solveBudgetMs': 'sync',
   'queue:expireInSeconds': 'sync',
+  'queue:postgresPoolSize': 'sync',
   'cache:postgresPoolSize': 'sync',
   'cache:statementTimeoutMs': 'sync',
   'cache:cooldownMs': 'sync',

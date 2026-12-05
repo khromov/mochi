@@ -3,7 +3,8 @@ import { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { MemoryNonceStore, SqlNonceStore, nonceStoreTuning } from './nonceStore';
-import { SqlStorage } from '../cache/cache-storage';
+import { SqliteStorage } from '../cache/cache-storage';
+import { sqlStorageFor } from '../cache/sql-storage';
 import { startTestPostgres, type TestPostgres } from '../__fixtures__/postgres/startTestPostgres';
 import { startTcpProxy } from '../__fixtures__/postgres/tcpProxy';
 import type { MochiStorage } from '../migrations/storage';
@@ -139,7 +140,7 @@ describe('SqlNonceStore (sqlite)', () => {
     expect(await store.consume('a', future())).toBe(true);
     expect(journalMode()).toBe('delete');
 
-    const cache = new SqlStorage({ storage: { type: 'sqlite', path: file }, purgeInterval: 0 });
+    const cache = new SqliteStorage({ path: file, purgeInterval: 0 });
     try {
       await cache.setItem('k', { value: 1, createdAt: 0 });
       expect(journalMode()).toBe('wal');
@@ -160,7 +161,7 @@ describe('SqlNonceStore (sqlite)', () => {
     for (let round = 0; round < 5; round++) {
       const storage: MochiStorage = { type: 'sqlite', path: path.join(dir, `cold-${round}.sqlite`) };
       const store = sqlStore(storage);
-      const cache = new SqlStorage({ storage, purgeInterval: 0 });
+      const cache = sqlStorageFor(storage, { purgeInterval: 0 });
       try {
         const [consumed] = await Promise.all([store.consume('a', future()), cache.setItem('k', { value: round, createdAt: 0 })]);
         expect(consumed).toBe(true);
@@ -177,7 +178,7 @@ describe('SqlNonceStore (sqlite)', () => {
     expect(await store.consume('first', future())).toBe(true);
 
     const app = new Database(file);
-    const cache = new SqlStorage({ storage: { type: 'sqlite', path: file }, purgeInterval: 0 });
+    const cache = new SqliteStorage({ path: file, purgeInterval: 0 });
     try {
       app.run('BEGIN IMMEDIATE');
       setTimeout(() => app.run('COMMIT'), 150);
@@ -221,10 +222,11 @@ describe('SqlNonceStore (sqlite)', () => {
     const tables = (db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[]).map((row) => row.name);
     const tracked = db.query('SELECT id, name FROM mochi_migrations_internal ORDER BY id').all();
     db.close();
-    expect(tables).toEqual(['mochi_cache', 'mochi_captcha_nonces', 'mochi_migrations_internal']);
+    expect(tables).toEqual(['mochi_cache', 'mochi_captcha_nonces', 'mochi_migrations_internal', 'mochi_rate_limit_bans', 'mochi_rate_limit_hits', 'mochi_rate_limit_violations']);
     expect(tracked).toEqual([
       { id: 1, name: 'mochi_cache' },
       { id: 2, name: 'mochi_captcha_nonces' },
+      { id: 3, name: 'mochi_rate_limit' },
     ]);
   });
 });
@@ -277,7 +279,7 @@ describe('SqlNonceStore (postgres)', () => {
     const storage = { type: 'postgres', url: `postgres://postgres:postgres@127.0.0.1:${proxy.port}/postgres` } as const;
     const before = sqlClientStats();
     const store = sqlStore(storage);
-    const cache = new SqlStorage({ storage, namespace: 'nonce-sharing', purgeInterval: 0 });
+    const cache = sqlStorageFor(storage, { namespace: 'nonce-sharing', purgeInterval: 0 });
     try {
       expect(await store.consume('first', future())).toBe(true);
       const results = await Promise.all([

@@ -231,7 +231,7 @@ export interface MochiQueueFailedEvent {
 }
 
 /**
- * Emitted once per cron job when `Mochi.serve({ cron })` registers it. A durable cron run is a queue job named
+ * Emitted once per cron job when `Mochi.serve({ cron: { jobs } })` registers it. A durable cron run is a queue job named
  * after the cron, so its run lifecycle surfaces through `queue:active` / `queue:completed` / `queue:failed`.
  */
 export interface MochiCronScheduledEvent {

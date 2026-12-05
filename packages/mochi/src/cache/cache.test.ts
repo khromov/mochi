@@ -2,6 +2,10 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { MochiCache, markerRemovalRetryMs, type Storage } from './cache';
 import { mochiEvents } from '../events';
 
+// Each cache its own keyspace, as each had its own storage before a cache needed a namespace.
+let namespaces = 0;
+const ns = (): string => `test-${++namespaces}`;
+
 const wait = Bun.sleep;
 
 afterEach(() => {
@@ -10,7 +14,7 @@ afterEach(() => {
 
 describe('MochiCache.fetch', () => {
   test('fresh hit returns cached value without re-running fn', async () => {
-    const cache = new MochiCache({ minTimeToStale: 1_000, maxTimeToLive: 5_000 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 1_000, maxTimeToLive: 5_000 });
     let calls = 0;
     const fn = async () => {
       calls++;
@@ -26,7 +30,7 @@ describe('MochiCache.fetch', () => {
   });
 
   test('stale returns cached value and triggers background revalidate', async () => {
-    const cache = new MochiCache({ minTimeToStale: 10, maxTimeToLive: 5_000 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 10, maxTimeToLive: 5_000 });
     let calls = 0;
     const fn = async () => {
       calls++;
@@ -49,7 +53,7 @@ describe('MochiCache.fetch', () => {
   });
 
   test('expired blocks on fn and returns the new value', async () => {
-    const cache = new MochiCache({ minTimeToStale: 10, maxTimeToLive: 30 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 10, maxTimeToLive: 30 });
     let calls = 0;
     const fn = async () => {
       calls++;
@@ -66,7 +70,7 @@ describe('MochiCache.fetch', () => {
   });
 
   test('delete removes the key so the next fetch re-runs fn', async () => {
-    const cache = new MochiCache({ minTimeToStale: 1_000, maxTimeToLive: 5_000 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 1_000, maxTimeToLive: 5_000 });
     let calls = 0;
     const fn = async () => ++calls;
 
@@ -79,7 +83,7 @@ describe('MochiCache.fetch', () => {
   });
 
   test('clearItems empties every key so the next read recomputes', async () => {
-    const cache = new MochiCache({ minTimeToStale: 1_000, maxTimeToLive: 5_000 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 1_000, maxTimeToLive: 5_000 });
     let calls = 0;
     const fn = async () => ++calls;
 
@@ -132,7 +136,7 @@ describe('MochiCache custom storage', () => {
 
 describe('MochiCache events', () => {
   test('emits cache:read on miss then fresh', async () => {
-    const cache = new MochiCache({ minTimeToStale: 1_000, maxTimeToLive: 5_000 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 1_000, maxTimeToLive: 5_000 });
     const reads: Array<{ key: string; status: string }> = [];
     mochiEvents.on('cache:read', (e) => reads.push(e));
 
@@ -145,7 +149,7 @@ describe('MochiCache events', () => {
   });
 
   test('emits cache:revalidate when serving a stale value', async () => {
-    const cache = new MochiCache({ minTimeToStale: 10, maxTimeToLive: 5_000 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 10, maxTimeToLive: 5_000 });
     let calls = 0;
     const seen: string[] = [];
     mochiEvents.on('cache:revalidate', (e) => seen.push(e.key));
@@ -197,7 +201,7 @@ describe('MochiCacheOptions passthrough', () => {
 
 describe('MochiCache nullish values', () => {
   test.each([null, undefined])('caches a value of %p as a hit instead of re-running fn', async (returned) => {
-    const cache = new MochiCache({ minTimeToStale: 1_000, maxTimeToLive: 5_000 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 1_000, maxTimeToLive: 5_000 });
     let calls = 0;
     const fn = async () => {
       calls++;
@@ -214,7 +218,7 @@ describe('MochiCache nullish values', () => {
 
 describe('MochiCache.set', () => {
   test('overwrites a still-fresh entry that fetch would have skipped', async () => {
-    const cache = new MochiCache({ minTimeToStale: 1_000, maxTimeToLive: 5_000 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 1_000, maxTimeToLive: 5_000 });
     await cache.fetch('k', () => 'first');
 
     // fetch() honours the fresh entry; set() replaces it.
@@ -224,7 +228,7 @@ describe('MochiCache.set', () => {
   });
 
   test('writes a missing key and stamps it fresh', async () => {
-    const cache = new MochiCache({ minTimeToStale: 1_000, maxTimeToLive: 5_000 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 1_000, maxTimeToLive: 5_000 });
     await cache.set('k', { a: 1 });
     expect(await cache.peek('k')).toEqual({ value: { a: 1 }, status: 'fresh' });
   });
@@ -291,7 +295,7 @@ describe('MochiCache.set', () => {
   test('supersedes a registered in-flight recompute rather than being clobbered by it', async () => {
     // minTimeToStale comfortably above the test's own wall-clock, so the freshness
     // assertion is about `set` stamping the entry, not about elapsed test time.
-    const cache = new MochiCache({ minTimeToStale: 1_000, maxTimeToLive: 5_000 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 1_000, maxTimeToLive: 5_000 });
     const slow = cache.fetch('k', async () => {
       await wait(30);
       return 'from-fn';
@@ -309,7 +313,7 @@ describe('MochiCache.set', () => {
 
 describe('MochiCache concurrency', () => {
   test('concurrent misses on the same key run fn once', async () => {
-    const cache = new MochiCache({ minTimeToStale: 1_000, maxTimeToLive: 5_000 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 1_000, maxTimeToLive: 5_000 });
     let calls = 0;
     const fn = async () => {
       calls++;
@@ -323,7 +327,7 @@ describe('MochiCache concurrency', () => {
   });
 
   test('a hung fn is released by inflightTimeout so a later read starts fresh', async () => {
-    const cache = new MochiCache({ minTimeToStale: 1_000, maxTimeToLive: 5_000, inflightTimeout: 30 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 1_000, maxTimeToLive: 5_000, inflightTimeout: 30 });
     let calls = 0;
     let release!: (value: number) => void;
     const fn = () =>
@@ -352,7 +356,7 @@ describe('MochiCache concurrency', () => {
   });
 
   test('with no cached value, later reads block on the in-flight request', async () => {
-    const cache = new MochiCache({ minTimeToStale: 1_000, maxTimeToLive: 5_000 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 1_000, maxTimeToLive: 5_000 });
     let calls = 0;
     let release!: (value: string) => void;
     const fn = () => {
@@ -384,7 +388,7 @@ describe('MochiCache concurrency', () => {
 
 describe('MochiCache stale-while-revalidate', () => {
   test('a stale read returns the cached value immediately, without awaiting revalidation', async () => {
-    const cache = new MochiCache({ minTimeToStale: 10, maxTimeToLive: 5_000 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 10, maxTimeToLive: 5_000 });
     let calls = 0;
     let releaseRevalidate!: (value: number) => void;
     const fn = () => {
@@ -411,7 +415,7 @@ describe('MochiCache stale-while-revalidate', () => {
   });
 
   test('concurrent stale reads trigger a single revalidation', async () => {
-    const cache = new MochiCache({ minTimeToStale: 10, maxTimeToLive: 5_000 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 10, maxTimeToLive: 5_000 });
     let calls = 0;
     const fn = async () => {
       calls++;
@@ -430,7 +434,7 @@ describe('MochiCache stale-while-revalidate', () => {
   });
 
   test('a failing background revalidation emits cache:revalidate:failed and keeps serving stale', async () => {
-    const cache = new MochiCache({ minTimeToStale: 10, maxTimeToLive: 5_000 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 10, maxTimeToLive: 5_000 });
     const failures: Array<{ key: string; error: unknown }> = [];
     mochiEvents.on('cache:revalidate:failed', (e) => failures.push(e));
 
@@ -463,7 +467,7 @@ describe('MochiCache stale-while-revalidate', () => {
 
 describe('MochiCache.whenIdle', () => {
   test('resolves immediately when nothing is in flight', async () => {
-    const cache = new MochiCache({ minTimeToStale: 10, maxTimeToLive: 5_000 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 10, maxTimeToLive: 5_000 });
     await cache.fetch('k', () => 1);
     await cache.whenIdle();
     expect(await cache.fetch('k', () => 2)).toBe(1);
@@ -506,7 +510,7 @@ describe('MochiCache.whenIdle', () => {
   });
 
   test('a failed background revalidation still settles it', async () => {
-    const cache = new MochiCache({ minTimeToStale: 10, maxTimeToLive: 5_000 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 10, maxTimeToLive: 5_000 });
     let calls = 0;
     const fn = async () => {
       calls++;
@@ -527,8 +531,8 @@ describe('MochiCache.whenIdle', () => {
 
 describe('MochiCache config validation', () => {
   test('throws when minTimeToStale is not less than maxTimeToLive', () => {
-    expect(() => new MochiCache({ minTimeToStale: 5_000, maxTimeToLive: 5_000 })).toThrow(/must be less than/);
-    expect(() => new MochiCache({ minTimeToStale: 10_000, maxTimeToLive: 5_000 })).toThrow(/must be less than/);
+    expect(() => new MochiCache({ namespace: ns(), minTimeToStale: 5_000, maxTimeToLive: 5_000 })).toThrow(/must be less than/);
+    expect(() => new MochiCache({ namespace: ns(), minTimeToStale: 10_000, maxTimeToLive: 5_000 })).toThrow(/must be less than/);
   });
 });
 
@@ -650,7 +654,7 @@ describe('MochiCache storage-error resilience', () => {
 
 describe('MochiCache.peek', () => {
   test('reports status without running fn or emitting cache:read', async () => {
-    const cache = new MochiCache({ minTimeToStale: 50, maxTimeToLive: 5_000 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 50, maxTimeToLive: 5_000 });
     const reads: string[] = [];
     mochiEvents.on('cache:read', ({ status }) => reads.push(status));
 
@@ -670,7 +674,7 @@ describe('MochiCache.peek', () => {
   });
 
   test('reports expired for an entry past maxTimeToLive without refreshing it', async () => {
-    const cache = new MochiCache({ minTimeToStale: 5, maxTimeToLive: 10 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 5, maxTimeToLive: 10 });
     let calls = 0;
     await cache.fetch('k', () => {
       calls++;
@@ -684,7 +688,7 @@ describe('MochiCache.peek', () => {
 
 describe('MochiCache.markStale', () => {
   test('makes a fresh entry serve stale + revalidate on the next read', async () => {
-    const cache = new MochiCache({ minTimeToStale: 10_000, maxTimeToLive: 100_000 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 10_000, maxTimeToLive: 100_000 });
     let calls = 0;
     const fn = () => {
       calls++;
@@ -704,7 +708,7 @@ describe('MochiCache.markStale', () => {
   });
 
   test('is a no-op on a missing key and never freshens an already-stale entry', async () => {
-    const cache = new MochiCache({ minTimeToStale: 10, maxTimeToLive: 100_000 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 10, maxTimeToLive: 100_000 });
     await expect(cache.markStale('missing')).resolves.toBeUndefined();
 
     await cache.fetch('k', () => 'v');
@@ -719,7 +723,7 @@ describe('MochiCache.markStale', () => {
 
 describe('MochiCache cache:delete event', () => {
   test('delete emits cache:delete with the key', async () => {
-    const cache = new MochiCache({ minTimeToStale: 1_000, maxTimeToLive: 5_000 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 1_000, maxTimeToLive: 5_000 });
     const deleted: string[] = [];
     mochiEvents.on('cache:delete', ({ key }) => deleted.push(key));
 
@@ -772,7 +776,7 @@ describe('MochiCache invalidation vs in-flight revalidation', () => {
   });
 
   test('the inflight map is pruned once runs settle', async () => {
-    const cache = new MochiCache({ minTimeToStale: 10, maxTimeToLive: 60_000 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 10, maxTimeToLive: 60_000 });
 
     await cache.fetch('k', () => 'v1');
     await wait(30);
@@ -821,7 +825,7 @@ describe('MochiCache invalidation during the initial-read gap', () => {
   const expiredEntry = (value: unknown) => ({ value, createdAt: Date.now() - 100_000 });
 
   test("set() during a fetch's initial read wins over the fetch's later recompute", async () => {
-    const cache = new MochiCache({ minTimeToStale: 1_000, maxTimeToLive: 5_000 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 1_000, maxTimeToLive: 5_000 });
     // The read is already in progress (and answered as a miss) when set runs — no in-flight slot exists yet.
     const pending = cache.fetch('k', () => 'from-fn');
     await cache.set('k', 'from-set');
@@ -903,7 +907,7 @@ describe('MochiCache invalidation during the initial-read gap', () => {
   });
 
   test('an uncontended fetch still writes its recompute on miss, stale and expired reads', async () => {
-    const cache = new MochiCache({ minTimeToStale: 50, maxTimeToLive: 200 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 50, maxTimeToLive: 200 });
     let calls = 0;
     const fn = async () => {
       calls++;
@@ -925,7 +929,7 @@ describe('MochiCache invalidation during the initial-read gap', () => {
   });
 
   test('the generation map is reclaimed once no fetch or run holds the key', async () => {
-    const cache = new MochiCache({ minTimeToStale: 10, maxTimeToLive: 60_000, inflightTimeout: 20 });
+    const cache = new MochiCache({ namespace: ns(), minTimeToStale: 10, maxTimeToLive: 60_000, inflightTimeout: 20 });
     const internals = cache as unknown as { generations: Map<string, unknown> };
 
     // Plain fetch, coalesced fetches, and a set/delete that supersede an unregistered fetch.

@@ -90,9 +90,8 @@ describe('support form action', () => {
         },
       },
       handle: adminAuth,
-      queues: [supportEmailQueue],
       // Mirrors src/index.ts's durable storage; the file joins the temp dir the afterAll retry-loop already cleans up.
-      queueStorage: { sqlite: path.join(outDir, 'queue.sqlite') },
+      queue: { queues: [supportEmailQueue], storage: { type: 'sqlite', path: path.join(outDir, 'queue.sqlite') } },
       routes,
     });
     base = `http://localhost:${server.port}`;

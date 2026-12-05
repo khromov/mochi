@@ -15,7 +15,7 @@ afterAll(async () => {
   rmSync(projectDir, { recursive: true, force: true });
 });
 
-test('Mochi.stop() closes the nonce store after the requests it lets finish, so one of them cannot open it again', async () => {
+test('stopping the server closes the nonce store after the requests it lets finish, so one of them cannot open it again', async () => {
   const server = await Mochi.serve({
     port: 0,
     development: false,
@@ -34,7 +34,9 @@ test('Mochi.stop() closes the nonce store after the requests it lets finish, so 
 
   const late = fetch(`http://127.0.0.1:${server.port}/spend`);
   await Bun.sleep(100);
-  await Mochi.stop();
+  // The server's own stop() rather than Mochi.stop(), which goes through it: an embedder that only has the server
+  // gets the same release.
+  await server.stop();
 
   expect(await (await late).json()).toEqual({ consumed: true });
   expect(sqlClientStats()).toEqual({ clients: 0, references: 0 });

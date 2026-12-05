@@ -3,6 +3,7 @@ import { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { Mochi } from './Mochi';
+import { MochiCache } from './cache/cache';
 import { getImageRuntime } from './image/config';
 import { resetStartupMilestones } from './lifecycle';
 import { json } from './utils';
@@ -17,7 +18,10 @@ afterAll(async () => {
   rmSync(projectDir, { recursive: true, force: true });
 });
 
-test('with a storage database and nothing else configured, queues, cron, rate limits and the image cache all keep their state in it', async () => {
+// Created before the app starts, as a module-scope cache is.
+const greetings = new MochiCache({ namespace: 'greetings', minTimeToStale: 60_000, maxTimeToLive: 120_000 });
+
+test('with a storage database and nothing else configured, queues, cron, rate limits, caches and the image cache all keep their state in it', async () => {
   let processed!: (n: number) => void;
   const done = new Promise<number>((resolve) => {
     processed = resolve;
@@ -33,10 +37,10 @@ test('with a storage database and nothing else configured, queues, cron, rate li
     logger: { enabled: false },
     outDir: path.join(projectDir, '.mochi'),
     storage: { type: 'sqlite', path: dbFile },
-    queues: [jobs],
-    cron: [Mochi.cron('nightly', '0 3 * * *', async () => {})],
+    queue: { queues: [jobs] },
+    cron: { jobs: [Mochi.cron('nightly', '0 3 * * *', async () => {})] },
     rateLimit: { limit: 100, window: '1m' },
-    routes: { '/ping': Mochi.api(() => json({ ok: true })) },
+    routes: { '/ping': Mochi.api(async () => json({ ok: true, greeting: await greetings.fetch('hello', () => 'hi') })) },
   });
 
   await jobs.add({ n: 7 });
@@ -53,8 +57,9 @@ test('with a storage database and nothing else configured, queues, cron, rate li
     expect(tables).toContain('mochi_cron.schedule');
     expect(count('SELECT count(*) AS n FROM "mochi_queue.job"')).toBe(1);
     expect(count('SELECT count(*) AS n FROM "mochi_cron.schedule"')).toBe(1);
-    expect(count('SELECT count(*) AS n FROM hitlimit')).toBe(1);
+    expect(count('SELECT count(*) AS n FROM mochi_rate_limit_hits')).toBe(1);
     expect(count("SELECT count(*) AS n FROM mochi_cache WHERE namespace = 'mochi-image'")).toBe(1);
+    expect(count("SELECT count(*) AS n FROM mochi_cache WHERE namespace = 'greetings'")).toBe(1);
   } finally {
     db.close();
   }

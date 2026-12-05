@@ -435,7 +435,7 @@ describe('Mochi queue', () => {
     const file = path.join(dataDir, 'corrupt.sqlite');
     writeFileSync(file, 'not a sqlite database');
 
-    await expect(startQueueRuntime({ sqlite: file })).rejects.toThrow();
+    await expect(startQueueRuntime({ type: 'sqlite', path: file })).rejects.toThrow();
     // The failure path must stop the partially-started boss and release the SQL handle itself — the boss never
     // reached the registry, so closeAllQueueResources() alone could not have.
     expect(() => getBoss()).toThrow(/queue runtime is not running/);
@@ -447,7 +447,7 @@ describe('Mochi queue', () => {
     const name = uniqueName();
     const file = path.join(dataDir, 'restart.sqlite');
     // First boot enqueues without a worker, like a process that dies before processing.
-    await startWith({ [name]: {} }, { sqlite: file });
+    await startWith({ [name]: {} }, { type: 'sqlite', path: file });
     await getQueue<{ n: number }>(name).add({ n: 7 });
     await closeAllQueueResources();
     expect(existsSync(file)).toBe(true);
@@ -462,7 +462,7 @@ describe('Mochi queue', () => {
           options: { pollingIntervalSeconds: 0.5 },
         },
       },
-      { sqlite: file },
+      { type: 'sqlite', path: file },
     );
 
     const job = await seen.promise;
@@ -529,12 +529,12 @@ describe('Mochi queue', () => {
   test('a bare declaration is an existence reference: a bare remount keeps stored options', async () => {
     const name = uniqueName();
     const file = path.join(dataDir, 'expiry.sqlite');
-    await startWith({ [name]: { options: { expireInSeconds: 42, retryLimit: 7 } } }, { sqlite: file });
+    await startWith({ [name]: { options: { expireInSeconds: 42, retryLimit: 7 } } }, { type: 'sqlite', path: file });
     expect((await getBoss().getQueue(name))?.expireInSeconds).toBe(42);
     await closeAllQueueResources();
 
     // A bare Mochi.queue(name) declares no persisted options, so it asserts existence, not config — 42 must survive.
-    await startWith({ [name]: {} }, { sqlite: file });
+    await startWith({ [name]: {} }, { type: 'sqlite', path: file });
     const queue = await getBoss().getQueue(name);
     expect(queue?.expireInSeconds).toBe(42);
     expect(queue?.retryLimit).toBe(7);
