@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MochiCache } from './cache';
-import { SqlStorage, type SqlStorageOptions } from './cache-storage';
+import { SqliteStorage, type SqliteStorageOptions } from './cache-storage';
 import { sqlCacheTuning } from './sql-backend';
 import { sqlClientTuning } from '../utils/sqlClient';
 import { mochiEvents } from '../events';
@@ -13,13 +13,13 @@ import { initExtensions } from '../extensions';
 import { ensureInternalMigrations } from '../migrations/startup';
 
 // Lock contention between processes: every test here holds or races for the SQLite write lock from a second process,
-// so they are slower than, and kept apart from, the rest of the SqlStorage suite.
+// so they are slower than, and kept apart from, the rest of the SqliteStorage suite.
 const wait = Bun.sleep;
 
 const tuningDefaults = { ...sqlCacheTuning };
 const clientTuningDefaults = { ...sqlClientTuning };
 const storageModuleUrl = Bun.pathToFileURL(join(import.meta.dir, 'cache-storage.ts')).href;
-const created: SqlStorage[] = [];
+const created: SqliteStorage[] = [];
 const dirs: string[] = [];
 
 function makeDbPath(name = 'cache.sqlite'): string {
@@ -28,9 +28,9 @@ function makeDbPath(name = 'cache.sqlite'): string {
   return join(dir, name);
 }
 
-function makeStorage(options: Omit<SqlStorageOptions, 'storage'> & { path?: string } = {}): SqlStorage {
+function makeStorage(options: Partial<SqliteStorageOptions> = {}): SqliteStorage {
   const { path, ...rest } = options;
-  const storage = new SqlStorage({ storage: { type: 'sqlite', path: path ?? makeDbPath() }, purgeInterval: 0, ...rest });
+  const storage = new SqliteStorage({ path: path ?? makeDbPath(), purgeInterval: 0, ...rest });
   created.push(storage);
   return storage;
 }
@@ -83,7 +83,7 @@ async function queryDb<T = Record<string, unknown>>(dbPath: string, query: strin
   }
 }
 
-describe('SqlStorage under cross-process lock contention', () => {
+describe('SqliteStorage under cross-process lock contention', () => {
   test('retries the WAL switch while another process holds the write lock, and skips it once the file is in WAL mode', async () => {
     // Already holds tables but is still in the default rollback-journal mode, as after a plain bun:sqlite or migration run.
     const dbPath = makeDbPath('wal-lock.sqlite');
@@ -318,8 +318,8 @@ describe('SqlStorage under cross-process lock contention', () => {
 
   test('separate processes cold-booting on a brand-new file all succeed', async () => {
     const dbPath = makeDbPath('cold-boot.sqlite');
-    const script = `const { SqlStorage } = await import(process.argv[1]);
-      const storage = new SqlStorage({ storage: { type: 'sqlite', path: process.argv[2] }, purgeInterval: 0 });
+    const script = `const { SqliteStorage } = await import(process.argv[1]);
+      const storage = new SqliteStorage({ path: process.argv[2], purgeInterval: 0 });
       try {
         await storage.setItem('k' + process.argv[3], { value: process.argv[3], createdAt: 0 });
         process.stdout.write('ok');
@@ -333,6 +333,6 @@ describe('SqlStorage under cross-process lock contention', () => {
 
     const reader = makeStorage({ path: dbPath });
     expect(await reader.count()).toBe(8);
-    expect(await queryDb(dbPath, 'SELECT id FROM mochi_migrations_internal ORDER BY id')).toEqual([{ id: 1 }, { id: 2 }]);
+    expect(await queryDb(dbPath, 'SELECT id FROM mochi_migrations_internal ORDER BY id')).toEqual([{ id: 1 }, { id: 2 }, { id: 3 }]);
   }, 30_000);
 });

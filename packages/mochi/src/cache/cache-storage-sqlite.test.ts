@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MochiCache } from './cache';
-import { FileStorage, SqlStorage, isBlobRef, type SqlStorageOptions } from './cache-storage';
+import { FileStorage, SqliteStorage, isBlobRef, type SqliteStorageOptions } from './cache-storage';
 import { sqlBackendStats, sqlCacheTuning } from './sql-backend';
 import { sweepBatchSql } from './sql-storage';
 import { mochiEvents } from '../events';
@@ -19,7 +19,7 @@ const wait = Bun.sleep;
 const forgetInternalMigrations = () => pinGlobal('__mochi_internal_migrations_runs__', () => new Map<string, unknown>()).clear();
 
 const tuningDefaults = { ...sqlCacheTuning };
-const created: SqlStorage[] = [];
+const created: SqliteStorage[] = [];
 const dirs: string[] = [];
 
 function makeDir(): string {
@@ -32,9 +32,9 @@ function makeDbPath(name = 'cache.sqlite'): string {
   return join(makeDir(), name);
 }
 
-function makeStorage(options: Omit<SqlStorageOptions, 'storage'> & { path?: string } = {}): SqlStorage {
+function makeStorage(options: Partial<SqliteStorageOptions> = {}): SqliteStorage {
   const { path, ...rest } = options;
-  const storage = new SqlStorage({ storage: { type: 'sqlite', path: path ?? makeDbPath() }, purgeInterval: 0, ...rest });
+  const storage = new SqliteStorage({ path: path ?? makeDbPath(), purgeInterval: 0, ...rest });
   created.push(storage);
   return storage;
 }
@@ -64,25 +64,27 @@ async function queryDb<T = Record<string, unknown>>(dbPath: string, query: strin
   }
 }
 
-describe('SqlStorage validation & lifecycle', () => {
+describe('SqliteStorage validation & lifecycle', () => {
   test('rejects invalid options, paths, namespaces, maxAge, and purgeInterval synchronously', () => {
-    expect(() => new SqlStorage({ storage: { type: 'sqlite', path: '' } })).toThrow(/SqlStorage/);
-    expect(() => new SqlStorage({ storage: { type: 'sqlite', path: '   ' } })).toThrow(/SqlStorage/);
-    expect(() => new SqlStorage({ storage: { type: 'sqlite', path: './bad\0path.sqlite' } })).toThrow(/SqlStorage/);
-    expect(() => new SqlStorage({ storage: { type: 'sqlite', path: ':memory:' } })).toThrow(/MemoryStorage/);
-    expect(() => new SqlStorage({ storage: { type: 'sqlite', path: 'file::memory:?cache=shared' } })).toThrow(/MemoryStorage/);
-    expect(() => new SqlStorage({ storage: { type: 'sqlite', path: './dir?query/cache.sqlite' } })).toThrow(/SqlStorage/);
-    expect(() => new SqlStorage({ storage: './cache.sqlite' as never })).toThrow(/`storage` must be/);
-    expect(() => new SqlStorage({ path: makeDbPath() } as never)).toThrow(/unknown option "path"/);
-    expect(() => new SqlStorage({ storage: { type: 'sqlite', path: makeDbPath() }, namespace: '' })).toThrow(/namespace/);
-    expect(() => new SqlStorage({ storage: { type: 'sqlite', path: makeDbPath() }, namespace: '   ' })).toThrow(/namespace/);
-    expect(() => new SqlStorage({ storage: { type: 'sqlite', path: makeDbPath() }, namespace: 'bad\0ns' })).toThrow(/namespace/);
-    expect(() => new SqlStorage({ storage: { type: 'sqlite', path: makeDbPath() }, maxAge: 0 })).toThrow(/maxAge/);
-    expect(() => new SqlStorage({ storage: { type: 'sqlite', path: makeDbPath() }, maxAge: -10 })).toThrow(/maxAge/);
-    expect(() => new SqlStorage({ storage: { type: 'sqlite', path: makeDbPath() }, maxAge: Number.NaN })).toThrow(/maxAge/);
-    expect(() => new SqlStorage({ storage: { type: 'sqlite', path: makeDbPath() }, purgeInterval: Number.NaN })).toThrow(/purgeInterval/);
-    expect(() => new SqlStorage({ storage: { type: 'sqlite', path: makeDbPath() }, purgeInterval: Number.POSITIVE_INFINITY })).toThrow(/purgeInterval/);
-    expect(() => new SqlStorage({ storage: { type: 'sqlite', path: makeDbPath() }, maxAgeMs: 1_000 } as never)).toThrow(/unknown option "maxAgeMs"/);
+    expect(() => new SqliteStorage({ path: '' })).toThrow(/SqliteStorage/);
+    expect(() => new SqliteStorage({ path: '   ' })).toThrow(/SqliteStorage/);
+    expect(() => new SqliteStorage({ path: './bad\0path.sqlite' })).toThrow(/SqliteStorage/);
+    expect(() => new SqliteStorage({ path: ':memory:' })).toThrow(/MemoryStorage/);
+    expect(() => new SqliteStorage({ path: 'file::memory:?cache=shared' })).toThrow(/MemoryStorage/);
+    expect(() => new SqliteStorage({ path: './dir?query/cache.sqlite' })).toThrow(/SqliteStorage/);
+    expect(() => new SqliteStorage({} as never)).toThrow(/`path` must be/);
+    expect(() => new SqliteStorage(undefined as never)).toThrow(/expected an options object with `path`/);
+    // The shape it had while one class served both databases.
+    expect(() => new SqliteStorage({ storage: { type: 'sqlite', path: './cache.sqlite' } } as never)).toThrow(/unknown option "storage"/);
+    expect(() => new SqliteStorage({ path: makeDbPath(), namespace: '' })).toThrow(/namespace/);
+    expect(() => new SqliteStorage({ path: makeDbPath(), namespace: '   ' })).toThrow(/namespace/);
+    expect(() => new SqliteStorage({ path: makeDbPath(), namespace: 'bad\0ns' })).toThrow(/namespace/);
+    expect(() => new SqliteStorage({ path: makeDbPath(), maxAge: 0 })).toThrow(/maxAge/);
+    expect(() => new SqliteStorage({ path: makeDbPath(), maxAge: -10 })).toThrow(/maxAge/);
+    expect(() => new SqliteStorage({ path: makeDbPath(), maxAge: Number.NaN })).toThrow(/maxAge/);
+    expect(() => new SqliteStorage({ path: makeDbPath(), purgeInterval: Number.NaN })).toThrow(/purgeInterval/);
+    expect(() => new SqliteStorage({ path: makeDbPath(), purgeInterval: Number.POSITIVE_INFINITY })).toThrow(/purgeInterval/);
+    expect(() => new SqliteStorage({ path: makeDbPath(), maxAgeMs: 1_000 } as never)).toThrow(/unknown option "maxAgeMs"/);
   });
 
   test('trims surrounding whitespace on path and clamps 32-bit timer-overflow purgeIntervals without 1ms sweep storms', async () => {
@@ -111,7 +113,7 @@ describe('SqlStorage validation & lifecycle', () => {
   test('concurrent dispose() calls all wait until in-flight initialization and close finish', async () => {
     const dir = makeDir();
     const dbPath = join(dir, 'concurrent-dispose.sqlite');
-    const storage = new SqlStorage({ storage: { type: 'sqlite', path: dbPath }, purgeInterval: 0, purgeOnInit: true });
+    const storage = new SqliteStorage({ path: dbPath, purgeInterval: 0, purgeOnInit: true });
     const pendingWrite = storage.setItem('k', { value: 1, createdAt: 0 }).catch(() => {});
     const [d1, d2] = await Promise.all([storage.dispose(), storage.dispose()]);
     expect(d1).toBeUndefined();
@@ -136,7 +138,7 @@ describe('SqlStorage validation & lifecycle', () => {
   });
 
   test('a storage constructed while the entry is inspected, as on every dev reload, sweeps once it is used', async () => {
-    let storage!: SqlStorage;
+    let storage!: SqliteStorage;
     await runInEntryImportScope(async () => {
       storage = makeStorage({ maxAge: 5, purgeInterval: 20 });
     });
@@ -158,7 +160,7 @@ describe('SqlStorage validation & lifecycle', () => {
   test('dispose releases file handles cleanly and rejects post-dispose operations', async () => {
     const dir = makeDir();
     const dbPath = join(dir, 'close-check.sqlite');
-    const storage = new SqlStorage({ storage: { type: 'sqlite', path: dbPath }, purgeInterval: 0 });
+    const storage = new SqliteStorage({ path: dbPath, purgeInterval: 0 });
     await storage.setItem('k', { value: 1, createdAt: 0 });
     // Calls already issued on an open database complete; dispose() waits for them.
     const inFlight = [storage.setItem('late', { value: 2, createdAt: 0 }), storage.getItem('k')];
@@ -171,7 +173,7 @@ describe('SqlStorage validation & lifecycle', () => {
   });
 });
 
-describe('SqlStorage core operations', () => {
+describe('SqliteStorage core operations', () => {
   test('round-trips get/set/overwrite/remove/clear/count/keys', async () => {
     const storage = makeStorage();
 
@@ -335,7 +337,7 @@ describe('SqlStorage core operations', () => {
 
   test('a newer store on the same (path, namespace) takes the sweeper over on first use, while a different namespace keeps its own', async () => {
     const entry = { value: 1, createdAt: 0 };
-    const emptied = async (storage: SqlStorage): Promise<boolean> => {
+    const emptied = async (storage: SqliteStorage): Promise<boolean> => {
       for (let i = 0; i < 200 && (await storage.count()) > 0; i++) {
         await wait(10);
       }
@@ -361,7 +363,7 @@ describe('SqlStorage core operations', () => {
   });
 });
 
-describe('MochiCache with SqlStorage (SWR & cross-process inflight)', () => {
+describe('MochiCache with SqliteStorage (SWR & cross-process inflight)', () => {
   test('supports fresh, stale-while-revalidate, markStale, peek, set, and expired recompute', async () => {
     const dbPath = makeDbPath();
     const storage = makeStorage({ path: dbPath });
@@ -428,7 +430,7 @@ describe('MochiCache with SqlStorage (SWR & cross-process inflight)', () => {
   });
 });
 
-describe('SqlStorage values and keys match FileStorage', () => {
+describe('SqliteStorage values and keys match FileStorage', () => {
   test('a Date, or any value with toJSON, is stored as JSON.stringify would store it', async () => {
     class Money {
       constructor(private readonly cents: number) {}
@@ -502,7 +504,7 @@ describe('SqlStorage values and keys match FileStorage', () => {
   });
 });
 
-describe('SqlStorage sweep cost', () => {
+describe('SqliteStorage sweep cost', () => {
   test('deletes in bounded batches, yielding between them, and only returns keys on request', async () => {
     sqlCacheTuning.sweepBatchSize = 10;
     const dbPath = makeDbPath();
@@ -533,7 +535,7 @@ describe('SqlStorage sweep cost', () => {
   });
 });
 
-describe('SqlStorage clear cost', () => {
+describe('SqliteStorage clear cost', () => {
   test('clear() and purgeOnInit delete in bounded batches, and spare what is written while they run', async () => {
     sqlCacheTuning.sweepBatchSize = 10;
     const dbPath = makeDbPath();
@@ -567,7 +569,7 @@ describe('SqlStorage clear cost', () => {
   });
 });
 
-describe('SqlStorage sweep plan', () => {
+describe('SqliteStorage sweep plan', () => {
   test('a batch is looked up by row id, and a large backlog leaves the event loop running', async () => {
     const dbPath = makeDbPath();
     const storage = makeStorage({ path: dbPath, maxAge: 1_000 });
@@ -595,12 +597,12 @@ describe('SqlStorage sweep plan', () => {
   }, 60_000);
 });
 
-describe('SqlStorage shared client', () => {
+describe('SqliteStorage shared client', () => {
   test('instances and namespaces on one file share a client, and the last dispose() closes it', async () => {
     const dir = makeDir();
     const dbPath = join(dir, 'shared.sqlite');
-    const a = new SqlStorage({ storage: { type: 'sqlite', path: dbPath }, namespace: 'a', purgeInterval: 0 });
-    const b = new SqlStorage({ storage: { type: 'sqlite', path: join(dir, '.', 'shared.sqlite') }, namespace: 'b', purgeInterval: 0 });
+    const a = new SqliteStorage({ path: dbPath, namespace: 'a', purgeInterval: 0 });
+    const b = new SqliteStorage({ path: join(dir, '.', 'shared.sqlite'), namespace: 'b', purgeInterval: 0 });
     await a.setItem('k', { value: 1, createdAt: 0 });
     await b.setItem('k', { value: 2, createdAt: 0 });
     expect(sqlBackendStats()).toEqual({ backends: 1, references: 2 });
@@ -617,9 +619,9 @@ describe('SqlStorage shared client', () => {
 
   test("a dev reload takes the superseded copy's reference over, so undisposed copies do not pile up", async () => {
     const dbPath = makeDbPath();
-    let newest!: SqlStorage;
+    let newest!: SqliteStorage;
     for (let reload = 0; reload < 12; reload++) {
-      newest = new SqlStorage({ storage: { type: 'sqlite', path: dbPath }, namespace: 'hmr', maxAge: 60_000, purgeInterval: 60_000 });
+      newest = new SqliteStorage({ path: dbPath, namespace: 'hmr', maxAge: 60_000, purgeInterval: 60_000 });
       created.push(newest);
       await newest.setItem('k', { value: reload, createdAt: 0 });
       expect(sqlBackendStats()).toEqual({ backends: 1, references: 1 });
@@ -634,19 +636,27 @@ describe('SqlStorage shared client', () => {
   });
 });
 
-describe('SqlStorage schema', () => {
+describe('SqliteStorage schema', () => {
   test("gets its table from the framework's internal migrations, applied to its file before first use", async () => {
     const dbPath = makeDbPath();
     const storage = makeStorage({ path: dbPath });
     await storage.setItem('hello', { value: 'world', createdAt: 1 });
 
     const tables = await queryDb<{ name: string }>(dbPath, "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name");
-    expect(tables.map((t) => t.name)).toEqual(['mochi_cache', 'mochi_captcha_nonces', 'mochi_migrations_internal']);
+    expect(tables.map((t) => t.name)).toEqual([
+      'mochi_cache',
+      'mochi_captcha_nonces',
+      'mochi_migrations_internal',
+      'mochi_rate_limit_bans',
+      'mochi_rate_limit_hits',
+      'mochi_rate_limit_violations',
+    ]);
 
     const tracked = await queryDb<{ id: number; name: string; hash: string }>(dbPath, 'SELECT id, name, hash FROM mochi_migrations_internal ORDER BY id');
     expect(tracked.map((row) => ({ id: row.id, name: row.name }))).toEqual([
       { id: 1, name: 'mochi_cache' },
       { id: 2, name: 'mochi_captcha_nonces' },
+      { id: 3, name: 'mochi_rate_limit' },
     ]);
     expect(tracked.every((row) => /^[0-9a-f]{64}$/.test(row.hash))).toBe(true);
 
@@ -659,7 +669,7 @@ describe('SqlStorage schema', () => {
     const newer = makeStorage({ path: dbPath });
     await newer.setItem('k', { value: 1, createdAt: 0 });
     await newer.dispose();
-    await queryDb(dbPath, `INSERT INTO mochi_migrations_internal (id, name, hash) VALUES (3, 'from_the_future', 'abc')`);
+    await queryDb(dbPath, `INSERT INTO mochi_migrations_internal (id, name, hash) VALUES (4, 'from_the_future', 'abc')`);
     // The older release is another process, which has not applied anything to this file yet.
     forgetInternalMigrations();
 
@@ -669,7 +679,7 @@ describe('SqlStorage schema', () => {
       expect(await older.getItem('k')).toEqual({ value: 1, createdAt: 0 });
       await older.setItem('k2', { value: 2, createdAt: 0 });
       expect(await older.count()).toBe(2);
-      expect(warn.mock.calls.flat().join(' ')).toContain('Database mochi migration is at version 3 ("from_the_future") but you are booting an older version');
+      expect(warn.mock.calls.flat().join(' ')).toContain('Database mochi migration is at version 4 ("from_the_future") but you are booting an older version');
       expect(warn).toHaveBeenCalledTimes(1);
     } finally {
       warn.mockRestore();
@@ -679,7 +689,7 @@ describe('SqlStorage schema', () => {
   test("uses the table the app's startup migrations created, next to the app's own", async () => {
     const dbPath = makeDbPath();
     const appStorage = { type: 'sqlite', path: dbPath } as const;
-    expect((await runStartupMigrations(appStorage)).map((m) => m.filename)).toEqual(['1_mochi_cache.sql', '2_mochi_captcha_nonces.sql']);
+    expect((await runStartupMigrations(appStorage)).map((m) => m.filename)).toEqual(['1_mochi_cache.sql', '2_mochi_captcha_nonces.sql', '3_mochi_rate_limit.sql']);
     const userMigrations = join(makeDir(), 'migrations');
     await Bun.write(join(userMigrations, '1_create_items.sql'), 'CREATE TABLE items (id integer PRIMARY KEY, label text NOT NULL);');
     await runMigrations({ storage: appStorage, dir: userMigrations });
@@ -688,17 +698,26 @@ describe('SqlStorage schema', () => {
     await cacheStore.setItem('item:1', { value: 'cached', createdAt: 1 });
     expect(await cacheStore.getItem('item:1')).toEqual({ value: 'cached', createdAt: 1 });
     const tables = await queryDb<{ name: string }>(dbPath, "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name");
-    expect(tables.map((t) => t.name)).toEqual(['items', 'mochi_cache', 'mochi_captcha_nonces', 'mochi_migrations', 'mochi_migrations_internal']);
+    expect(tables.map((t) => t.name)).toEqual([
+      'items',
+      'mochi_cache',
+      'mochi_captcha_nonces',
+      'mochi_migrations',
+      'mochi_migrations_internal',
+      'mochi_rate_limit_bans',
+      'mochi_rate_limit_hits',
+      'mochi_rate_limit_violations',
+    ]);
   });
 });
 
-describe('SqlStorage superseded by a newer copy', () => {
+describe('SqliteStorage superseded by a newer copy', () => {
   test('a copy superseded while its background sweep runs gives up the reference that sweep took again', async () => {
     sqlCacheTuning.sweepBatchSize = 1;
     const dbPath = makeDbPath('superseded-sweep.sqlite');
     const seeded = makeStorage({ path: dbPath, namespace: 'seed' });
     // Written under the namespace the copies below share, so their sweep has many one-row batches to get through.
-    const old = new SqlStorage({ storage: { type: 'sqlite', path: dbPath }, namespace: 'hmr', maxAge: 60_000, purgeInterval: 0 });
+    const old = new SqliteStorage({ path: dbPath, namespace: 'hmr', maxAge: 60_000, purgeInterval: 0 });
     created.push(old);
     for (let i = 0; i < 300; i++) {
       await old.setItem(`k${i}`, { value: i, createdAt: 0 });
@@ -707,7 +726,7 @@ describe('SqlStorage superseded by a newer copy', () => {
     await wait(20);
 
     // Nothing disposes this copy, as after a dev reload; its sweeper starts on its first use.
-    const superseded = new SqlStorage({ storage: { type: 'sqlite', path: dbPath }, namespace: 'hmr', maxAge: 5, purgeInterval: 10 });
+    const superseded = new SqliteStorage({ path: dbPath, namespace: 'hmr', maxAge: 5, purgeInterval: 10 });
     const remaining = async () => (await queryDb<{ n: number }>(dbPath, "SELECT count(*) AS n FROM mochi_cache WHERE namespace = 'hmr'"))[0]!.n;
     await superseded.getItem('k0');
     for (let i = 0; i < 400 && (await remaining()) === 300; i++) {
@@ -716,7 +735,7 @@ describe('SqlStorage superseded by a newer copy', () => {
     expect(await remaining()).toBeLessThan(300);
     expect(await remaining()).toBeGreaterThan(0);
 
-    const next = new SqlStorage({ storage: { type: 'sqlite', path: dbPath }, namespace: 'hmr', maxAge: 60_000, purgeInterval: 0 });
+    const next = new SqliteStorage({ path: dbPath, namespace: 'hmr', maxAge: 60_000, purgeInterval: 0 });
     await next.getItem('k0');
     for (let i = 0; i < 400 && (await remaining()) > 0; i++) {
       await wait(5);
@@ -728,51 +747,5 @@ describe('SqlStorage superseded by a newer copy', () => {
       await wait(5);
     }
     expect(sqlBackendStats()).toEqual({ backends: 0, references: 0 });
-  });
-});
-
-describe('SqlStorage default database', () => {
-  // What Mochi.serve({ storage }) and Mochi.worker({ storage }) record at boot.
-  const appStorageSlot = pinGlobal<{ storage?: unknown }>('__mochi_app_storage__', () => ({}));
-  afterEach(() => {
-    appStorageSlot.storage = undefined;
-  });
-
-  test("without a storage of its own it uses the app's database, read when first used", async () => {
-    const dbPath = makeDbPath('app.sqlite');
-    // Constructed before the app's storage is known, as a module-scope cache is.
-    const storage = new SqlStorage({ purgeInterval: 0 });
-    created.push(storage);
-    await runStartupMigrations({ type: 'sqlite', path: dbPath });
-    await storage.setItem('k', { value: 1, createdAt: 0 });
-    expect(await queryDb<{ n: number }>(dbPath, 'SELECT count(*) AS n FROM mochi_cache')).toEqual([{ n: 1 }]);
-
-    // A storage of its own still overrides that for one instance.
-    const other = makeDbPath('other.sqlite');
-    const overridden = makeStorage({ path: other });
-    await overridden.setItem('k', { value: 2, createdAt: 0 });
-    expect(await queryDb<{ n: number }>(other, 'SELECT count(*) AS n FROM mochi_cache')).toEqual([{ n: 1 }]);
-    expect(await queryDb<{ n: number }>(dbPath, 'SELECT count(*) AS n FROM mochi_cache')).toEqual([{ n: 1 }]);
-  });
-
-  test('with neither its own storage nor an app storage it fails on first use, saying why', async () => {
-    const orphan = new SqlStorage({ purgeInterval: 0 });
-    created.push(orphan);
-    await expect(orphan.getItem('k')).rejects.toThrow(
-      'SqlStorage: no `storage` was given, and neither `Mochi.serve()` nor `Mochi.worker()` has a `storage` database to default to.',
-    );
-  });
-
-  test('a storage first used before the app has a database still starts its sweeper once it has one', async () => {
-    const storage = new SqlStorage({ maxAge: 5, purgeInterval: 20 });
-    created.push(storage);
-    await expect(storage.getItem('early')).rejects.toThrow(/no `storage` was given/);
-
-    await runStartupMigrations({ type: 'sqlite', path: makeDbPath('late.sqlite') });
-    await storage.setItem('ephemeral', { value: 1, createdAt: 0 });
-    for (let i = 0; i < 200 && (await storage.getItem('ephemeral')) !== null; i++) {
-      await wait(10);
-    }
-    expect(await storage.getItem('ephemeral')).toBeNull();
   });
 });

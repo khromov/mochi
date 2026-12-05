@@ -47,11 +47,20 @@ describe('Mochi.queue descriptor', () => {
 
   test('rejects an invalid name at declaration', () => {
     expect(() => Mochi.queue('bad name')).toThrow(/not a valid queue name/);
-    expect(() => Mochi.queue('q', { storage: { sqlite: '' } as never })).toThrow(/storage/);
+    expect(() => Mochi.queue('q', { storage: { type: 'sqlite', path: '' } as never })).toThrow(/storage/);
+  });
+
+  test('takes a storage in the same forms as every other feature, and no other', () => {
+    expect(Mochi.queue('a', { storage: 'memory' }).storage).toBe('memory');
+    expect(Mochi.queue('b', { storage: { type: 'sqlite', path: 'queue.sqlite' } }).storage).toEqual({ type: 'sqlite', path: 'queue.sqlite' });
+    expect(Mochi.queue('c', { storage: { type: 'postgres', url: 'postgres://localhost/app' } }).storage).toEqual({ type: 'postgres', url: 'postgres://localhost/app' });
+    // The shape queue storage had before it took a database in the app's `storage` form.
+    expect(() => Mochi.queue('d', { storage: { sqlite: 'queue.sqlite' } as never })).toThrow(/expected 'memory', \{ type: 'sqlite'/);
+    expect(() => Mochi.queue('e', { storage: { postgres: 'postgres://localhost/app' } as never })).toThrow(/expected 'memory'/);
   });
 });
 
-describe('Mochi.serve({ queues })', () => {
+describe('Mochi.serve({ queue: { queues } })', () => {
   let server: Server<undefined>;
   let outDir: string;
 
@@ -62,6 +71,17 @@ describe('Mochi.serve({ queues })', () => {
     rmSync(outDir, { recursive: true, force: true });
   });
 
+  test('rejects a top-level queues option, which shipped before it moved, instead of starting no queue at all', async () => {
+    expect(
+      Mochi.serve({
+        port: 0,
+        development: false,
+        logger: { enabled: false },
+        queues: [Mochi.queue('moved', { process: async () => null })],
+      } as never),
+    ).rejects.toThrow('Mochi.serve({ queues }) moved: pass queue: { queues } instead.');
+  });
+
   test('rejects a deadLetter naming a queue outside the array before binding', async () => {
     expect(
       Mochi.serve({
@@ -69,7 +89,7 @@ describe('Mochi.serve({ queues })', () => {
         development: false,
         logger: { enabled: false },
         routes: {},
-        queues: [Mochi.queue('orphan', { process: async () => null, deadLetter: 'not-declared' })],
+        queue: { queues: [Mochi.queue('orphan', { process: async () => null, deadLetter: 'not-declared' })] },
       }),
     ).rejects.toThrow(/names "not-declared" as its deadLetter queue/);
   });
@@ -81,7 +101,7 @@ describe('Mochi.serve({ queues })', () => {
         development: false,
         logger: { enabled: false },
         routes: {},
-        queues: [Mochi.queue('dup', { process: async () => null }), Mochi.queue('dup')],
+        queue: { queues: [Mochi.queue('dup', { process: async () => null }), Mochi.queue('dup')] },
       }),
     ).rejects.toThrow(/two queues are named "dup"/);
   });
@@ -94,35 +114,33 @@ describe('Mochi.serve({ queues })', () => {
         development: false,
         logger: { enabled: false },
         routes: {},
-        queues: [{ __mochiQueue: true, name: 'bad name' } as never],
+        queue: { queues: [{ __mochiQueue: true, name: 'bad name' } as never] },
       }),
     ).rejects.toThrow(/not a valid queue name/);
   });
 
-  test('rejects a malformed queueStorage before binding', async () => {
+  test('rejects a malformed queue.storage before binding', async () => {
     expect(
       Mochi.serve({
         port: 0,
         development: false,
         logger: { enabled: false },
         routes: {},
-        queues: [Mochi.queue('q', { process: async () => null })],
-        queueStorage: { sqlite: '' },
+        queue: { queues: [Mochi.queue('q', { process: async () => null })], storage: { type: 'sqlite', path: '' } },
       }),
-    ).rejects.toThrow(/queueStorage/);
+    ).rejects.toThrow(/queue: \{ storage \}/);
   });
 
-  test('rejects a queueStorage naming both backends before binding', async () => {
+  test('rejects a queue.storage naming both backends before binding', async () => {
     expect(
       Mochi.serve({
         port: 0,
         development: false,
         logger: { enabled: false },
         routes: {},
-        queues: [Mochi.queue('q', { process: async () => null })],
-        queueStorage: { sqlite: 'queue.sqlite', postgres: 'postgres://localhost/db' },
+        queue: { queues: [Mochi.queue('q', { process: async () => null })], storage: { type: 'sqlite', path: 'queue.sqlite', url: 'postgres://localhost/db' } as never },
       }),
-    ).rejects.toThrow(/queueStorage/);
+    ).rejects.toThrow(/queue: \{ storage \}/);
   });
 
   test('rejects conflicting storage declarations before binding — an app has one queue storage', async () => {
@@ -132,7 +150,7 @@ describe('Mochi.serve({ queues })', () => {
         development: false,
         logger: { enabled: false },
         routes: {},
-        queues: [Mochi.queue('a', { storage: 'memory' }), Mochi.queue('b', { storage: { sqlite: 'other.sqlite' } })],
+        queue: { queues: [Mochi.queue('a', { storage: 'memory' }), Mochi.queue('b', { storage: { type: 'sqlite', path: 'other.sqlite' } })] },
       }),
     ).rejects.toThrow(/"b" and "a" declare different storages/);
     expect(
@@ -141,8 +159,7 @@ describe('Mochi.serve({ queues })', () => {
         development: false,
         logger: { enabled: false },
         routes: {},
-        queues: [Mochi.queue('a', { storage: 'memory' })],
-        queueStorage: { sqlite: 'other.sqlite' },
+        queue: { queues: [Mochi.queue('a', { storage: 'memory' })], storage: { type: 'sqlite', path: 'other.sqlite' } },
       }),
     ).rejects.toThrow(/"a" declares a different storage/);
   });
@@ -154,10 +171,10 @@ describe('Mochi.serve({ queues })', () => {
     const completed = deferred<{ queue: string; result: unknown }>();
 
     // A descriptor-form deadLetter target outside the queues array: ensured in storage, never mounted.
-    const dlq = Mochi.queue<{ to: string }>('serve-queue-dlq', { storage: { sqlite: sqliteFile } });
+    const dlq = Mochi.queue<{ to: string }>('serve-queue-dlq', { storage: { type: 'sqlite', path: sqliteFile } });
     const jobs = Mochi.queue<{ to: string }>('serve-queue-jobs', {
       pollingIntervalSeconds: 0.5,
-      storage: { sqlite: sqliteFile },
+      storage: { type: 'sqlite', path: sqliteFile },
       deadLetter: dlq,
       process: async (job) => {
         processed.push(job.data.to);
@@ -168,14 +185,14 @@ describe('Mochi.serve({ queues })', () => {
       },
     });
 
-    // No queueStorage: serve inherits the descriptor's sqlite storage.
+    // No queue.storage: serve inherits the descriptor's sqlite storage.
     server = await Mochi.serve({
       port: 0,
       development: false,
       logger: { enabled: false },
       outDir,
       routes: {},
-      queues: [jobs],
+      queue: { queues: [jobs] },
     });
 
     const jobId = await jobs.add({ to: 'alice' });

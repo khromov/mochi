@@ -20,7 +20,7 @@ describe('Mochi.serve() adopting a standalone runtime re-verifies queue config',
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '.mochi-serve-adopt-mismatch-'));
     const file = path.join(outDir, 'shared.sqlite');
     // A bare producer creates the queue first — a fresh create materializes bun-boss defaults (retryLimit 2).
-    const producer = Mochi.queue<{ n: number }>('adopt-mismatch', { storage: { sqlite: file } });
+    const producer = Mochi.queue<{ n: number }>('adopt-mismatch', { storage: { type: 'sqlite', path: file } });
     await producer.add({ n: 1 });
 
     await expect(
@@ -30,7 +30,7 @@ describe('Mochi.serve() adopting a standalone runtime re-verifies queue config',
         logger: { enabled: false },
         outDir,
         routes: {},
-        queues: [Mochi.queue('adopt-mismatch', { storage: { sqlite: file }, retryLimit: 7, process: async () => null })],
+        queue: { queues: [Mochi.queue('adopt-mismatch', { storage: { type: 'sqlite', path: file }, retryLimit: 7, process: async () => null })] },
       }),
     ).rejects.toThrow(/"adopt-mismatch" already exists in storage with retryLimit 2, but this code declares retryLimit 7/);
   }, 20_000);

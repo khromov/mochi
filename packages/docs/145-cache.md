@@ -25,10 +25,15 @@ description: 'Cache server-side data with stale-while-revalidate semantics using
 import { MochiCache } from 'mochi-framework';
 
 export const pokemonCache = new MochiCache({
+  namespace: 'pokemon',
   minTimeToStale: 10_000, // serve fresh for 10s
   maxTimeToLive: 300_000, // hard expiry at 5min
 });
 ```
+
+<VersionNote since="0.10.0" message="From 0.10.0 a cache without a storage needs a namespace and follows the app's storage database. Before that it has no namespace option and is always in memory." />
+
+`namespace` names the cache. Where its entries live [follows the app](#where-entries-live): the app's `storage` database when it has one, memory otherwise.
 
 Use it from a page or API route:
 
@@ -62,6 +67,7 @@ import { Mochi, MochiCache } from 'mochi-framework';
 import { loadPokemon } from './lib/pokemon';
 
 const pokemonCache = new MochiCache({
+  namespace: 'pokemon',
   minTimeToStale: 10_000, // serve fresh for 10s
   maxTimeToLive: 300_000, // hard expiry at 5min
 });
@@ -124,19 +130,41 @@ A run that throws settles it like any other, so a failing upstream can't leave i
 
 ### Options
 
-| Option           | Default           |
-| ---------------- | ----------------- |
-| `minTimeToStale` | `5_000` (5s)      |
-| `maxTimeToLive`  | `600_000` (10min) |
-| `storage`        | `MemoryStorage`   |
-| `serialize`      | none (`v => v`)   |
-| `deserialize`    | none (`v => v`)   |
+| Option           | Default           |                                                                     |
+| ---------------- | ----------------- | ------------------------------------------------------------------- |
+| `namespace`      | required          | The cache's name. Required without `storage`, not accepted with it. |
+| `minTimeToStale` | `5_000` (5s)      |                                                                     |
+| `maxTimeToLive`  | `600_000` (10min) |                                                                     |
+| `storage`        | follows the app   | A storage object of your choice. See below.                         |
+| `serialize`      | none (`v => v`)   |                                                                     |
+| `deserialize`    | none (`v => v`)   |                                                                     |
 
-Three storage backends ship with the framework: `MemoryStorage` (the default), `FileStorage`, and, since 0.10.0, [`SqlStorage`](#sql-storage) for SQLite and Postgres. Any other backend — for example Redis — needs a `storage` you write yourself, implementing `getItem` / `setItem` / `removeItem` / `clear`. Those methods may be synchronous or `async`. The cache awaits every call. When a custom backend needs a string or buffer, supply `serialize` / `deserialize` — for example `serialize: JSON.stringify, deserialize: JSON.parse`.
+### Where entries live
 
-The default `MemoryStorage` accepts `{ maxAge, purgeInterval }` for age-based eviction. With no options it never evicts. It keeps the object you cached, not a copy, so a `Date` or a class instance survives and changing a value you fetched changes the cached one. Treat cached values as read-only, and keep them JSON-shaped if you may move to a persistent storage later.
+A cache without a `storage` follows the app:
 
-Every built-in storage checks its options when it is constructed: `maxAge` must be a positive number (`Infinity` for "never"), and `purgeInterval` a finite number. Each also has a `dispose()` to call when the storage is no longer needed; always `await` it. On `MemoryStorage` and `FileStorage` it only stops the background sweep. A disposed `SqlStorage` has released its database client and rejects further calls.
+| The app                                                         | The cache's entries                                                |
+| --------------------------------------------------------------- | ------------------------------------------------------------------ |
+| started with a [`storage`](/docs/database-migrations/) database | rows in that database's `mochi_cache` table, under its `namespace` |
+| started without one                                             | in memory                                                          |
+| has not started yet, or never does (a script, a test)           | in memory, until it starts                                         |
+
+In the database, `namespace` is the cache's keyspace: two caches with different namespaces never see each other's keys, and two with the same namespace are one cache. That includes the copy of a module that Mochi compiles into your pages next to the copy your server code imports. Entries are kept for `maxTimeToLive`.
+
+A cache used before the app has started keeps those entries in memory. When the app then starts with a database, the cache moves to it, the earlier entries are dropped, and Mochi logs one warning that names the cache. Use a cache from a request or the `mochi:ready` hook to avoid that.
+
+To choose yourself, pass a storage object. Four ship with the framework: `MemoryStorage`, `FileStorage`, and, since 0.10.0, [`SqliteStorage` and `PostgresStorage`](#sqlite-and-postgres-storage). Any other backend — for example Redis — needs a `storage` you write yourself, implementing `getItem` / `setItem` / `removeItem` / `clear`. Those methods may be synchronous or `async`. The cache awaits every call. When a custom backend needs a string or buffer, supply `serialize` / `deserialize` — for example `serialize: JSON.stringify, deserialize: JSON.parse`.
+
+```ts
+import { MemoryStorage, MochiCache } from 'mochi-framework';
+
+// Stays in memory, whatever the app's `storage` is.
+export const sessionsCache = new MochiCache({ storage: new MemoryStorage(), maxTimeToLive: 60_000 });
+```
+
+`MemoryStorage` accepts `{ maxAge, purgeInterval }` for age-based eviction. With no options it never evicts. It keeps the object you cached, not a copy, so a `Date` or a class instance survives and changing a value you fetched changes the cached one. Treat cached values as read-only, and keep them JSON-shaped, because in a database they are stored as JSON.
+
+Every built-in storage checks its options when it is constructed: `maxAge` must be a positive number (`Infinity` for "never"), and `purgeInterval` a finite number. Each also has a `dispose()` to call when the storage is no longer needed; always `await` it. On `MemoryStorage` and `FileStorage` it only stops the background sweep. A disposed `SqliteStorage` or `PostgresStorage` has released its database client and rejects further calls.
 
 See [Persistence](/docs/persistence/) for how cache storage compares to the other stateful subsystems.
 
@@ -183,60 +211,61 @@ Only one background sweeper runs per cache directory per process. A new `FileSto
 
 </Callout>
 
-**Persistent storages keep values as JSON.** On `FileStorage` and `SqlStorage` a `Date` reads back as its ISO string, a `Map` or `Set` as `{}`, a class instance as a plain object, and `undefined` fields are dropped. A `BigInt` or a circular value cannot be stored at all: the write fails, so the entry is never cached and a `cache:error` event fires on every call.
+**Persistent storages keep values as JSON.** On `FileStorage`, `SqliteStorage`, `PostgresStorage` and a cache in the app's database, a `Date` reads back as its ISO string, a `Map` or `Set` as `{}`, a class instance as a plain object, and `undefined` fields are dropped. A `BigInt` or a circular value cannot be stored at all: the write fails, so the entry is never cached and a `cache:error` event fires on every call.
 
 If a `storage` call throws, the cache degrades instead of failing the request: a read error recomputes via `fn` (reported as a `miss`), a write error returns the freshly computed value uncached, and a `delete` error is re-thrown to the caller. Every case emits a `cache:error` event.
 
-### SQL storage
+### SQLite and Postgres storage
 
-<VersionNote since="0.10.0" message="SqlStorage ships in 0.10.0." />
+<VersionNote since="0.10.0" message="SqliteStorage and PostgresStorage ship in 0.10.0." />
 
-`SqlStorage` keeps entries in a SQL database: the one from `Mochi.serve({ storage })`, SQLite or Postgres, unless you give it another. On SQLite the entries persist in a local file, which is switched to WAL mode. On Postgres they are shared across server instances. Values are stored exactly as `FileStorage` stores them without `offloadBinary` — JSON, with `Uint8Array` / `Buffer` fields at any depth read back as `Uint8Array` — so no `serialize` / `deserialize` is needed:
+A cache that [follows the app](#where-entries-live) already uses the app's database. `SqliteStorage` and `PostgresStorage` point one cache at another database, or set options the default has no place for:
 
 ```ts
 // src/lib/cache.ts
-import { MochiCache, SqlStorage } from 'mochi-framework';
+import { MochiCache, SqliteStorage, PostgresStorage } from 'mochi-framework';
 
-// Uses the database from Mochi.serve({ storage }).
 export const pokemonCache = new MochiCache({
   minTimeToStale: 10_000,
   maxTimeToLive: 300_000,
-  storage: new SqlStorage({
+  storage: new SqliteStorage({
+    path: '.db/cache.sqlite',
     namespace: 'pokemon',
     maxAge: 300_000, // must be >= maxTimeToLive
   }),
 });
 
-// Its own `storage` points one cache at another database.
 export const sharedFeedCache = new MochiCache({
   minTimeToStale: 10_000,
   maxTimeToLive: 300_000,
   crossProcessInflight: true,
-  storage: new SqlStorage({
-    storage: { type: 'postgres', url: process.env.CACHE_DATABASE_URL! },
+  storage: new PostgresStorage({
+    url: process.env.CACHE_DATABASE_URL!,
     namespace: 'feed',
     maxAge: 300_000,
   }),
 });
 ```
 
+`SqliteStorage` persists entries to a local SQLite file, which is switched to WAL mode. `PostgresStorage` shares entries across server instances. Both store values exactly as `FileStorage` does without `offloadBinary` — JSON, with `Uint8Array` / `Buffer` fields at any depth read back as `Uint8Array` — so they need no `serialize` / `deserialize`. A cache in the app's database is one of the two underneath, so everything below applies to it too.
+
 Multiple `MochiCache` instances can share one SQLite file or Postgres database by setting distinct `namespace` values — `clearItems()`, `count()`, `keys()`, `purgeOnInit`, and `sweep()` only affect that cache's namespace. Keys can be any string of any length, as with `FileStorage`.
 
 Only one background sweeper runs per `(database, namespace)` per process.
 
-| Option          | Default             |                                                                                                                                |
-| --------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `storage`       | the app's `storage` | Another database than `Mochi.serve({ storage })`, in the same form: `{ type: 'sqlite', path }` or `{ type: 'postgres', url }`. |
-| `namespace`     | `'default'`         | Keyspace isolating this cache from others sharing the same database.                                                           |
-| `purgeOnInit`   | `false`             | Clear this namespace's existing entries before the first read or write.                                                        |
-| `purgeInterval` | `60_000` (1min)     | Background sweep interval in ms. `<= 0` disables the sweeper.                                                                  |
-| `maxAge`        | `600_000` (10min)   | Entries older than this are deleted by the sweep (`>= maxTimeToLive`).                                                         |
+| Option          | Default           |                                                                                               |
+| --------------- | ----------------- | --------------------------------------------------------------------------------------------- |
+| `path` / `url`  | required          | The SQLite file (created along with parent directories), or the `postgres://` connection URL. |
+| `namespace`     | `'default'`       | Keyspace isolating this cache from others sharing the same database.                          |
+| `purgeOnInit`   | `false`           | Clear this namespace's existing entries before the first read or write.                       |
+| `purgeInterval` | `60_000` (1min)   | Background sweep interval in ms. `<= 0` disables the sweeper.                                 |
+| `maxAge`        | `600_000` (10min) | Entries older than this are deleted by the sweep (`>= maxTimeToLive`).                        |
 
 #### Schema
 
-The `mochi_cache` table is part of Mochi's [internal migrations](/docs/database-migrations/#how-migrations-work). `Mochi.serve({ storage })` applies them when it boots, as does `Mochi.worker({ storage })`, so a `SqlStorage` without a `storage` option of its own finds its table in the app's database. If the app has no `storage` either, the first call fails with an error that says so.
+The `mochi_cache` table is part of Mochi's [internal migrations](/docs/database-migrations/#how-migrations-work). `Mochi.serve({ storage })` applies them when it boots, as does `Mochi.worker({ storage })`, so a cache in the app's database finds its table there.
 
-A `SqlStorage` given its own `storage` applies the same internal migrations to that database before its first use. One that is only constructed never opens a database.
+A `SqliteStorage` or `PostgresStorage` applies the same internal migrations to its database before its first use. One that is only constructed never opens a database.
 
 An older Mochi release that finds a database a newer one has migrated logs a warning and uses the tables as they are, so a rollback or a rolling deploy keeps its cache.
 
@@ -244,22 +273,22 @@ On Postgres the tables are created in the connection's current schema (the first
 
 #### Connections
 
-Every `SqlStorage` on the same database shares one client, however many instances and namespaces there are. The [captcha nonce store](/docs/captcha/#replay-protection) uses the same client when its nonces are in that database. For Postgres that is a pool of at most 4 connections (the [`cache:postgresPoolSize`](/docs/extensions/#cachepostgrespoolsize) filter changes that), closed after 30 seconds without use. `await storage.dispose()` stops the instance's background sweeper and releases its share; the client closes when the last instance has released it. After a dev-server reload, the new copy takes the previous copy's sweeper and share over the first time it is used.
+Every cache on the same database shares one client, however many instances and namespaces there are. The [captcha nonce store](/docs/captcha/#replay-protection) and the [rate limiter](/docs/rate-limiting/#storage) use the same client when their state is in that database. For Postgres that is a pool of at most 4 connections (the [`cache:postgresPoolSize`](/docs/extensions/#cachepostgrespoolsize) filter changes that), closed after 30 seconds without use. `await storage.dispose()` stops the instance's background sweeper and releases its share; the client closes when the last instance has released it. After a dev-server reload, the new copy takes the previous copy's sweeper and share over the first time it is used.
 
-On Postgres, `SqlStorage` uses no session state for its own traffic: single statements without named prepared statements. It therefore works through a transaction-mode connection pooler such as PgBouncer, once the database is migrated. The [migrations](/docs/database-migrations/#concurrency) themselves need a direct connection, so with a pooler point `Mochi.serve({ storage })` at the direct URL and give the cache the pooled one as its own `storage`.
+`PostgresStorage` uses no session state for its own traffic: single statements without named prepared statements. It therefore works through a transaction-mode connection pooler such as PgBouncer, once the database is migrated. The [migrations](/docs/database-migrations/#concurrency) themselves need a direct connection, so with a pooler point `Mochi.serve({ storage })` at the direct URL and give the cache the pooled one through a `PostgresStorage`.
 
 What the URL names — database, user, host, port — always applies, even when `PGDATABASE` and the other `PG*` variables are set; the variables only fill in what it leaves out. Socket URLs (`?host=/var/run/postgresql`) work as they do with Bun's `SQL`.
 
 #### When the database is slow or unreachable
 
-A cache must not hold a request up, so `SqlStorage` gives up early and let `MochiCache` treat the call as a miss (see the `cache:error` event below). `consoleLogger()` warns about the failure that starts a cool-off and logs the calls refused during it at `debug`:
+A cache must not hold a request up, so both storages give up early and let `MochiCache` treat the call as a miss (see the `cache:error` event below). `consoleLogger()` warns about the failure that starts a cool-off and logs the calls refused during it at `debug`:
 
 - **Postgres** — connecting may take 5 seconds, the first use (which also creates or checks the tables) 10 seconds, and one statement 5 seconds. After such a failure every call fails immediately for 5 seconds, then a single call tries the database again. A statement that timed out may be waiting on a dead connection, so that retry runs on a new pool.
 - **SQLite** — a statement waits at most 250 ms for a write lock that another connection holds, in this process or another. The wait does not block the server. After a busy write, writes fail immediately for 1 second; reads carry on, since WAL readers never wait for the writer. The first use of a file that Mochi has not migrated yet is the exception: it may wait up to 5 seconds for a write lock that another connection holds, and that wait does block the server. An open that fails is tried again after 5 seconds.
 
 The statement limit and the cool-off are the defaults of the [`cache:statementTimeoutMs`](/docs/extensions/#cachestatementtimeoutms) and [`cache:cooldownMs`](/docs/extensions/#cachecooldownms) filters.
 
-The sweep, `clearItems()` and `purgeOnInit` delete entries 1,000 at a time and yield in between, so a large backlog does not hold a lock, or the server, for long. An entry written while `clearItems()` runs may survive it. On SQLite, `SqlStorage` needs a file system that supports WAL mode.
+The sweep, `clearItems()` and `purgeOnInit` delete entries 1,000 at a time and yield in between, so a large backlog does not hold a lock, or the server, for long. An entry written while `clearItems()` runs may survive it. `SqliteStorage` needs a file system that supports WAL mode.
 
 ### Subscribing to cache events
 

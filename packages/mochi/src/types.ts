@@ -305,28 +305,63 @@ export function isMochiCron(value: unknown): value is MochiCronConfig {
   return typeof value === 'object' && value !== null && (value as MochiCronConfig).__mochiCron === true;
 }
 
-/** Options for `Mochi.worker()` — consume queues in a process that never calls `Mochi.serve()`. */
-export interface MochiWorkerOptions {
-  queues: MochiQueueConfig[];
-  /** The app's queue storage; may instead come from a `storage` declared on the descriptors. */
-  queueStorage?: MochiQueueStorage;
+/** The `queue` option of `Mochi.serve()` and `Mochi.worker()`, so one object can configure both. */
+export interface MochiQueueSettings {
   /**
-   * The app database Mochi manages — same meaning as `Mochi.serve({ storage })`: pending `.sql` migrations are
-   * applied against it on `start()`, before the worker begins polling.
+   * The queues to run: `Mochi.queue(name, { process, … })` descriptors. Add jobs via the descriptor itself or
+   * `Mochi.getQueue(name)`. Queues drain gracefully on shutdown.
    */
-  storage?: MochiStorage;
+  queues?: MochiQueueConfig[];
   /**
-   * `'verify'` (default): a stored queue whose config differs from its declaration is a start() error — code is
+   * Where queue jobs live: a database in the same form as the app's `storage` (`{ type: 'sqlite', path }` for a
+   * durable single-process store, `{ type: 'postgres', url }` for a shared multi-process one, installed into a
+   * `mochi_queue` schema), `'memory'` (lost on restart), or `{ pglite: instance }` for an embedded in-process Postgres
+   * you construct and own (Mochi never closes it). Unset, it inherits a `storage` declared on the queue descriptors,
+   * then the app's `storage` database, and is `'memory'` without either; an app has one queue storage, so conflicting
+   * declarations are a boot error.
+   */
+  storage?: MochiQueueStorage;
+  /**
+   * `'verify'` (default): a stored queue whose config differs from its declaration is a boot error — code is
    * authoritative. `'sync'`: write the declared config to storage instead, logging each change. `MOCHI_QUEUE_SYNC=1`
    * forces `'sync'` process-wide and wins over this option.
    */
-  queueConfig?: 'verify' | 'sync';
+  config?: 'verify' | 'sync';
   /**
    * Grace period (ms) on shutdown for in-flight queue jobs to drain before the boss is stopped and the store closed.
-   * Default: `10000`. Raise it for handlers that legitimately run longer than 10s, so a job in flight at shutdown
-   * finishes and is not failed and re-run.
+   * Default: `10000`. Distinct from the serve-level `shutdownTimeout`, which bounds the HTTP server drain. Raise it for
+   * handlers that legitimately run longer than 10s, so a job in flight at shutdown finishes and is not failed and re-run.
    */
-  queueShutdownTimeout?: number;
+  shutdownTimeout?: number;
+}
+
+/** The `cron` option of `Mochi.serve()`. */
+export interface MochiCronSettings {
+  /**
+   * Durable scheduled jobs started with the server, from `Mochi.cron(name, schedule, handler)`. A single node is
+   * elected per firing, so a job runs once across a multi-node setup. Each run executes as a queue job named
+   * `cron-<name>` (surfacing through `queue:*` events), and a handler that throws is reported via `queue:failed` while
+   * the schedule keeps running.
+   */
+  jobs?: MochiCronConfig[];
+  /**
+   * Where schedules and their runs live, in the same forms as `queue.storage`. Unset, it is the app's `storage`
+   * database, and `'memory'` without one. Independent of `queue.storage`: cron always runs on its own bun-boss
+   * instance. Point it at a shared store (Postgres, or a SQLite file on a shared volume) for a multi-node deployment.
+   */
+  storage?: MochiQueueStorage;
+}
+
+/** Options for `Mochi.worker()` — consume queues in a process that never calls `Mochi.serve()`. */
+export interface MochiWorkerOptions {
+  /** The queues to consume and where they live — the same object `Mochi.serve({ queue })` takes. */
+  queue: MochiQueueSettings;
+  /**
+   * The app database Mochi manages — same meaning as `Mochi.serve({ storage })`: pending `.sql` migrations are
+   * applied against it on `start()`, before the worker begins polling. It is also where the queues live when neither
+   * `queue.storage` nor a descriptor names a storage.
+   */
+  storage?: MochiStorage;
 }
 
 export type MochiRouteValue = MochiPageConfig | MochiApiConfig | MochiWsConfig | MochiSseConfig | MochiFileConfig | BunRouteValue;
@@ -518,38 +553,16 @@ export interface MochiServeOptions {
   /** Path to a prebuilt manifest JSON. Defaults to `.mochi/manifest.json`. */
   manifest?: string;
   routes?: Record<string, MochiRouteValue>;
-  /**
-   * Background job queues to start with the server: an array of `Mochi.queue(name, { process, … })` descriptors.
-   * Add jobs via the descriptor itself or `Mochi.getQueue(name)`. Queues drain gracefully on shutdown.
-   */
-  queues?: MochiQueueConfig[];
+  /** Background job queues: which to run, where their jobs live, and how they start and stop. */
+  queue?: MochiQueueSettings;
   /**
    * The app database Mochi manages: `{ type: 'sqlite', path }` or `{ type: 'postgres', url }`. On startup, pending `.sql`
    * migrations from the project's `migrations/<sqlite|postgres>/` folder are applied against it (framework-internal
    * migrations first into `mochi_migrations_internal`, then yours into `mochi_migrations`), before the server binds.
-   * Unset, no migrations run.
+   * Unset, no migrations run. Features that keep state (queues, cron, rate limits, the image cache, captcha nonces)
+   * keep it in this database unless given a storage of their own.
    */
   storage?: MochiStorage;
-  /**
-   * Where queue jobs live: `'memory'` (default — lost on restart), `{ sqlite: 'path/to.db' }` for a durable
-   * single-process store, `{ postgres: url }` for a shared multi-process store (installed into a `mochi_queue` schema),
-   * or `{ pglite: instance }` for an embedded in-process Postgres you construct and own (Mochi never closes it).
-   * Unset, it inherits a `storage` declared on the queue descriptors; an app has one queue storage, so conflicting
-   * declarations are a boot error.
-   */
-  queueStorage?: MochiQueueStorage;
-  /**
-   * `'verify'` (default): a stored queue whose config differs from its declaration is a boot error — code is
-   * authoritative. `'sync'`: write the declared config to storage instead, logging each change. `MOCHI_QUEUE_SYNC=1`
-   * forces `'sync'` process-wide and wins over this option.
-   */
-  queueConfig?: 'verify' | 'sync';
-  /**
-   * Grace period (ms) on shutdown for in-flight queue jobs to drain before the boss is stopped and the store closed.
-   * Default: `10000`. Distinct from `shutdownTimeout`, which bounds the HTTP server drain. Raise it for queues whose
-   * handlers legitimately run longer than 10s, so a job in flight at shutdown finishes and is not failed and re-run.
-   */
-  queueShutdownTimeout?: number;
   fetch?: (req: Request, server: Server<undefined>) => Response | Promise<Response>;
   htmlShell?: string;
   /**
@@ -598,19 +611,8 @@ export interface MochiServeOptions {
      */
     level?: import('./utils/log').LogLevel;
   } & import('./dev/consoleLogger').ConsoleLoggerOptions;
-  /**
-   * Durable scheduled jobs started with the server, from `Mochi.cron(name, schedule, handler)`; schedules persist in
-   * `cronStorage` and a single node is elected per firing, so a job runs once across a multi-node setup. Each run
-   * executes as a queue job named `cron-<name>` (surfacing through `queue:*` events), and a handler that throws is
-   * reported via `queue:failed` while the schedule keeps running.
-   */
-  cron?: MochiCronConfig[];
-  /**
-   * Storage for the durable cron scheduler (`memory` | `{ sqlite }` | `{ postgres }` | `{ pglite }`), defaulting to
-   * `memory` and independent of `queueStorage` — cron always runs on its own bun-boss instance. Point it at a shared
-   * store (Postgres, or a SQLite file on a shared volume) for a multi-node deployment.
-   */
-  cronStorage?: MochiQueueStorage;
+  /** Scheduled jobs: which to run and where their schedules live. */
+  cron?: MochiCronSettings;
   /**
    * Drain in-memory caches when the OS reports low memory, before the kernel starts killing processes: `'warning'`
    * (macOS only) drops aged-out entries, `'critical'` drops everything, reported through the `cache:pressure` event.

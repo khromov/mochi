@@ -11,10 +11,11 @@ import type { MochiFileChangeType } from '../events';
 import { logger } from '../utils/log';
 import { evictPreprocessCacheEntry } from '../compiler/preprocessCache';
 import { extractServeOptions } from '../cli/extractServeOptions';
-import { startCronRuntime, stopCronRuntime } from '../queue';
+import { resolveCronStorage, startCronRuntime, stopCronRuntime } from '../queue';
 import { cronSignature, type MochiCronJob } from '../cron';
 import { reloadImageOptions } from '../image/config';
 import type { MochiImageOptions } from '../image/types';
+import type { MochiStorage } from '../migrations/storage';
 import type { MochiQueueStorage } from '../queue';
 import { buildPublicUrl } from '../runtime/proxy';
 import { wsOriginCheck } from '../runtime/csrf';
@@ -354,7 +355,7 @@ export function startDevWatcher(deps: DevWatcherDeps): Promise<void> {
       return null;
     }
     reloadSpeculationRules?.(serveOptions.speculationRules);
-    await reconcileCron(serveOptions as { cron?: MochiCronJob[]; cronStorage?: MochiQueueStorage; queueShutdownTimeout?: number });
+    await reconcileCron(serveOptions as CronReloadOptions);
     reloadImage(serveOptions.image);
     const freshRoutes = serveOptions.routes as Record<string, unknown>;
 
@@ -372,11 +373,24 @@ export function startDevWatcher(deps: DevWatcherDeps): Promise<void> {
   let knownEntryPatterns = new Set<string>();
   let routeComponentPaths: Set<string> = new Set();
   let lastCronSignature = deps.initialCronSignature ?? cronSignature([]);
+  interface CronReloadOptions {
+    cron?: { jobs?: MochiCronJob[]; storage?: MochiQueueStorage };
+    queue?: { shutdownTimeout?: number };
+    storage?: MochiStorage;
+  }
 
   // Re-register durable cron only when an entry edit actually changes the cron array, so a route-only edit doesn't
   // churn the scheduler.
-  async function reconcileCron(serveOptions: { cron?: MochiCronJob[]; cronStorage?: MochiQueueStorage; queueShutdownTimeout?: number }): Promise<void> {
-    const cron = serveOptions.cron ?? [];
+  async function reconcileCron(serveOptions: CronReloadOptions): Promise<void> {
+    // First, so an edit that breaks the option's shape is reported instead of read as "no jobs".
+    let cronStorage: MochiQueueStorage;
+    try {
+      cronStorage = resolveCronStorage(serveOptions);
+    } catch (err) {
+      logger.warn(`[cron] reload skipped, the running schedule is unchanged: ${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+    const cron = serveOptions.cron?.jobs ?? [];
     const signature = cronSignature(cron);
     if (signature === lastCronSignature) {
       return;
@@ -385,7 +399,12 @@ export function startDevWatcher(deps: DevWatcherDeps): Promise<void> {
       if (cron.length === 0) {
         await stopCronRuntime();
       } else {
-        await startCronRuntime(cron, { cronStorage: serveOptions.cronStorage ?? 'memory', development: true, jitterMs: 0, shutdownTimeout: serveOptions.queueShutdownTimeout });
+        await startCronRuntime(cron, {
+          cronStorage,
+          development: true,
+          jitterMs: 0,
+          shutdownTimeout: serveOptions.queue?.shutdownTimeout,
+        });
       }
       // Only a successful re-register advances the signature: startCronRuntime stops the running scheduler before it
       // rebuilds, so a failure leaves nothing scheduled and the next save must retry rather than short-circuit.

@@ -49,7 +49,7 @@ describe('per-demo llms.txt routes', () => {
       outDir,
       routes,
       // Mount the demo queues too, since the routes produce to them.
-      queues,
+      queue: { queues },
     });
     base = `http://localhost:${server.port}`;
     // No prebuilt manifest here, so this boot compiles every component in the site — ~26s and

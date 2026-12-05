@@ -7,6 +7,7 @@ export const CHANGELOG_TITLE = 'Changelog';
 export const CHANGELOG_DESCRIPTION = 'Release notes for every mochi-framework version.';
 
 const changelogCache = new MochiCache({
+  namespace: 'changelog',
   minTimeToStale: 14_400_000, // 4h — after this, serve stale and refresh in the background
   maxTimeToLive: 86_400_000, // 24h
 });

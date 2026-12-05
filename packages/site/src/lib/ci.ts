@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { FileStorage, MochiCache, logger } from 'mochi-framework';
+import { FileStorage, MemoryStorage, MochiCache, logger } from 'mochi-framework';
 import { CI_ACTIONS_URL, CI_BRANCH, CI_REPO } from '../ci/repo';
 import { SITE_ROOT } from './siteRoot';
 
@@ -60,14 +60,7 @@ const ciCache = new MochiCache({
   // Warmup burns 8 of the 60 hourly GitHub calls on every dev restart, so persist to disk
   // to make restarts free; skipped outside dev since prod is long-lived and `bun test`
   // sets NODE_ENV to "test", keeping tests off the filesystem.
-  ...(DEVELOPMENT
-    ? {
-        storage: new FileStorage({
-          directory: path.join(SITE_ROOT, '.mochi', 'ci'),
-          maxAge: 21_600_000,
-        }),
-      }
-    : {}),
+  storage: DEVELOPMENT ? new FileStorage({ directory: path.join(SITE_ROOT, '.mochi', 'ci'), maxAge: 21_600_000 }) : new MemoryStorage(),
 });
 
 // Written on every response, read even after the cache callback throws — that's what

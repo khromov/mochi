@@ -93,11 +93,24 @@ One block per version: every breaking change, who it affects, and what to do abo
 
 ## Cache
 
+### A cache needs a namespace or a storage
+
+    new MochiCache({ maxTimeToLive: 300_000 })                                   ← now throws
+    new MochiCache({ namespace: 'pokemon', maxTimeToLive: 300_000 })
+    new MochiCache({ storage: new MemoryStorage(), maxTimeToLive: 300_000 })    ← always in memory, as before
+
+- `new MochiCache()` without a `storage` now throws unless it has a `namespace`. Give each such cache a name. Its entries stay in memory as before, until the app sets a `storage` database on `Mochi.serve()`: from then on they are rows in that database, stored as JSON. Pass `storage: new MemoryStorage()` to a cache that must stay in memory, for example one whose values are not JSON-shaped.
 - `MemoryStorage` and `FileStorage` now throw when constructed with a `maxAge` that is not a positive number (`0`, a negative number, `NaN`, a string) or a `purgeInterval` that is not a finite number, and `FileStorage` also with a `purgeOnInit` that is not a boolean. They used to accept these, and a negative `maxAge` swept entries as soon as they were written. Pass `maxAge: Infinity` for entries that never age out, and correct any other value.
 - On `FileStorage`, a `Date` or any other value with a `toJSON` method inside a cached value is now stored as `JSON.stringify` stores it, so a `Date` reads back as an ISO string instead of `{}`. Review code that reads such a field from a cache hit.
 
 ## Rate limiting
 
+### Store option
+
+    rateLimit: { limit: 100, store: sqliteStore({ path: './limits.db' }) }                 ← now throws
+    rateLimit: { limit: 100, storage: { type: 'sqlite', path: './limits.db' } }
+
+- `rateLimit.store` is now `rateLimit.storage`, on `Mochi.serve()` and on routes, and Mochi throws while `store` is set. Rename the option. It still takes a store object, and also a `{ type, path | url }` database or `'memory'`.
 - The store factories were renamed: `memoryStore`, `sqliteStore` and `postgresStore` are now `rateLimitMemoryStore`, `rateLimitSqliteStore` and `rateLimitPostgresStore`, and `MochiSqliteStoreOptions`/`MochiPostgresStoreOptions` are now `MochiRateLimitSqliteStoreOptions`/`MochiRateLimitPostgresStoreOptions`. Update the imports.
 
 ## Queues
@@ -105,19 +118,19 @@ One block per version: every breaking change, who it affects, and what to do abo
 ### New queue API
 
     const emails = Mochi.queue('emails', { process: sendEmail });
-    await Mochi.serve({ queues: [emails], routes });
+    await Mochi.serve({ queue: { queues: [emails] }, routes });
     await emails.add({ to }, { startAfter: 30, retryLimit: 3 });
 
-- `Mochi.queue()` takes the queue name as its first argument, and `queues` is an array of descriptors rather than an object. Update the call sites.
+- `Mochi.queue()` takes the queue name as its first argument, and the queues are an array of descriptors under `queue.queues` rather than an object under `queues`. Mochi throws while a top-level `queues` is set. Update the call sites.
 - Queue names may contain only letters, digits, `_`, `.`, `-` and `/`, and may not start with `cron-`; Mochi throws otherwise. Rename the queue, for example `emails:send` to `emails.send`.
 - Jobs no longer have a name: `queue.add()` takes `(data, opts)` and resolves to a job id, or `null` for a duplicate `id`; `addBulk()` takes `{ data, opts }` items and resolves to an array of ids; `job.name` is gone. Drop the name argument; an untyped `add(name, data)` call still resolves, but its job never runs.
 - Job options were renamed: `delay` in milliseconds is now `startAfter` in seconds, `attempts: n` (total runs) is `retryLimit: n - 1` (retries after the first run), and `jobId` is `id`. Update the call sites.
-- The `dataPath`, `lockDuration`, `recover`, `defaultJobOptions` and `bunqueue` options are gone (`bunqueue` from job options too). Use `queueStorage: { sqlite: path }` to persist jobs, `expireInSeconds` for long-running jobs, queue-level `retryLimit`/`retryDelay` for job defaults, and `Mochi.boss()` for anything else.
+- The `dataPath`, `lockDuration`, `recover`, `defaultJobOptions` and `bunqueue` options are gone (`bunqueue` from job options too). Use `queue: { storage: { type: 'sqlite', path } }` to persist jobs, `expireInSeconds` for long-running jobs, queue-level `retryLimit`/`retryDelay` for job defaults, and `Mochi.boss()` for anything else.
 - A failed job still runs up to 3 times by default, but it retries on the next poll instead of after an exponential backoff from 1 second. Set `retryDelay` (in seconds) and `retryBackoff: true` on the queue to space retries out.
 - An active job expires after 15 minutes instead of 30. Raise `expireInSeconds` for a longer-running processor.
-- On shutdown, a running job gets `queueShutdownTimeout` (10 seconds by default) to finish, then fails and is retried; it used to be waited for. Raise `queueShutdownTimeout` above your longest job.
-- Jobs persisted through `dataPath` are not read by the new backend, even with `queueStorage` pointing at the same file. Drain the queue before upgrading.
-- A queue whose declared config differs from the stored one throws at boot. Set `queueConfig: 'sync'` to adopt the declared config.
+- On shutdown, a running job gets `queue.shutdownTimeout` (10 seconds by default) to finish, then fails and is retried; it used to be waited for. Raise `queue.shutdownTimeout` above your longest job.
+- Jobs persisted through `dataPath` are not read by the new backend, even with `queue.storage` pointing at the same file. Drain the queue before upgrading.
+- A queue whose declared config differs from the stored one throws at boot. Set `queue: { config: 'sync' }` to adopt the declared config.
 - `MochiJobRef`, `DEFAULT_LOCK_DURATION_MS` and `DEFAULT_RECOVERY_STALL_WARNING_MS` are no longer exported, the `queue:lockDurationMs` filter is now `queue:expireInSeconds` (in seconds), and `queue:recoveryStallWarningMs` is gone with `recover`. Use the id `add()` returns, and `DEFAULT_EXPIRE_IN_SECONDS`.
 - The `queue:*` events no longer carry `jobName`, `queue:error` now fires only for runtime-level errors and has no `queue`, and the per-queue `on.error` listener is gone. Key on `queue` and `jobId`, and subscribe to `queue:error` on `mochiEvents` instead of `on.error`.
 

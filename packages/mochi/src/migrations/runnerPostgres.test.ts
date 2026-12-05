@@ -205,7 +205,7 @@ describe('runMigrations (postgres)', () => {
 });
 
 describe('ensureInternalMigrations with a deadline (postgres)', () => {
-  const INTERNAL = ['1_mochi_cache.sql', '2_mochi_captcha_nonces.sql'];
+  const INTERNAL = ['1_mochi_cache.sql', '2_mochi_captcha_nonces.sql', '3_mochi_rate_limit.sql'];
 
   test('a run that stalls is ended at the deadline, so the next call starts a fresh one instead of waiting on it', async () => {
     const proxy = startTcpProxy(pg.port);

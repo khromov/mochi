@@ -19,7 +19,7 @@ describe('Mochi.serve() over a standalone queue runtime', () => {
     rmSync(outDir, { recursive: true, force: true });
   });
 
-  test('rejects a serve whose queueStorage differs from the connected standalone runtime', async () => {
+  test('rejects a serve whose queue.storage differs from the connected standalone runtime', async () => {
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '.mochi-serve-adopts-'));
     const file = path.join(outDir, 'shared.sqlite');
     const processed: Array<{ n: number }> = [];
@@ -29,7 +29,7 @@ describe('Mochi.serve() over a standalone queue runtime', () => {
     });
 
     const jobs = Mochi.queue<{ n: number }>('adopted-jobs', {
-      storage: { sqlite: file },
+      storage: { type: 'sqlite', path: file },
       pollingIntervalSeconds: 0.5,
       process: async (job) => {
         processed.push(job.data);
@@ -40,7 +40,7 @@ describe('Mochi.serve() over a standalone queue runtime', () => {
     // Standalone connect first (producer-only: nothing processes the job yet).
     await jobs.add({ n: 41 });
 
-    // The descriptor-vs-queueStorage contradiction rejects during validation, before the config singleton pins.
+    // The descriptor-vs-queue.storage contradiction rejects during validation, before the config singleton pins.
     await expect(
       Mochi.serve({
         port: 0,
@@ -48,8 +48,7 @@ describe('Mochi.serve() over a standalone queue runtime', () => {
         logger: { enabled: false },
         outDir,
         routes: {},
-        queueStorage: { sqlite: path.join(outDir, 'other.sqlite') },
-        queues: [jobs],
+        queue: { storage: { type: 'sqlite', path: path.join(outDir, 'other.sqlite') }, queues: [jobs] },
       }),
     ).rejects.toThrow(/declares a different storage — an app has one queue storage/);
 
@@ -60,8 +59,7 @@ describe('Mochi.serve() over a standalone queue runtime', () => {
       logger: { enabled: false },
       outDir,
       routes: {},
-      queueStorage: { sqlite: file },
-      queues: [jobs],
+      queue: { storage: { type: 'sqlite', path: file }, queues: [jobs] },
     });
 
     await firstProcessed;

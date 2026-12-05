@@ -135,10 +135,10 @@ describe('createRouteLimiter', () => {
       },
       reset: () => {},
     };
-    const failOpenLimiter = createRouteLimiter({ store: brokenStore });
+    const failOpenLimiter = createRouteLimiter({ storage: brokenStore });
     expect((await failOpenLimiter.check(makeRequest(), clientAddress('ip'))).kind).toBe('skip');
 
-    const failClosedLimiter = createRouteLimiter({ store: brokenStore, onStoreError: () => 'deny' });
+    const failClosedLimiter = createRouteLimiter({ storage: brokenStore, onStoreError: () => 'deny' });
     const outcome = await failClosedLimiter.check(makeRequest(), clientAddress('ip'));
     expect(outcome.kind).toBe('blocked');
     if (outcome.kind !== 'blocked') {
@@ -151,8 +151,8 @@ describe('createRouteLimiter', () => {
 
   test('a shared store instance shares counters across limiters; ownsStore is false', async () => {
     const storeOwner = createRouteLimiter({ limit: 5 });
-    const limiterA = createRouteLimiter({ limit: 2, store: storeOwner.store });
-    const limiterB = createRouteLimiter({ limit: 2, store: storeOwner.store });
+    const limiterA = createRouteLimiter({ limit: 2, storage: storeOwner.store });
+    const limiterB = createRouteLimiter({ limit: 2, storage: storeOwner.store });
     expect(limiterA.ownsStore).toBe(false);
     expect(storeOwner.ownsStore).toBe(true);
     expect((await limiterA.check(makeRequest(), clientAddress('ip'))).kind).toBe('allowed');
@@ -208,13 +208,13 @@ describe('rateLimitSqliteStore persistence', () => {
   });
 
   test('counters survive limiter recreation on the same db file', async () => {
-    const firstLimiter = createRouteLimiter({ limit: 2, window: '1m', store: rateLimitSqliteStore({ path: dbPath }) });
+    const firstLimiter = createRouteLimiter({ limit: 2, window: '1m', storage: rateLimitSqliteStore({ path: dbPath }) });
     await firstLimiter.check(makeRequest(), clientAddress('9.9.9.9'));
     await firstLimiter.check(makeRequest(), clientAddress('9.9.9.9'));
     expect((await firstLimiter.check(makeRequest(), clientAddress('9.9.9.9'))).kind).toBe('blocked');
     await firstLimiter.store.shutdown?.();
 
-    const secondLimiter = createRouteLimiter({ limit: 2, window: '1m', store: rateLimitSqliteStore({ path: dbPath }) });
+    const secondLimiter = createRouteLimiter({ limit: 2, window: '1m', storage: rateLimitSqliteStore({ path: dbPath }) });
     expect((await secondLimiter.check(makeRequest(), clientAddress('9.9.9.9'))).kind).toBe('blocked');
     await secondLimiter.store.shutdown?.();
   });

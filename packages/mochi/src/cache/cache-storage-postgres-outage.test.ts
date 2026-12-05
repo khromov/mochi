@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { MochiCache } from './cache';
-import { SqlStorage, type SqlStorageOptions } from './cache-storage';
+import { PostgresStorage, type PostgresStorageOptions } from './cache-storage';
 import { sqlCacheTuning } from './sql-backend';
 import { sqlClientTuning } from '../utils/sqlClient';
 import { startTestPostgres, type TestPostgres } from '../__fixtures__/postgres/startTestPostgres';
@@ -8,14 +8,14 @@ import { startBlackHole, startStartupCapture, startTcpProxy, type TcpProxy } fro
 import { mochiEvents } from '../events';
 import { initExtensions } from '../extensions';
 
-// How SqlStorage behaves when the database is slow, silent or refusing: each test waits out a real timeout or
-// cool-off, so they are kept apart from the rest of the SqlStorage suite.
+// How PostgresStorage behaves when the database is slow, silent or refusing: each test waits out a real timeout or
+// cool-off, so they are kept apart from the rest of the PostgresStorage suite.
 const wait = Bun.sleep;
 
 const tuningDefaults = { ...sqlCacheTuning };
 const clientTuningDefaults = { ...sqlClientTuning };
 let pg: TestPostgres;
-const created: SqlStorage[] = [];
+const created: PostgresStorage[] = [];
 const proxies: TcpProxy[] = [];
 
 beforeAll(async () => {
@@ -44,9 +44,9 @@ afterAll(async () => {
   await pg?.close();
 });
 
-function makeStorage(options: Omit<SqlStorageOptions, 'storage'> & { url?: string } = {}): SqlStorage {
+function makeStorage(options: Partial<PostgresStorageOptions> = {}): PostgresStorage {
   const { url, ...rest } = options;
-  const storage = new SqlStorage({ storage: { type: 'postgres', url: url ?? pg.url }, purgeInterval: 0, ...rest });
+  const storage = new PostgresStorage({ url: url ?? pg.url, purgeInterval: 0, ...rest });
   created.push(storage);
   return storage;
 }
@@ -57,7 +57,7 @@ function makeProxy(): { proxy: TcpProxy; url: string } {
   return { proxy, url: `postgres://postgres:postgres@127.0.0.1:${proxy.port}/postgres` };
 }
 
-describe('SqlStorage when the database misbehaves', () => {
+describe('PostgresStorage when the database misbehaves', () => {
   test('a statement the server never answers times out, later calls fail fast, and the cache recovers', async () => {
     sqlCacheTuning.queryTimeoutMs = 300;
     sqlCacheTuning.unavailableCooldownMs = 2_000;
@@ -263,7 +263,7 @@ describe('SqlStorage when the database misbehaves', () => {
   });
 });
 
-describe('SqlStorage idle connections', () => {
+describe('PostgresStorage idle connections', () => {
   test('idle connections are closed and reopened on demand', async () => {
     sqlClientTuning.idleTimeoutSeconds = 1;
     const { proxy, url } = makeProxy();

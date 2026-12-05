@@ -17,7 +17,7 @@ export interface MochiPostgresStorage extends MochiStorageBase {
 
 /**
  * The app database Mochi manages. Today it drives startup migrations (`Mochi.serve({ storage })` /
- * `Mochi.worker({ storage })`); other storage options (`queueStorage`, …) will converge on this shape.
+ * `Mochi.worker({ storage })`); the features that keep state default to it, and each takes a database in this same shape as its own `storage`.
  */
 export type MochiStorage = MochiSqliteStorage | MochiPostgresStorage;
 
