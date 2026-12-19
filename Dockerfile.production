@@ -4,7 +4,7 @@
 # so SSR + client bundles are baked at build time and no Svelte preprocessor
 # / devDeps are present at runtime.
 #
-# Base image is oven/bun:1.4.4-alpine for all stages (pure musl alpine,
+# Base image is oven/bun:1.5.0-alpine for all stages (pure musl alpine,
 # bun preinstalled, plays nicely with native bindings end-to-end). The
 # earlier frolvlad/alpine-glibc + copied-bun pattern caused the
 # @tailwindcss/oxide loader to hit a glibc compat shim on arm64.
@@ -18,7 +18,7 @@ ARG PORT=3333
 # Global scope (before the first FROM) so every stage's FROM can read it. Kept in
 # sync with the root Dockerfile's arg of the same name; build.yml passes it to
 # every matrix leg.
-ARG BUN_IMAGE=oven/bun:1.4.4-alpine
+ARG BUN_IMAGE=oven/bun:1.5.0-alpine
 
 FROM ${BUN_IMAGE} AS base
 WORKDIR /usr/src/app
@@ -52,14 +52,25 @@ RUN if [ "${WORKSPACE}" != "demos" ]; then \
                /temp/prod/node_modules/lightningcss* ; \
     fi
 
+# build-install stage — the same install with devDependencies kept, for the build
+# stage only: build-time add-ons are devDeps (the site's `minifier: 'oxc'` loads
+# oxc-minify), while the release stage still copies the prod-only `install` tree.
+FROM base AS build-install
+ARG WORKSPACE
+COPY package.json bun.lock /temp/dev/
+COPY packages /temp/dev/packages
+RUN cd /temp/dev && bun install --frozen-lockfile \
+        --filter ./packages/mochi --filter ./packages/docs \
+        --filter ./packages/shared --filter ./packages/${WORKSPACE}
+
 # build stage — prebuild SSR + client bundles for the target workspace.
 FROM base AS build
 ARG WORKSPACE
-COPY --from=install /temp/prod/node_modules node_modules
-COPY --from=install /temp/prod/packages/${WORKSPACE}/node_modules packages/${WORKSPACE}/node_modules
-COPY --from=install /temp/prod/packages/mochi/node_modules packages/mochi/node_modules
-COPY --from=install /temp/prod/packages/docs/node_modules packages/docs/node_modules
-COPY --from=install /temp/prod/packages/shared/node_modules packages/shared/node_modules
+COPY --from=build-install /temp/dev/node_modules node_modules
+COPY --from=build-install /temp/dev/packages/${WORKSPACE}/node_modules packages/${WORKSPACE}/node_modules
+COPY --from=build-install /temp/dev/packages/mochi/node_modules packages/mochi/node_modules
+COPY --from=build-install /temp/dev/packages/docs/node_modules packages/docs/node_modules
+COPY --from=build-install /temp/dev/packages/shared/node_modules packages/shared/node_modules
 COPY --from=install /temp/prod/package.json ./
 COPY packages/mochi packages/mochi
 COPY packages/docs packages/docs
