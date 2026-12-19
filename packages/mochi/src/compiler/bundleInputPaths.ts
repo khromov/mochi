@@ -3,8 +3,10 @@
  * list on the cleaned string, so the transform must be injective: two distinct build inputs collapsing to one label
  * both hides a real duplicate-dependency signal and crashes the keyed `{#each}` with `each_key_duplicate`.
  */
-import { SSR_ONLY_COMPONENT_NAMESPACE } from './serverOnlyComponents';
 import { toPosixPath } from '../utils/index';
+
+/** Virtual namespace holding `.server.svelte` stubs in the client graph. */
+export const SSR_ONLY_COMPONENT_NAMESPACE = 'mochi-ssr-only-component';
 
 /** Virtual namespace holding `.server.ts` / `.server.js` modules stripped out of the client graph. */
 export const SERVER_ONLY_MODULE_NAMESPACE = 'mochi-server-only';

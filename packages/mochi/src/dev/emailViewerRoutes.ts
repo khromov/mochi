@@ -1,4 +1,4 @@
-import type { ComponentRegistry } from '../compiler/ComponentRegistry';
+import type { RegistryCore } from '../runtime/registryCore';
 import { clearDevOutbox, getDevAttachment, getDevEmail, getDevEmails, type StoredEmail } from '../email/devOutbox';
 import { redirect } from '../runtime/forms';
 import { baseContentType, INLINE_SAFE_IMAGE_TYPES } from '../utils/inlineContentTypeSafety';
@@ -45,7 +45,7 @@ function toClientEmail(e: StoredEmail): StoredEmail {
 
 // A `__mochiPage` literal rather than `Mochi.page()`, since Mochi.ts already imports from this module and the helper
 // would close a circular import. Same dodge as `clientStatsRoutes.ts`.
-export function buildEmailViewerRoutes(registry: ComponentRegistry): Record<string, MochiPageConfig | MochiApiConfig> {
+export function buildEmailViewerRoutes(registry: RegistryCore): Record<string, MochiPageConfig | MochiApiConfig> {
   const path = `${registry.assetPrefix}/email`;
   const config: MochiPageConfig = {
     __mochiPage: true,

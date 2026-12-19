@@ -1,0 +1,137 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import path from 'node:path';
+import { appPath, embeddedFileResponse, embeddedPublicFiles, isEmbeddedFile, registerStandaloneBuild, runHealthcheck, setEmbeddedApp, type StandaloneBuild } from './standalone';
+
+const BYTES = new Uint8Array(Array.from({ length: 100 }, (_, i) => i));
+const file = new Blob([BYTES], { type: 'application/octet-stream' });
+
+function get(headers: Record<string, string> = {}, method = 'GET'): Request {
+  return new Request('http://localhost/media.bin', { method, headers });
+}
+
+const APP = {
+  files: {
+    'public/robots.txt': '/$bunfs/root/public/robots.txt',
+    'public/img/logo.png': '/$bunfs/root/public/img/logo.png',
+    'src/content/posts/a.md': '/$bunfs/root/src/content/posts/a.md',
+  },
+  publicDir: 'public' as string | null,
+};
+
+function build(): StandaloneBuild {
+  return { manifest: {} as StandaloneBuild['manifest'], ssrModules: {}, text: {}, files: { 'fonts/a.woff2': '/$bunfs/root/.mochi/fonts/a.woff2' } };
+}
+
+afterEach(() => {
+  registerStandaloneBuild(null);
+  setEmbeddedApp(null);
+});
+
+describe('embeddedFileResponse', () => {
+  test('a request without Range gets the whole file and advertises byte ranges', async () => {
+    const res = embeddedFileResponse(get(), file, { 'Content-Type': 'application/octet-stream' });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Accept-Ranges')).toBe('bytes');
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(BYTES);
+  });
+
+  test.each([
+    ['bytes=10-19', 10, 19],
+    ['bytes=90-', 90, 99],
+    ['bytes=-5', 95, 99],
+    ['bytes=95-200', 95, 99],
+  ])('%s answers 206 with that slice', async (range, start, end) => {
+    const res = embeddedFileResponse(get({ Range: range }), file, {});
+    expect(res.status).toBe(206);
+    expect(res.headers.get('Content-Range')).toBe(`bytes ${start}-${end}/100`);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(BYTES.slice(start, end + 1));
+  });
+
+  test('an unsatisfiable range answers 416 with the size', () => {
+    const res = embeddedFileResponse(get({ Range: 'bytes=500-600' }), file, {});
+    expect(res.status).toBe(416);
+    expect(res.headers.get('Content-Range')).toBe('bytes */100');
+  });
+
+  test.each([['bytes=abc'], ['items=0-5'], ['bytes=0-1,5-6']])('%s falls back to the whole file', (range) => {
+    const res = embeddedFileResponse(get({ Range: range }), file, {});
+    expect(res.status).toBe(200);
+  });
+
+  test('If-Range never matches, so a conditional range gets the whole file', () => {
+    expect(embeddedFileResponse(get({ Range: 'bytes=0-9', 'If-Range': '"x"' }), file, {}).status).toBe(200);
+  });
+
+  test('a POST ignores Range', () => {
+    expect(embeddedFileResponse(get({ Range: 'bytes=0-9' }, 'POST'), file, {}).status).toBe(200);
+  });
+});
+
+describe('appPath', () => {
+  test('outside a binary it resolves against the working directory', () => {
+    expect(appPath('src/content')).toBe(path.resolve('src/content'));
+  });
+
+  test('in a binary it maps embedded files and directories, and leaves the rest on disk', () => {
+    setEmbeddedApp(APP);
+    expect(appPath('public/robots.txt')).toBe('/$bunfs/root/public/robots.txt');
+    expect(appPath('./src/content/posts/a.md')).toBe('/$bunfs/root/src/content/posts/a.md');
+    expect(appPath('src/content/posts')).toBe('/$bunfs/root/src/content/posts');
+    expect(appPath('src/content/posts/')).toBe('/$bunfs/root/src/content/posts');
+    expect(appPath('src/content')).toBe('/$bunfs/root/src/content');
+    expect(appPath('.cache/images')).toBe(path.resolve('.cache/images'));
+    expect(appPath('../src/content')).toBe(path.resolve('../src/content'));
+  });
+});
+
+describe('embedded build lookups', () => {
+  test('isEmbeddedFile recognises out-dir artifacts and app files only', () => {
+    expect(isEmbeddedFile('/$bunfs/root/.mochi/fonts/a.woff2')).toBe(false);
+    registerStandaloneBuild(build());
+    setEmbeddedApp(APP);
+    expect(isEmbeddedFile('/$bunfs/root/.mochi/fonts/a.woff2')).toBe(true);
+    expect(isEmbeddedFile('/$bunfs/root/public/robots.txt')).toBe(true);
+    expect(isEmbeddedFile(path.resolve('public/robots.txt'))).toBe(false);
+  });
+
+  test('embeddedPublicFiles maps URL paths onto the embedded publicDir', () => {
+    setEmbeddedApp(APP);
+    expect(embeddedPublicFiles('./public')).toEqual(
+      new Map([
+        ['/robots.txt', '/$bunfs/root/public/robots.txt'],
+        ['/img/logo.png', '/$bunfs/root/public/img/logo.png'],
+      ]),
+    );
+    expect(() => embeddedPublicFiles('static')).toThrow('differs from the "public" this binary embedded');
+  });
+
+  test('a build that left publicDir on disk embeds no public table', () => {
+    setEmbeddedApp({ ...APP, publicDir: null });
+    expect(embeddedPublicFiles('public')).toBeNull();
+  });
+});
+
+describe('runHealthcheck', () => {
+  test('exits 0 on a 2xx, 1 on anything else or no server', async () => {
+    const server = Bun.serve({ port: 0, fetch: (req) => (new URL(req.url).pathname === '/health' ? Response.json({ ok: true }) : new Response('no', { status: 503 })) });
+    try {
+      expect(await runHealthcheck(`http://127.0.0.1:${server.port}/health`, undefined)).toBe(0);
+      expect(await runHealthcheck(`http://127.0.0.1:${server.port}/down`, undefined)).toBe(1);
+      const previous = process.env.PORT;
+      process.env.PORT = String(server.port);
+      try {
+        expect(await runHealthcheck(undefined, 1)).toBe(0);
+        expect(await runHealthcheck('/down', 1)).toBe(1);
+      } finally {
+        if (previous === undefined) {
+          delete process.env.PORT;
+        } else {
+          process.env.PORT = previous;
+        }
+      }
+    } finally {
+      await server.stop(true);
+    }
+    expect(await runHealthcheck(`http://127.0.0.1:${server.port}/health`, undefined)).toBe(1);
+  });
+});

@@ -3,6 +3,8 @@ import { parseArgs } from 'node:util';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { build } from './build';
+import { compile } from './compile';
+import { parseCompileFeatures } from './compileFeatures';
 import { closeAllQueueResources } from '../queue';
 import { extractServeOptions } from './extractServeOptions';
 import { resolveJsMinifier } from '../compiler/jsMinifier';
@@ -63,6 +65,22 @@ Options for "build":
                            \`minifier\`. \`oxc\` (experimental) needs the
                            optional \`oxc-minify\` package. Default: bun
   --dev                    Build with development: true.
+  --compile                After the build, compile the app into one executable
+                           that embeds the build, public/ and the entry's
+                           \`build.compile.assets\`, and boots from an empty
+                           directory. \`<binary> healthcheck [path|url]\` probes
+                           a running server (default /health on $PORT).
+  --outfile <path>         Executable path. Default: <out-dir>/server
+  --target <target>        Cross-compile, e.g. bun-linux-arm64. Default: this machine.
+  --aot                    Compile to machine code ahead of time (experimental).
+  --no-bytecode            Embed JavaScript instead of bytecode (ignored with --aot).
+  --no-trim                Keep the Bun APIs the app never calls.
+  --no-sourcemap           Leave out the embedded source map.
+  --asset <path>           Embed a project file or directory for appPath(); repeatable.
+                           Adds to the entry's \`build.compile.assets\`.
+  --exclude <features>     Leave features out of the binary, comma-separated:
+                           queues (also covers cron), email. Adds to the
+                           entry's \`build.compile.exclude\`.
 
 The build reads its config straight from the entry's \`Mochi.serve()\` call, so
 the prebuilt manifest stays single-sourced with the runtime.
@@ -156,7 +174,17 @@ async function main() {
       dev: { type: 'boolean' },
       force: { type: 'boolean', short: 'f' },
       validate: { type: 'boolean' },
+      compile: { type: 'boolean' },
+      outfile: { type: 'string' },
+      target: { type: 'string' },
+      aot: { type: 'boolean' },
+      bytecode: { type: 'boolean' },
+      trim: { type: 'boolean' },
+      sourcemap: { type: 'boolean' },
+      asset: { type: 'string', multiple: true },
+      exclude: { type: 'string', multiple: true },
     },
+    allowNegative: true,
   });
 
   if (values.help) {
@@ -261,6 +289,51 @@ async function main() {
     publicDir: values['public-dir'] ?? serveOptions?.publicDir,
     assetPrefix: values['asset-prefix'],
   });
+
+  if (values.compile) {
+    if (values.dev) {
+      process.stderr.write('[mochi] --compile builds a production binary; drop --dev.\n');
+      process.exit(1);
+    }
+    const compileConfig = serveOptions?.build?.compile;
+    try {
+      await compile({
+        entry: entryPath,
+        outDir: values['out-dir'] ?? './.mochi',
+        outfile: values.outfile,
+        target: values.target,
+        aot: values.aot,
+        bytecode: values.bytecode,
+        trim: values.trim,
+        sourcemap: values.sourcemap,
+        publicDir: compileConfig?.embedPublic === false ? null : (values['public-dir'] ?? serveOptions?.publicDir ?? './public'),
+        htmlShell: serveOptions?.htmlShell,
+        assets: [...(compileConfig?.assets ?? []), ...(values.asset ?? [])],
+        entrypoints: compileConfig?.entrypoints,
+        exclude: parseCompileFeatures(
+          [
+            ...(compileConfig?.exclude ?? []),
+            ...(values.exclude ?? []).flatMap((v) =>
+              v
+                .split(',')
+                .map((f) => f.trim())
+                .filter(Boolean),
+            ),
+          ],
+          '--exclude / build.compile.exclude',
+        ),
+        port: typeof serveOptions?.port === 'number' ? serveOptions.port : undefined,
+      });
+    } catch (err) {
+      process.stderr.write(`[mochi] ${err instanceof Error ? err.message : String(err)}\n`);
+      await closeAllQueueResources();
+      process.exit(1);
+    }
+  } else if (values.outfile || values.target || values.aot || values.asset || values.exclude) {
+    process.stderr.write('[mochi] --outfile, --target, --aot, --asset and --exclude only apply with --compile.\n');
+    await closeAllQueueResources();
+    process.exit(1);
+  }
 
   // Extracting serve options imports the user's entry for real; if anything started the queue runtime, its
   // maintenance timers keep the event loop alive and hang this one-shot build. Drain and exit.

@@ -6,6 +6,7 @@ import { logger } from '../utils/log';
 import { applyFilter } from '../extensions';
 import { addSecurityHeaders } from './security';
 import type { BunRouteValue } from '../types';
+import { embeddedFileResponse, embeddedPublicFiles, isEmbeddedFile } from './standalone';
 
 // `.well-known` is the IETF-standard discovery path (RFC 8615) used for
 // `security.txt`, ACME HTTP-01 challenges, etc., so it is served even though
@@ -68,7 +69,7 @@ export async function scanPublicDir(dir: string): Promise<Map<string, string>> {
  * `development` survives as filter context for extensions to branch on.
  */
 export async function resolvePublicFiles(opts: { publicDir: string; development: boolean }): Promise<Map<string, string>> {
-  const source = await scanPublicDir(opts.publicDir);
+  const source = embeddedPublicFiles(opts.publicDir) ?? (await scanPublicDir(opts.publicDir));
   return applyFilter('publicDir:scan', source, { publicDir: opts.publicDir, development: opts.development });
 }
 
@@ -99,6 +100,15 @@ export function registerPublicRoutes(
     // A guarded file becomes a handler route: static BunFile values can't run the check. The file re-checks existence so
     // a deletion 404s instead of surfacing Bun.file's lazy ENOENT as a 500.
     // An unguarded file stays static: a `Response` wrapping the `BunFile` keeps Bun's Range and conditional-GET handling.
+    if (isEmbeddedFile(diskPath)) {
+      const file = Bun.file(diskPath);
+      const headers = { ...securityHeaders, 'Content-Type': file.type };
+      routes[routeKey] = guard
+        ? async (req: Request, server: Server<undefined>): Promise<Response> =>
+            addSecurityHeaders(await guard(req, server, async () => embeddedFileResponse(req, file, headers)), securityHeaders)
+        : (req: Request): Response => embeddedFileResponse(req, file, headers);
+      continue;
+    }
     routes[routeKey] = guard
       ? async (req: Request, server: Server<undefined>): Promise<Response> => {
           const res = await guard(req, server, async () => {

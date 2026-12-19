@@ -65,6 +65,8 @@ export const mochiEvents = __mochi_pin_global__("__mochi_events__", () => __moch
 export { MochiCache } from "__MOCHI_CACHE__";
 // Request-scoped cache. Server-only (it hangs off the request context).
 export { requestCache, requestMemo, getRequestCache } from "__MOCHI_REQUEST_CACHE__";
+// Resolves files a compiled binary embeds; shares its table with the server runtime through a pinned global.
+export { appPath } from "__MOCHI_STANDALONE__";
 // Cache storage adapters — server-only (FileStorage/SqliteStorage/PostgresStorage touch fs/db).
 // isBlobRef/readBlobRef resolve the lazy blob references a
 // FileStorage-backed cache returns for binary fields.

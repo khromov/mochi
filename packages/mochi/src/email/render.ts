@@ -1,6 +1,6 @@
 // eslint-disable-next-line @typescript-eslint/triple-slash-reference
 /// <reference path="../css-inline-wasm.d.ts" />
-import type { ComponentRegistry } from '../compiler/ComponentRegistry';
+import type { RegistryCore } from '../runtime/registryCore';
 import { stripFontFaces } from '../compiler/cssFontAssets';
 import { relForDisplay } from '../utils';
 import { logger } from '../utils/log';
@@ -22,7 +22,7 @@ import { logger } from '../utils/log';
  * `@font-face` rules go the same way: most clients drop them, Gmail clips a message past ~102 kB, and the extracted
  * fonts an imported stylesheet points at are root-relative URLs no standalone document can resolve.
  */
-export async function renderEmailComponent(registry: ComponentRegistry, component: string, props?: Record<string, unknown>): Promise<string> {
+export async function renderEmailComponent(registry: RegistryCore, component: string, props?: Record<string, unknown>): Promise<string> {
   const result = await registry.renderStatic(component, props);
   const { css, dropped } = stripFontFaces(
     result.cssUrls
