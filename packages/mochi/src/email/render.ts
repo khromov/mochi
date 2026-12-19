@@ -1,3 +1,5 @@
+// eslint-disable-next-line @typescript-eslint/triple-slash-reference
+/// <reference path="../css-inline-wasm.d.ts" />
 import type { ComponentRegistry } from '../compiler/ComponentRegistry';
 import { stripFontFaces } from '../compiler/cssFontAssets';
 import { relForDisplay } from '../utils';
@@ -56,7 +58,9 @@ function loadCssInline(): Promise<typeof import('@css-inline/css-inline-wasm')> 
   if (!cssInlinePromise) {
     cssInlinePromise = (async () => {
       const mod = await import('@css-inline/css-inline-wasm');
-      const wasmBytes = await Bun.file(new URL(import.meta.resolve('@css-inline/css-inline-wasm/index_bg.wasm'))).arrayBuffer();
+      // A literal file import, not `import.meta.resolve()`, so a compiled binary embeds the module.
+      const { default: wasmPath } = await import('@css-inline/css-inline-wasm/index_bg.wasm', { with: { type: 'file' } });
+      const wasmBytes = await Bun.file(wasmPath).arrayBuffer();
       // wasm-bindgen deprecated the positional `initWasm(bytes)` form the shipped `.d.ts` still types, in favour of
       // this object form; the cast is needed because the object form isn't in those types.
       await mod.initWasm({ module_or_path: wasmBytes } as unknown as Parameters<typeof mod.initWasm>[0]);
