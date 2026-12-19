@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { tool } from 'tmcp/utils';
 import { MAX_MCP_BODY_BYTES, mcpServer, respondMcp } from './mcp';
 import { CHANGELOG_URL } from './changelog';
+import { pinGlobal } from 'mochi-framework';
 
 const CHANGELOG_BODY = '# Changelog\n\n## [0.8.0] mochi-framework\n\n### Features\n\n- something\n';
 const realFetch = globalThis.fetch;
@@ -208,7 +209,7 @@ describe('mcp resource bounds', () => {
 
   test('an unknown demo slug is not memoized', async () => {
     await getSection([{ type: 'demo', slug: 'no-such-demo-cache-probe' }]);
-    const cache = (globalThis as unknown as { __mochi_site_docs_cache__: { demoLlmsTxt: Map<string, unknown> } }).__mochi_site_docs_cache__;
+    const cache = pinGlobal<{ demoLlmsTxt: Map<string, unknown> } | undefined>('__mochi_site_docs_cache__', () => undefined)!;
     expect(cache.demoLlmsTxt.has('no-such-demo-cache-probe')).toBe(false);
   });
 

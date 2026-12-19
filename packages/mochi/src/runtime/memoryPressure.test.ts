@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { MemoryStorage } from '../cache/cache-storage';
 import { mochiEvents } from '../events';
+import { peekGlobal } from '../utils/globalState';
 import { installMemoryPressureHandler, removeMemoryPressureHandler, registerPressureResponder, respondToPressure, type PressureResponder } from './memoryPressure';
 
 afterEach(() => {
@@ -129,7 +130,7 @@ describe('respondToPressure', () => {
 // Registration is the only prune pass a cache gets on a healthy box, where the OS signal never fires.
 describe('registerPressureResponder', () => {
   test('drops collected responders instead of holding their refs forever', async () => {
-    const { responders } = (globalThis as unknown as Record<string, { responders: Set<WeakRef<PressureResponder>> }>)['__mochi_pressure_registry__']!;
+    const { responders } = peekGlobal<{ responders: Set<WeakRef<PressureResponder>> }>('__mochi_pressure_registry__')!;
     const churn = () => {
       for (let i = 0; i < 50; i++) {
         new MemoryStorage();

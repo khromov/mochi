@@ -113,7 +113,7 @@ const builtinTsPreprocessor: PreprocessorGroup = {
 const SRC_DIR = path.join(path.dirname(Bun.fileURLToPath(import.meta.url)), '..');
 
 /** Manifest schema version this runtime writes; see `MochiManifest.version` for the path families it implies. */
-const MANIFEST_VERSION = 4;
+const MANIFEST_VERSION = 5;
 
 // `.native` also canonicalises case on a case-insensitive disk, which the JS fallback does not.
 function realpathOrSelf(p: string): string {

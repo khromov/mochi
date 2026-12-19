@@ -7,7 +7,7 @@ import { afterAll, expect, test } from 'bun:test';
 
 const originalProto = Object.getPrototypeOf(globalThis);
 const clobber = document.createElement('p');
-clobber.id = '__mochi_loaded_css__';
+clobber.id = '__mochi_pins__';
 document.body.appendChild(clobber);
 // happy-dom has no DOM named access, so expose the element where the browser's WindowProperties object would.
 Object.setPrototypeOf(globalThis, Object.create(originalProto, { [clobber.id]: { value: clobber, writable: true, configurable: true } }));
@@ -23,7 +23,7 @@ afterAll(() => {
   Object.setPrototypeOf(globalThis, originalProto);
 });
 
-test('an element with the stylesheet tracker id neither strands the island nor makes it refetch', async () => {
+test('an element with the pin store id neither strands the island nor makes it refetch', async () => {
   const linked: HTMLLinkElement[] = [];
   document.head.appendChild = (<T extends Node>(node: T): T => {
     linked.push(node as unknown as HTMLLinkElement);
