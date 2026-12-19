@@ -137,6 +137,8 @@ One block per version: every breaking change, who it affects, and what to do abo
 - A module named `*.prerender.ts` or `*.prerender.js` now runs at build time and ships only its serialized exports, so one that exports a function fails the build. Rename the file if the suffix was incidental.
 - Every framework response now sends `X-Content-Type-Options: nosniff` and `Referrer-Policy: strict-origin-when-cross-origin`, unless the route or middleware already set the header, so a browser refuses a script or stylesheet served with a wrong or missing `Content-Type`. Fix the type where the route builds its response, or set `securityHeaders: { contentTypeOptions: false }` (`securityHeaders: false` drops both headers).
 - At most 8 remote image-source fetches now run at once per process, one host gets at most half of them, and `fetchTimeoutMs` now includes the wait for a slot, so a fetch that waits too long fails with `503`. Raise `image.maxConcurrentFetches` or `image.fetchTimeoutMs` if a cold burst from one image host slows down or gets 503s.
+- Production builds pass Svelte the project-relative path of each component, so scoped class names (`svelte-…`) change for components outside the project directory, including Mochi's own. Nothing to do unless such a class name was hard-coded.
+- A page links imported stylesheets in import order rather than in the order the build happened to load them. Check pages whose imported stylesheets override each other.
 
 ## Other
 
@@ -147,4 +149,6 @@ One block per version: every breaking change, who it affects, and what to do abo
 - `MochiServerStopEvent.reason` gained `'stop'`, and the `signal` on `mochi:shutdown` is now optional. Widen any exhaustive switch or non-optional read.
 - `mochi-framework update-skill` shows a diff and asks before overwriting a changed `SKILL.md`, and exits 1 when there is no terminal to ask at. Pass `--force` in scripts and CI.
 - `create-mochi` adds ESLint and Prettier to new projects by default. Pass `--no-eslint --no-prettier` to skip them.
+- `pinGlobal()` keeps every value in one `globalThis.__mochi_pins__` store, no longer one global per key. Read pinned values through `pinGlobal()`, not `globalThis[key]`.
+- The `mochi-framework` module augmentation no longer redeclares `getRequestContext`, `moduleRef`, `enhance` and `deserialize`; their types come from the package exports. Nothing to do unless a `declare module 'mochi-framework'` of your own merged with them.
 ```

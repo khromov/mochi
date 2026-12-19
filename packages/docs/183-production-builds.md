@@ -45,6 +45,18 @@ The manifest records a schema version, and the runtime loads only the exact vers
 
 </Callout>
 
+### Reproducible output
+
+<VersionNote since="0.10.0" message="Earlier versions hashed the absolute path of components outside the project into their class names." />
+
+The same sources build the same bytes wherever the checkout sits: `/_mochi` URLs, CSS and `manifest.json` match, including for framework and workspace components outside the project directory. A content-addressed CDN or a layer cache can rely on it.
+
+## Single executable
+
+<VersionNote since="0.10.0" message="build --compile ships in 0.10.0." />
+
+`mochi-framework build --compile` compiles the build, `public/` and your entry into one file that needs neither Bun nor `node_modules` where it runs. See [Compiling to an executable](/docs/compile/).
+
 ## Sub-path and static hosting
 
 Mochi writes absolute URLs for everything it owns: `/_mochi/client/…`, `/_mochi/css/…`, the island `component-url`, and the `import` specifiers inside the client chunks. To host under a sub-path such as `https://example.com/my-app/`, bake the prefix in at build time:

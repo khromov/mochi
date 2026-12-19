@@ -1,0 +1,61 @@
+---
+title: 'Compiling to an executable'
+slug: compile
+description: 'Ship a Mochi app as one executable file with mochi-framework build --compile.'
+---
+
+<script>
+  import Callout from './_components/Callout.svelte';
+  import VersionNote from './_components/VersionNote.svelte';
+</script>
+
+## Compiling to an executable
+
+<VersionNote since="0.10.0" message="build --compile ships in 0.10.0." />
+
+`mochi-framework build --compile` builds your app, then compiles it into one executable. The file embeds the build, `public/` and a file-based `htmlShell`, carries no Svelte compiler, and starts from an empty directory with no `node_modules`:
+
+```sh
+bunx mochi-framework build --compile
+PORT=3000 ./.mochi/server
+```
+
+Files your app reads at runtime are embedded when you list them in `build.compile.assets`. Read them, and anything under `public/`, through `appPath()`, which resolves to the embedded copy in a binary and to the working directory anywhere else. It works in `.svelte` files and Workers too:
+
+```ts
+// file: src/index.ts
+import { readdirSync } from 'node:fs';
+import { Mochi, appPath } from 'mochi-framework';
+
+await Mochi.serve({
+  build: { compile: { assets: ['src/posts'] } },
+  routes: {
+    '/blog/': Mochi.page('./src/Blog.svelte', {
+      serverProps: () => ({ posts: readdirSync(appPath('src/posts')) }),
+    }),
+  },
+});
+```
+
+The binary also answers `healthcheck`: it requests `/health` on `$PORT` and exits `0` on a 2xx, for images that have no shell or `curl`. Pass a path or a full URL to probe something else, e.g. `./server healthcheck /ready`.
+
+| Flag                   | Default         | Description                                                                                                                           |
+| ---------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `--outfile <path>`     | `.mochi/server` | Where to write the executable.                                                                                                        |
+| `--target <target>`    | this machine    | Cross-compile, e.g. `bun-linux-arm64`.                                                                                                |
+| `--aot`                | off             | Compile to machine code with Bun's experimental ahead-of-time compiler: faster start, less memory. Builds for the host platform only. |
+| `--no-bytecode`        | bytecode on     | Embed JavaScript instead of bytecode.                                                                                                 |
+| `--no-trim`            | trim on         | Keep the Bun APIs the app never calls.                                                                                                |
+| `--no-sourcemap`       | source map on   | Leave out the source map stack traces use.                                                                                            |
+| `--asset <path>`       | —               | Embed another project file or directory; repeatable.                                                                                  |
+| `--exclude <features>` | —               | Leave `queues` (and cron) or `email` out of the binary.                                                                               |
+
+`--exclude` drops bun-boss, or nodemailer and the CSS inliner, for a smaller binary. A binary without a feature fails at boot when the app configures it, and `Mochi.email()` or `queue.add()` throw naming the flag.
+
+<Callout type="warning">
+
+A compiled binary cannot compile. Development mode is refused, and a component the build did not reach (an email template outside `src/emails/`, say) fails when rendered. Embedded files are read-only, so keep caches and databases in the working directory.
+
+</Callout>
+
+For a container, see the [distroless template](/docs/docker/#distroless-image-from-a-compiled-binary).
