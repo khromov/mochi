@@ -25,7 +25,7 @@ import { CompileCache, compileFingerprint, createCompileCacheStats, type Compile
 import { mergeCompilerOptions } from './svelteConfig';
 import { backendId, resolveSvelteCompiler, type SvelteCompilerBackend } from './svelteCompilerBackend';
 import { applyFilter } from '../extensions';
-import { encodeSourcePath } from './manifestPaths';
+import { compilerFilename, encodeSourcePath } from './manifestPaths';
 import { buildServerOnlyStubModule, scanServerOnlyExports } from './serverOnlyScan';
 import { serverOnlyModuleGuard } from './serverOnlyModuleGuard';
 import { registerServerOnlyComponentStubs } from './serverOnlyComponents';
@@ -51,6 +51,10 @@ import { indexHydratables, MANIFEST_VERSION, RegistryCore, type FontSubsetFace }
 export { formatCompileErrors, type MochiCompileError } from './compileErrors';
 export { RegistryCore } from '../runtime/registryCore';
 export type { ComponentRegistryOptions, FontSubsetFace, RenderResult, StaticRenderResult } from '../runtime/registryCore';
+
+function sortedByKey<V>(table: Record<string, V>): Record<string, V> {
+  return Object.fromEntries(Object.entries(table).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
 
 // The `compile:preprocessors` filter is sync; only applying its preprocessors through Svelte's `preprocess()` is async.
 async function applyUserPreprocessors(source: string, filename: string, target: 'server' | 'client', development: boolean): Promise<string> {
@@ -181,7 +185,7 @@ function createMarkdownLoader(opts: {
       svelteSource,
       mergeCompilerOptions(opts.userCompilerOptions, {
         generate: opts.target,
-        filename: args.path,
+        filename: compilerFilename(args.path, opts.development),
         ...(opts.target === 'client' ? { dev: opts.development } : {}),
       }),
     );
@@ -458,7 +462,7 @@ export class ComponentRegistry extends RegistryCore {
             source,
             mergeCompilerOptions(userCompilerOptions, {
               generate: 'server',
-              filename: args.path,
+              filename: compilerFilename(args.path, development),
             }),
           );
           return { contents: js.code, loader: 'js' };
@@ -492,7 +496,7 @@ export class ComponentRegistry extends RegistryCore {
             preprocessResult.transformed,
             mergeCompilerOptions(userCompilerOptions, {
               generate: 'server',
-              filename: args.path,
+              filename: compilerFilename(args.path, development),
             }),
           );
           const cssTracked = isCssTracked(cssMarked, css);
@@ -710,6 +714,13 @@ export class ComponentRegistry extends RegistryCore {
         cssInputKeyByPath.set(path.resolve(key), key);
       }
     }
+    const importedCssByKey = new Map<string, string>();
+    for (const p of importedCssPaths) {
+      const cssKey = cssInputKeyByPath.get(path.resolve(p));
+      if (cssKey) {
+        importedCssByKey.set(cssKey, p);
+      }
+    }
 
     // Requests render between the per-entry imports below, so a flag is dropped before the new modules swap in and added
     // after: either way a stale module meets an always-linked stylesheet rather than a pruned one.
@@ -744,9 +755,10 @@ export class ComponentRegistry extends RegistryCore {
       // per-entry subset comes from the source-import walk.
       const entrySourceInputs = transitiveSourceInputs(entryToInputKey.get(filename)!);
       const entryCss = new Set<string>();
-      for (const p of importedCssPaths) {
-        const cssKey = cssInputKeyByPath.get(path.resolve(p));
-        if (cssKey && entrySourceInputs.has(cssKey)) {
+      // Walked in import-graph order, not plugin load order: the loads race, and the link order would follow them.
+      for (const key of entrySourceInputs) {
+        const p = importedCssByKey.get(key);
+        if (p) {
           attributedCss.add(p);
           entryCss.add(this.cssVariantFor(p, filename, entrySourceInputs, subsetRequests));
         }
@@ -1072,7 +1084,7 @@ export class ComponentRegistry extends RegistryCore {
             preprocessed,
             mergeCompilerOptions(userCompilerOptions, {
               generate: 'client',
-              filename: args.path,
+              filename: compilerFilename(args.path, development),
               dev: development,
             }),
           );
@@ -1941,14 +1953,38 @@ export class ComponentRegistry extends RegistryCore {
       manifest.entryImportedCss = Object.fromEntries([...this.entryImportedCss].map(([k, v]) => [encodeSourcePath(k), [...v].map((p) => encodeSourcePath(p))]));
     }
     if (this.trackedCss.size > 0) {
-      manifest.trackedCss = [...this.trackedCss.values()];
+      manifest.trackedCss = [...this.trackedCss.values()].sort();
     }
     if (this.islandCss.size > 0) {
-      manifest.islandCss = Object.fromEntries([...this.islandCss].map(([islandPath, paths]) => [encodeSourcePath(islandPath), [...paths].map((p) => encodeSourcePath(p))]));
+      manifest.islandCss = Object.fromEntries([...this.islandCss].map(([islandPath, paths]) => [encodeSourcePath(islandPath), [...paths].map((p) => encodeSourcePath(p)).sort()]));
     }
     if (this.serverIslandScriptFile) {
       manifest.serverIslandScript = relToOutDir(this.serverIslandScriptFile);
     }
+    // Map insertion order follows async compile and bundle order, which varies run to run; sorted, the same sources
+    // always produce the same manifest bytes. Arrays whose order is link order (`cssComponents`, `entryImportedCss`) stay as built.
+    for (const key of [
+      'componentEntryUrls',
+      'cssFileUrls',
+      'clientFiles',
+      'components',
+      'serverIslandPaths',
+      'serverIslandExports',
+      'localImageAssets',
+      'importedCssUrls',
+      'fontAssets',
+      'importCssAssets',
+      'importedCssFontPreloads',
+      'importedCssSubsets',
+      'entryImportedCss',
+      'islandCss',
+    ] as const) {
+      const table = manifest[key];
+      if (table) {
+        (manifest as unknown as Record<string, Record<string, unknown>>)[key] = sortedByKey(table as Record<string, unknown>);
+      }
+    }
+    manifest.stats?.outputs.sort((a, b) => b.size - a.size || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     return manifest;
   }
 }

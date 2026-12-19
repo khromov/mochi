@@ -9,6 +9,7 @@ import { renderMochiEnvClient } from './virtualModuleTemplate';
 import type { SvelteCompilerBackend } from './svelteCompilerBackend';
 import { CLIENT_BUILD_DEFINE } from './serverOnlyModuleGuard';
 import { toPosixPath } from '../utils';
+import { compilerFilename } from './manifestPaths';
 
 const SRC_DIR = path.resolve(import.meta.dir, '..');
 
@@ -58,7 +59,7 @@ export function registerSvelteModuleLoader(
       const transpiler = new Bun.Transpiler({ loader: 'ts' });
       source = transpiler.transformSync(source);
     }
-    const { js } = backend.compileModule(source, { ...options, filename: args.path });
+    const { js } = backend.compileModule(source, { ...options, filename: compilerFilename(args.path, options.dev === true) });
     onCompiled?.(args.path, original, js.code);
     return { contents: js.code, loader: 'js' };
   });
