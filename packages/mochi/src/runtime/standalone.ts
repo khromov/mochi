@@ -138,9 +138,8 @@ export function appPath(relPath: string): string {
     return path.resolve(relPath);
   }
   const key = toKey(relPath);
-  const file = app.files[key];
-  if (file !== undefined) {
-    return file;
+  if (Object.hasOwn(app.files, key)) {
+    return app.files[key]!;
   }
   state.dirs ??= embeddedDirs(app.files);
   const anchor = state.dirs.has(key) ? Object.entries(app.files).find(([rel]) => rel.startsWith(`${key}/`)) : undefined;
@@ -187,7 +186,8 @@ export function embeddedFileResponse(req: Request, file: Blob, headers: Record<s
     return new Response(file, { headers: base });
   }
   const parsed = parseRange(size, header);
-  if (parsed.type !== 'bytes' || parsed.code & 1 || parsed.ranges.length > 1 || (parsed.ranges.length === 0 && size === 0)) {
+  // A suffix range of an empty file is satisfiable yet empty, so it gets the whole file, as Bun serves one from disk.
+  if (parsed.type !== 'bytes' || parsed.code & 1 || parsed.ranges.length > 1 || (parsed.ranges.length === 0 && !(parsed.code & 2))) {
     return new Response(file, { headers: base });
   }
   if (parsed.ranges.length === 0) {
@@ -199,24 +199,25 @@ export function embeddedFileResponse(req: Request, file: Blob, headers: Record<s
 
 /**
  * Exit code for `<binary> healthcheck [path|url]`: 0 when the server answers 2xx, since distroless images have no
- * `curl`. A path is tried over HTTP and HTTPS on every port the server may have taken, as the entry decides which wins.
+ * `curl`. A path is tried over HTTP and HTTPS on each port the server may have taken, in Bun's order.
  */
 export async function runHealthcheck(target: string | undefined, buildPort: number | undefined): Promise<number> {
-  const ports = [...new Set([process.env.PORT, process.env.BUN_PORT, process.env.NODE_PORT, buildPort === undefined ? undefined : String(buildPort)].filter(Boolean))];
+  const ports = [...new Set([process.env.BUN_PORT, process.env.PORT, process.env.NODE_PORT, buildPort === undefined ? undefined : String(buildPort)].filter(Boolean))];
   const urls =
     target && URL.canParse(target)
       ? [target]
       : (ports.length > 0 ? ports : ['3000']).flatMap((port) => ['http', 'https'].map((scheme) => `${scheme}://127.0.0.1:${port}${target ?? '/health'}`));
   for (const url of urls) {
+    let res: Response;
     try {
       // The server's certificate names its public host, never 127.0.0.1.
-      const res = await fetch(url, { signal: AbortSignal.timeout(5_000), redirect: 'manual', tls: { rejectUnauthorized: false } });
-      if (res.status >= 200 && res.status < 300) {
-        return 0;
-      }
+      res = await fetch(url, { signal: AbortSignal.timeout(5_000), redirect: 'manual', tls: { rejectUnauthorized: false } });
     } catch {
-      // Nothing listening on this port; try the next.
+      // Nothing listening on this port, or it speaks the other scheme; try the next.
+      continue;
     }
+    // The first port that answers is the server's, so another process on a later one can't mask its failure.
+    return res.status >= 200 && res.status < 300 ? 0 : 1;
   }
   return 1;
 }

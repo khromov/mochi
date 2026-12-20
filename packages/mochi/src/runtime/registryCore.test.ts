@@ -104,5 +104,7 @@ describe('RegistryCore', () => {
       bootstrapUrl: null,
     } as unknown as MochiManifest;
     await expect(RegistryCore.fromStandalone({ manifest, ssrModules: {}, text: {}, files: {} })).rejects.toThrow('svelte-client/x.js, which the binary does not embed');
+    const inherited = { ...manifest, clientFiles: { '/_mochi/x.js': 'toString' } } as MochiManifest;
+    await expect(RegistryCore.fromStandalone({ manifest: inherited, ssrModules: {}, text: {}, files: {} })).rejects.toThrow('toString, which the binary does not embed');
   });
 });

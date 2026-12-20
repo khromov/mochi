@@ -72,6 +72,16 @@ describe('embeddedFileResponse', () => {
     expect(res.headers.get('Content-Range')).toBe('bytes */100');
   });
 
+  test.each([
+    ['bytes=0-0', 416],
+    ['bytes=500-600', 416],
+    ['bytes=-5', 200],
+  ])('%s on an empty file answers %i, as Bun does for one on disk', (range, status) => {
+    const res = embeddedFileResponse(get({ Range: range }), new Blob([]), {});
+    expect(res.status).toBe(status);
+    expect(res.headers.get('Content-Range')).toBe(status === 416 ? 'bytes */0' : null);
+  });
+
   test.each([['bytes=abc'], ['items=0-5'], ['bytes=0-1,5-6']])('%s falls back to the whole file', (range) => {
     const res = embeddedFileResponse(get({ Range: range }), file, {});
     expect(res.status).toBe(200);
@@ -121,6 +131,13 @@ describe('appPath', () => {
     expect(appPath('src/licenses/LICENSE')).toBe('/$bunfs/root/src/licenses/LICENSE.');
     expect(appPath('.cache/images')).toBe(path.resolve('.cache/images'));
     expect(appPath('../src/content')).toBe(path.resolve('../src/content'));
+  });
+
+  test('in a binary the project root and Object.prototype names stay on disk', () => {
+    setEmbeddedApp(APP);
+    for (const name of ['.', 'toString', 'constructor', '__proto__']) {
+      expect(appPath(name)).toBe(path.resolve(name));
+    }
   });
 });
 
@@ -215,5 +232,22 @@ test('runHealthcheck falls back to the build-time port when $PORT names another 
       process.env.PORT = previous;
     }
     await server.stop(true);
+  }
+});
+
+test('runHealthcheck fails when $PORT answers non-2xx, even if the build-time port answers 2xx', async () => {
+  const failing = Bun.serve({ port: 0, fetch: () => new Response('down', { status: 503 }) });
+  const healthy = Bun.serve({ port: 0, fetch: () => Response.json({ ok: true }) });
+  const previous = process.env.PORT;
+  process.env.PORT = String(failing.port);
+  try {
+    expect(await runHealthcheck(undefined, healthy.port)).toBe(1);
+  } finally {
+    if (previous === undefined) {
+      delete process.env.PORT;
+    } else {
+      process.env.PORT = previous;
+    }
+    await Promise.all([failing.stop(true), healthy.stop(true)]);
   }
 });

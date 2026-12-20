@@ -878,7 +878,7 @@ export class RegistryCore {
   ): Promise<T> {
     const where = 'the embedded manifest';
     const pick = <V>(table: Record<string, V>, p: string): V => {
-      const value = table[p];
+      const value = Object.hasOwn(table, p) ? table[p] : undefined;
       if (value === undefined) {
         throw new Error(`[mochi] ${where} names ${p}, which the binary does not embed. Rebuild with \`mochi-framework build --compile\`.`);
       }
