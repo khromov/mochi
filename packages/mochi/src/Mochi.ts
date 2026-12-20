@@ -1619,7 +1619,7 @@ export class Mochi {
                   return finish(new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }));
                 }
                 const etag = embeddedEtag(embeddedPath);
-                return finish(embeddedFileResponse(req, Bun.file(embeddedPath), { 'Content-Type': Bun.file(embeddedKey).type, ...(etag ? { ETag: etag } : {}) }));
+                return finish(embeddedFileResponse(req, Bun.file(appPath(embeddedKey)), { 'Content-Type': Bun.file(embeddedKey).type, ...(etag ? { ETag: etag } : {}) }));
               }
               const resolvedPath = sourcePath(filePath);
               let realPath: string;

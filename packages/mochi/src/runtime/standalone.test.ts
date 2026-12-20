@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import path from 'node:path';
 import {
   appPath,
@@ -14,6 +14,7 @@ import {
   setEmbeddedApp,
   type StandaloneBuild,
 } from './standalone';
+import { logger } from '../utils/log';
 
 const BYTES = new Uint8Array(Array.from({ length: 100 }, (_, i) => i));
 const file = new Blob([BYTES], { type: 'application/octet-stream' });
@@ -186,6 +187,44 @@ describe('embedded build lookups', () => {
     expect(embeddedShellPath()).toBeNull();
     setEmbeddedApp(APP);
     expect(embeddedShellPath()).toBe('/$bunfs/root/src/shell.html');
+  });
+
+  test('a Windows binary matches its forward-slash table in either separator form and any case', () => {
+    const files = { 'src/content/note.txt': 'B:/~BUN/root/src/content/note.txt', 'public/robots.txt': 'B:/~BUN/root/public/robots.txt' };
+    setEmbeddedApp({ ...APP, files, etags: { 'B:/~BUN/root/src/content/note.txt': '"n"' } }, true);
+    const resolved = path.win32.resolve('B:/~BUN/root/src/content/note.txt');
+    const joined = path.win32.join(path.win32.normalize('B:/~BUN/root/src/content'), 'note.txt');
+    expect(resolved).toBe('B:\\~BUN\\root\\src\\content\\note.txt');
+    for (const p of ['B:/~BUN/root/src/content/note.txt', resolved, joined, 'b:\\~bun\\root\\SRC\\content\\note.txt', 'B:/~BUN/root/src/x/../content/note.txt']) {
+      expect(embeddedAppKey(p)).toBe('src/content/note.txt');
+      expect(embeddedEtag(p)).toBe('"n"');
+      expect(isEmbeddedFile(p)).toBe(true);
+    }
+    expect(embeddedAppKey('B:\\~BUN\\root\\src\\content\\other.txt')).toBeNull();
+    expect(isEmbeddedFile('C:\\app\\src\\content\\note.txt')).toBe(false);
+  });
+
+  test('a Windows binary hands out appPath() in the backslash form path.resolve() gives there', () => {
+    setEmbeddedApp({ ...APP, files: { 'src/content/posts/a.md': 'B:/~BUN/root/src/content/posts/a.md' } }, true);
+    expect(appPath('src/content/posts/a.md')).toBe('B:\\~BUN\\root\\src\\content\\posts\\a.md');
+    expect(appPath('src\\content')).toBe('B:\\~BUN\\root\\src\\content');
+    expect(embeddedAppKey(path.win32.join(appPath('src/content'), 'posts', 'a.md'))).toBe('src/content/posts/a.md');
+  });
+
+  test('a Windows binary finds a mis-cased appPath() and warns once with the right casing', () => {
+    const warn = spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      setEmbeddedApp({ ...APP, files: { 'src/content/note.txt': 'B:/~BUN/root/src/content/note.txt' } }, true);
+      expect(appPath('SRC/Content/Note.txt')).toBe('B:\\~BUN\\root\\src\\content\\note.txt');
+      expect(appPath('SRC/Content/Note.txt')).toBe('B:\\~BUN\\root\\src\\content\\note.txt');
+      expect(appPath('Src/Content')).toBe('B:\\~BUN\\root\\src\\content');
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(String(warn.mock.calls[0]![0])).toContain('"src/content/note.txt"');
+      setEmbeddedApp({ ...APP, files: { 'src/content/note.txt': '/$bunfs/root/src/content/note.txt' } });
+      expect(appPath('SRC/Content/Note.txt')).toBe(path.resolve('SRC/Content/Note.txt'));
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   test('a build that left publicDir on disk embeds no public table', () => {

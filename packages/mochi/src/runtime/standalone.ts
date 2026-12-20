@@ -29,15 +29,21 @@ type EmbeddedApp = NonNullable<typeof EMBEDDED_APP>;
 const state = pinGlobal<{
   current: StandaloneBuild | null;
   app: EmbeddedApp | null;
+  windows: boolean;
   dirs: Set<string> | null;
   embedded: Set<string> | null;
   keys: Map<string, string> | null;
+  folded: Map<string, string> | null;
+  warned: Set<string>;
 }>('__mochi_standalone_build__', () => ({
   current: null,
   app: EMBEDDED_APP,
+  windows: process.platform === 'win32',
   dirs: null,
   embedded: null,
   keys: null,
+  folded: null,
+  warned: new Set(),
 }));
 
 export function registerStandaloneBuild(build: StandaloneBuild | null): void {
@@ -45,12 +51,15 @@ export function registerStandaloneBuild(build: StandaloneBuild | null): void {
   state.embedded = null;
 }
 
-/** Stands in for the table `build --compile` writes into `embeddedApp.ts`, for tests. */
-export function setEmbeddedApp(app: EmbeddedApp | null): void {
+/** Stands in for the table `build --compile` writes into `embeddedApp.ts`, for tests; `windows` is the binary's platform. */
+export function setEmbeddedApp(app: EmbeddedApp | null, windows = false): void {
   state.app = app;
+  state.windows = windows;
   state.dirs = null;
   state.embedded = null;
   state.keys = null;
+  state.folded = null;
+  state.warned.clear();
 }
 
 /** The embedded build when this process is a binary from `mochi-framework build --compile`, else `null`. */
@@ -66,6 +75,12 @@ function toKey(relPath: string): string {
   return key;
 }
 
+/** One spelling per embedded path: Bun hands out `B:/~BUN/root/…` on Windows, where `path` turns it into backslashes. */
+function lookupKey(filePath: string): string {
+  const key = path.posix.normalize(filePath.replaceAll('\\', '/'));
+  return state.windows ? key.toLowerCase() : key;
+}
+
 /** The `htmlShell` file the binary embeds, whatever path the running entry spells it with; `null` outside a binary. */
 export function embeddedShellPath(): string | null {
   const app = (state.app ??= EMBEDDED_APP);
@@ -74,8 +89,8 @@ export function embeddedShellPath(): string | null {
 
 /** The build-time ETag of an embedded app file, for conditional requests Bun doesn't answer for embedded files. */
 export function embeddedEtag(filePath: string): string | undefined {
-  state.app ??= EMBEDDED_APP;
-  return state.app?.etags?.[filePath];
+  const key = embeddedAppKey(filePath);
+  return key === null ? undefined : state.app!.etags?.[state.app!.files[key]!];
 }
 
 /** Whether `filePath` is one the binary embeds, which Bun serves without Range support. */
@@ -84,8 +99,8 @@ export function isEmbeddedFile(filePath: string): boolean {
   if (!state.current && !state.app) {
     return false;
   }
-  state.embedded ??= new Set([...Object.values(state.current?.files ?? {}), ...Object.values(state.app?.files ?? {})]);
-  return state.embedded.has(filePath);
+  state.embedded ??= new Set([...Object.values(state.current?.files ?? {}), ...Object.values(state.app?.files ?? {})].map(lookupKey));
+  return state.embedded.has(lookupKey(filePath));
 }
 
 /** URL path → embedded file for the `publicDir` the build embedded, or `null` when the build left it on disk. */
@@ -121,8 +136,8 @@ export function embeddedAppKey(filePath: string): string | null {
   if (!app) {
     return null;
   }
-  state.keys ??= new Map(Object.entries(app.files).map(([rel, embedded]) => [embedded, rel]));
-  return state.keys.get(filePath) ?? null;
+  state.keys ??= new Map(Object.entries(app.files).map(([rel, embedded]) => [lookupKey(embedded), rel]));
+  return state.keys.get(lookupKey(filePath)) ?? null;
 }
 
 /**
@@ -138,21 +153,45 @@ export function appPath(relPath: string): string {
     return path.resolve(relPath);
   }
   const key = toKey(relPath);
+  const embedded = embeddedPath(app, key) ?? (state.windows ? caseInsensitiveEmbeddedPath(app, key) : null);
+  if (embedded === null) {
+    return path.resolve(relPath);
+  }
+  // The form `path.resolve()` and `import.meta.dir` produce on Windows, so the result compares equal to theirs.
+  return state.windows ? path.win32.normalize(embedded) : embedded;
+}
+
+function embeddedPath(app: EmbeddedApp, key: string): string | null {
   if (Object.hasOwn(app.files, key)) {
     return app.files[key]!;
   }
   state.dirs ??= embeddedDirs(app.files);
   const anchor = state.dirs.has(key) ? Object.entries(app.files).find(([rel]) => rel.startsWith(`${key}/`)) : undefined;
-  if (anchor) {
-    const [rel, embedded] = anchor;
-    // Climbed by segment, not by length: an embedded file without an extension gains a trailing dot.
-    let dir = embedded;
-    for (let depth = rel.split('/').length - key.split('/').length; depth > 0; depth--) {
-      dir = path.dirname(dir);
-    }
-    return dir;
+  if (!anchor) {
+    return null;
   }
-  return path.resolve(relPath);
+  const [rel, embedded] = anchor;
+  // Climbed by segment, not by length: an embedded file without an extension gains a trailing dot.
+  let dir = embedded;
+  for (let depth = rel.split('/').length - key.split('/').length; depth > 0; depth--) {
+    dir = path.dirname(dir);
+  }
+  return dir;
+}
+
+/** Windows finds `SRC/Note.txt` on disk as `src/note.txt`, so its binary does too rather than failing only there. */
+function caseInsensitiveEmbeddedPath(app: EmbeddedApp, key: string): string | null {
+  state.dirs ??= embeddedDirs(app.files);
+  state.folded ??= new Map([...Object.keys(app.files), ...state.dirs].map((rel) => [rel.toLowerCase(), rel]));
+  const actual = state.folded.get(key.toLowerCase());
+  if (actual === undefined) {
+    return null;
+  }
+  if (!state.warned.has(key)) {
+    state.warned.add(key);
+    logger.warn(`appPath(${JSON.stringify(key)}) matched the embedded "${actual}" only by ignoring case; spell it "${actual}", which Linux and macOS require.`);
+  }
+  return embeddedPath(app, actual);
 }
 
 function embeddedDirs(files: Readonly<Record<string, string>>): Set<string> {
