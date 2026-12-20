@@ -157,10 +157,11 @@ describe('specifierFrom', () => {
 });
 
 describe('resolveOutfile', () => {
-  test('adds .exe for a Windows target unless the name already ends in it, in any case', () => {
+  test('adds .exe for a Windows target, and lowercases one the name already ends in, which Bun would otherwise double', () => {
     expect(resolveOutfile(undefined, root, true)).toBe(path.join(root, 'server.exe'));
     expect(resolveOutfile(path.join(root, 'server'), root, true)).toBe(path.join(root, 'server.exe'));
-    expect(resolveOutfile(path.join(root, 'server.EXE'), root, true)).toBe(path.join(root, 'server.EXE'));
+    expect(resolveOutfile(path.join(root, 'server.EXE'), root, true)).toBe(path.join(root, 'server.exe'));
+    expect(resolveOutfile(path.join(root, 'Server.Exe'), root, true)).toBe(path.join(root, 'Server.exe'));
     expect(resolveOutfile(path.join(root, 'server.exe'), root, true)).toBe(path.join(root, 'server.exe'));
   });
 

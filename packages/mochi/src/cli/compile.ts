@@ -310,7 +310,11 @@ function isWindowsTarget(target: string | undefined): boolean {
 
 export function resolveOutfile(outfile: string | undefined, outDir: string, windows: boolean): string {
   const resolved = path.resolve(outfile ?? path.join(outDir, 'server'));
-  return windows && path.extname(resolved).toLowerCase() !== '.exe' ? `${resolved}.exe` : resolved;
+  if (!windows) {
+    return resolved;
+  }
+  // Bun appends `.exe` to any other spelling, `server.EXE` included, and Windows finds the lowercase one either way.
+  return path.extname(resolved).toLowerCase() === '.exe' ? `${resolved.slice(0, -'.exe'.length)}.exe` : `${resolved}.exe`;
 }
 
 interface CompileModes {
