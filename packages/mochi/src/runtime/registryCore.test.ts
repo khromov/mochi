@@ -30,10 +30,13 @@ afterAll(() => {
 describe('RegistryCore', () => {
   // A manifest-restored registry becomes a ComponentRegistry in place on a miss, which is only sound while the subclass
   // adds methods and no instance state.
-  test('ComponentRegistry declares no instance fields of its own', () => {
+  test('ComponentRegistry declares no instance fields of its own', async () => {
     const core = Object.keys(new RegistryCore({ development: false, outDir: path.join(root, '.mochi-core') })).sort();
     const full = Object.keys(new ComponentRegistry({ development: false, outDir: path.join(root, '.mochi-core') })).sort();
     expect(full).toEqual(core);
+    // `#private` members are invisible to `Object.keys`, and a swapped-in object lacks their brand.
+    const source = await Bun.file(path.join(import.meta.dir, '..', 'compiler', 'ComponentRegistry.ts')).text();
+    expect(source).not.toMatch(/^\s+(?:async\s+|get\s+|set\s+|\*\s*)?#\w+/m);
   });
 
   test('a miss loads the compiler and upgrades the registry in place', async () => {
