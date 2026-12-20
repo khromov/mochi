@@ -54,7 +54,7 @@ The binary also answers `healthcheck`: it requests `/health` on `$PORT` (or `BUN
 
 <Callout type="warning">
 
-A compiled binary cannot compile. Development mode is refused, `process.env.NODE_ENV` reads `production`, and a component the build did not reach (an email template outside `src/emails/`, say) fails when rendered. Embedded files are read-only, so keep caches and databases in the working directory, and `staticDirs` are served from disk. An embedded file without an extension is listed with a trailing dot, so open it through `appPath(file)` rather than a directory listing.
+A compiled binary has no Svelte compiler, so it serves only what `build --compile` built. It refuses to start in development mode, and rendering a component the build didn't reach (an email template outside `src/emails/`, say) throws. `process.env.NODE_ENV` reads `production`. Embedded files are read-only, so keep caches and databases in the working directory, and `staticDirs` are served from disk. An embedded file without an extension is listed with a trailing dot, so open it through `appPath(file)` rather than a directory listing.
 
 </Callout>
 
