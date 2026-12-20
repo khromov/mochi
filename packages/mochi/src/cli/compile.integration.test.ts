@@ -174,6 +174,22 @@ function exerciseBinary(mode: CompileMode): void {
       expect(await (await fetch(`${running.base}/migrated`)).json()).toEqual([{ name: 'migrated' }]);
     });
 
+    test("applies the framework's internal migrations to the app's database at boot and to another before first use", async () => {
+      const internal = [{ name: 'mochi_cache' }, { name: 'mochi_captcha_nonces' }];
+      expect(await (await fetch(`${running.base}/framework-tables`)).json()).toEqual({
+        cached: ['app', 'other'],
+        app: { internal, tables: [...internal, { name: 'mochi_migrations' }, { name: 'mochi_migrations_internal' }] },
+        other: { internal, tables: [...internal, { name: 'mochi_migrations_internal' }] },
+      });
+    });
+
+    test("carries the framework's migrations inline rather than a path to them on the build machine", async () => {
+      const bytes = Buffer.from(await Bun.file(running.binary).arrayBuffer());
+      const dir = path.join(PKG_ROOT, 'src', 'migrations');
+      expect([bytes.includes(dir), bytes.includes(dir.replaceAll('\\', '/'))]).toEqual([false, false]);
+      expect(bytes.includes('CREATE TABLE mochi_captcha_nonces (')).toBe(true);
+    });
+
     test('a Worker entry point reads embedded files through appPath()', async () => {
       expect(await (await fetch(`${running.base}/worker-note`)).json()).toEqual({ note: 'Embedded note' });
     });
@@ -247,6 +263,7 @@ const PARITY_REQUESTS: ParityRequest[] = [
   { path: '/mail' },
   { path: '/meta-mail' },
   { path: '/migrated' },
+  { path: '/framework-tables' },
   { path: '/worker-note' },
   { path: '/meta-worker' },
   { path: '/note-text' },

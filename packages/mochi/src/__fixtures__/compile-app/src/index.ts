@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
-import { Mochi, MochiHttpError, appPath, fail, redirect, success } from 'mochi-framework';
+import { Mochi, MochiCache, MochiHttpError, SqlStorage, appPath, fail, redirect, success } from 'mochi-framework';
 import noteText from './content/note.txt' with { type: 'text' };
 
 let lastHtml = '';
@@ -9,6 +9,20 @@ const homeProps = async () => ({
   note: (await Bun.file(appPath('src/content/note.txt')).text()).trim(),
   posts: readdirSync(appPath('src/content/posts')).sort(),
 });
+const frameworkTables = (file: string) => {
+  const db = new Database(file, { readonly: true });
+  try {
+    return {
+      internal: db.query('SELECT name FROM mochi_migrations_internal ORDER BY id').all(),
+      tables: db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'mochi%' ORDER BY name").all(),
+    };
+  } finally {
+    db.close();
+  }
+};
+const appCache = new MochiCache({ storage: new SqlStorage({ namespace: 'fixture' }) });
+// Another database gets the framework's tables on first use rather than at boot.
+const otherCache = new MochiCache({ storage: new SqlStorage({ storage: { type: 'sqlite', path: '.db/other.sqlite' }, namespace: 'fixture' }) });
 const workerNote = (worker: Worker) =>
   new Promise<Response>((resolve) => {
     worker.onmessage = (event: MessageEvent<string>) => {
@@ -58,6 +72,13 @@ const server = await Mochi.serve({
       return Response.json({ html: lastHtml });
     }),
     '/migrated': Mochi.api(() => Response.json(new Database('.db/app.sqlite', { readonly: true }).query('SELECT name FROM notes').all())),
+    '/framework-tables': Mochi.api(async () =>
+      Response.json({
+        cached: [await appCache.fetch('k', () => 'app'), await otherCache.fetch('k', () => 'other')],
+        app: frameworkTables('.db/app.sqlite'),
+        other: frameworkTables('.db/other.sqlite'),
+      }),
+    ),
     '/worker-note': Mochi.api(() => workerNote(new Worker('./src/worker.ts'))),
     '/form/': Mochi.page('./src/Form.svelte', {
       actions: {
