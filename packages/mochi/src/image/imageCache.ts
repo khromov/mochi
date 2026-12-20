@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto';
-import type { CacheStatus, Storage } from '../cache/cache';
+import { existsSync } from 'node:fs';
+import type { CacheStatus, Storage, SweepOptions, SweepResult } from '../cache/cache';
 import { MochiCache } from '../cache/cache';
-import { FileStorage, isBlobRef, readBlobRef, type BlobRef } from '../cache/cache-storage';
+import { FileStorage, isBlobRef, readBlobRef, type BlobRef, type FileStorageOptions } from '../cache/cache-storage';
 import { mochiEvents, type MochiImageDeleteReason } from '../events';
+import { relForDisplay } from '../utils';
+import { logger } from '../utils/log';
 import type { ImageFormat, ResolvedImageSize } from './types';
 
 // For the shared full-size original entry, `width`/`height` are 0 and `format`
@@ -137,6 +140,73 @@ function pathForKey(storage: Storage, key: string): string {
 }
 
 /**
+ * Defers {@link FileStorage}'s eager mkdir to the first write, so an app that transforms no image creates no cache
+ * directory, and one that can't be created (a read-only root filesystem) serves images uncached instead of failing.
+ */
+class LazyFileStorage implements Storage {
+  private inner: FileStorage | undefined;
+  private warned = false;
+
+  constructor(private readonly options: FileStorageOptions) {}
+
+  // Reads open a directory a previous run left behind, without creating one.
+  private existing(): FileStorage | undefined {
+    if (!this.inner && existsSync(this.options.directory)) {
+      this.inner = new FileStorage(this.options);
+    }
+    return this.inner;
+  }
+
+  async getItem(key: string): Promise<unknown> {
+    return (await this.existing()?.getItem(key)) ?? null;
+  }
+
+  async setItem(key: string, value: unknown): Promise<void> {
+    try {
+      this.inner ??= new FileStorage(this.options);
+      await this.inner.setItem(key, value);
+    } catch (error) {
+      if (!this.warned) {
+        this.warned = true;
+        logger.warn(`Image cache directory ${relForDisplay(this.options.directory)} is not writable, so images are served uncached: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      // A directory that exists but rejects the write still surfaces as `cache:error` through the cache.
+      if (this.inner) {
+        throw error;
+      }
+    }
+  }
+
+  async removeItem(key: string): Promise<void> {
+    await this.existing()?.removeItem(key);
+  }
+
+  async clear(): Promise<void> {
+    await this.existing()?.clear();
+  }
+
+  async sweep(now?: number, options?: SweepOptions): Promise<SweepResult> {
+    return (await this.existing()?.sweep(now, options)) ?? { removed: 0 };
+  }
+
+  async count(): Promise<number> {
+    return (await this.existing()?.count()) ?? 0;
+  }
+
+  async keys(): Promise<string[]> {
+    return (await this.existing()?.keys()) ?? [];
+  }
+
+  dispose(): void {
+    this.inner?.dispose();
+  }
+
+  pathForKey(key: string): string {
+    return this.inner?.pathForKey(key) ?? key;
+  }
+}
+
+/**
  * Image cache backed by {@link MochiCache} over {@link FileStorage}. Originals, resized variants, and blur placeholders
  * are each an entry under the `MochiImage:Original:` / `MochiImage:Variant:` / `MochiImage:Placeholder:` key convention,
  * taking their SWR window, request coalescing, and binary persistence from the shared cache primitives.
@@ -164,7 +234,7 @@ export class ImageCache {
     // A caller-supplied `storage` keeps its own eviction policy, and driving it from here puts every backend on that one
     // schedule. `offloadBinary` is on because image bytes are the large-binary case blob offloading exists for.
     // `timeToEvict: 0` (never serve from cache) stays valid for images, while FileStorage itself refuses a zero maxAge.
-    this.storage = options.storage ?? new FileStorage({ directory: options.cacheDir, maxAge: Math.max(options.maxTimeToLive, 1), purgeInterval: 0, offloadBinary: true });
+    this.storage = options.storage ?? new LazyFileStorage({ directory: options.cacheDir, maxAge: Math.max(options.maxTimeToLive, 1), purgeInterval: 0, offloadBinary: true });
     // A regen (fetch upstream → decode → resize) holds the per-key coalescing lock only briefly, so a 60s timeout makes
     // a hung upstream fail fast instead of parking every waiter until the far larger default. The cache dir is shared
     // across load-balanced processes, so `crossProcessInflight` lets an advisory marker — leased to that same 60s — save

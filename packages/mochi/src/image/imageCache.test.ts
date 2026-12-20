@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Storage } from '../cache/cache';
@@ -8,6 +8,7 @@ import { mochiEvents } from '../events';
 import type { MochiImageDeleteEvent, MochiImageStoreEvent } from '../events';
 import { ImageCache, originalId, variantId, type ImageCacheOptions, type RegenResult } from './imageCache';
 import type { ResolvedImageSize } from './types';
+import { logger } from '../utils/log';
 
 const dirs: string[] = [];
 function tmp(): string {
@@ -560,6 +561,63 @@ describe('ImageCache lifecycle events', () => {
     const placeholders = stores.filter((s) => s.kind === 'placeholder');
     expect(placeholders).toHaveLength(1);
     expect(placeholders[0]).toMatchObject({ kind: 'placeholder', src: SRC, contentType: '', format: '' });
+  });
+});
+
+describe('ImageCache default disk storage', () => {
+  test('creates no cache directory until an entry is stored', async () => {
+    const cacheDir = join(tmp(), 'image-cache');
+    const cache = makeCache({ cacheDir });
+
+    expect(await cache.getPlaceholder(SRC)).toBeNull();
+    expect(await cache.variantDimensions(SRC, ID)).toBeNull();
+    expect(await cache.keys()).toEqual([]);
+    expect(await cache.count()).toBe(0);
+    await cache.sweep();
+    await cache.invalidateOriginal(SRC, true);
+    await cache.clearAll();
+    expect(existsSync(cacheDir)).toBe(false);
+
+    await cache.getOriginal(SRC, origFn([1, 2, 3]));
+    expect(existsSync(cacheDir)).toBe(true);
+  });
+
+  test('reads a directory a previous instance left behind', async () => {
+    const cacheDir = join(tmp(), 'image-cache');
+    await makeCache({ cacheDir }).getOriginal(SRC, origFn([1, 2, 3]));
+
+    const counter = { n: 0 };
+    const reread = await makeCache({ cacheDir }).getOriginal(SRC, origFn([4], 'image/jpeg', counter));
+    expect(reread.status).toBe('fresh');
+    expect(Array.from(reread.entry.bytes)).toEqual([1, 2, 3]);
+    expect(counter.n).toBe(0);
+  });
+
+  test('an uncreatable cache directory serves every image uncached and warns once', async () => {
+    const file = join(tmp(), 'not-a-dir');
+    writeFileSync(file, '');
+    const warn = spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      const cache = makeCache({ cacheDir: join(file, 'image-cache') });
+      const counter = { n: 0 };
+
+      for (let i = 0; i < 2; i++) {
+        const original = await cache.getOriginal(SRC, origFn([1, 2, 3], 'image/jpeg', counter));
+        expect(original.status).toBe('miss');
+        expect(Array.from(original.entry.bytes)).toEqual([1, 2, 3]);
+      }
+      expect(counter.n).toBe(2);
+
+      const variant = await cache.getVariant(SRC, ID, regen(cache, [9, 9]));
+      expect(Array.from(variant.entry.bytes)).toEqual([9, 9]);
+      await cache.setPlaceholder(SRC, 'data:image/png;base64,AAAA', 0);
+      expect(await cache.getPlaceholder(SRC)).toBeNull();
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]?.[0])).toContain('served uncached');
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 
