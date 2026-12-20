@@ -37,7 +37,7 @@ await Mochi.serve({
 });
 ```
 
-The binary also answers `healthcheck`: it requests your app's `/health` route over HTTP or HTTPS on `$PORT` (or `BUN_PORT`, `NODE_PORT`, or the port the entry passed at build time) and exits `0` on a 2xx, for images that have no shell or `curl`. Pass a path or a full URL to probe something else, e.g. `./server healthcheck /ready`.
+The binary also answers `healthcheck`, for images that have no shell or `curl`. It requests your app's `/health` route over HTTP or HTTPS on `BUN_PORT`, `PORT`, `NODE_PORT` and the port the entry passed at build time, in that order, and exits `0` when the first port that answers returns a 2xx. Pass a path or a full URL to probe something else, e.g. `./server healthcheck /ready`.
 
 | Flag                   | Default         | Description                                                                                                |
 | ---------------------- | --------------- | ---------------------------------------------------------------------------------------------------------- |
