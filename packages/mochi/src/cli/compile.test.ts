@@ -1,7 +1,10 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { compile, expandAssets, manifestArtifacts, renderEmbeddedApp, renderStandaloneEntry } from './compile';
+import { compile, compilePlugin, expandAssets, manifestArtifacts, renderEmbeddedApp, renderStandaloneEntry, resolveOutfile, specifierFrom } from './compile';
+import { js } from './jsTemplate';
+import { logger } from '../utils/log';
+import { relForDisplay } from '../utils';
 import { featureDefines, parseCompileFeatures } from './compileFeatures';
 import type { MochiManifest } from '../types';
 
@@ -133,5 +136,93 @@ describe('compile features', () => {
 
   test('each feature becomes a global define', () => {
     expect(featureDefines(['queues', 'email'])).toEqual({ MOCHI_EXCLUDE_QUEUES: 'true', MOCHI_EXCLUDE_EMAIL: 'true' });
+  });
+});
+
+describe('specifierFrom', () => {
+  test('keeps a target on another Windows drive absolute, as a literal Bun can scan', () => {
+    const specifier = specifierFrom('Q:\\proj\\.mochi', 'C:\\mochi\\src\\runtime\\standalone.ts', path.win32);
+    expect(specifier).toBe('C:/mochi/src/runtime/standalone.ts');
+    expect(specifier).not.toContain('./C:');
+    const { imports } = new Bun.Transpiler({ loader: 'js' }).scan(js`import { runStandalone } from ${specifier};`.source);
+    expect(imports.map((i) => i.path)).toEqual(['C:/mochi/src/runtime/standalone.ts']);
+  });
+
+  test('makes a target on the same drive relative', () => {
+    expect(specifierFrom('C:\\proj\\.mochi', 'C:\\proj\\src\\index.ts', path.win32)).toBe('../src/index.ts');
+    expect(specifierFrom('C:\\proj\\.mochi', 'C:\\proj\\.mochi\\server-island.js', path.win32)).toBe('./server-island.js');
+    expect(specifierFrom('/proj/.mochi', '/proj/src/index.ts', path.posix)).toBe('../src/index.ts');
+    expect(specifierFrom('/proj', '/proj/.hidden/a.txt', path.posix)).toBe('./.hidden/a.txt');
+  });
+});
+
+describe('resolveOutfile', () => {
+  test('adds .exe for a Windows target unless the name already ends in it, in any case', () => {
+    expect(resolveOutfile(undefined, root, true)).toBe(path.join(root, 'server.exe'));
+    expect(resolveOutfile(path.join(root, 'server'), root, true)).toBe(path.join(root, 'server.exe'));
+    expect(resolveOutfile(path.join(root, 'server.EXE'), root, true)).toBe(path.join(root, 'server.EXE'));
+    expect(resolveOutfile(path.join(root, 'server.exe'), root, true)).toBe(path.join(root, 'server.exe'));
+  });
+
+  test('leaves the name alone for other targets', () => {
+    expect(resolveOutfile(undefined, root, false)).toBe(path.join(root, 'server'));
+    expect(resolveOutfile(path.join(root, 'server'), root, false)).toBe(path.join(root, 'server'));
+  });
+});
+
+describe('compilePlugin', () => {
+  const write = (rel: string, source: string) => {
+    const file = path.join(root, rel);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, source);
+  };
+
+  test.each([
+    ['bytecode', '/$bunfs/root'],
+    ['--aot', null],
+  ])('%s: warns once about a module outside the project that reads its own location', async (_mode, binaryRoot) => {
+    write('shared/located.ts', "export const page = Bun.file(new URL('./page.html', import.meta.url));");
+    write('shared/plain.ts', 'export const plain = 1;');
+    write('framework/src/runtime.ts', 'export const frameworkDir = import.meta.dir;');
+    write('app/node_modules/dep/package.json', JSON.stringify({ name: 'dep', type: 'module', main: 'index.js' }));
+    write('app/node_modules/dep/index.js', 'export const depDir = import.meta.dirname;');
+    write('node_modules/hoisted/package.json', JSON.stringify({ name: 'hoisted', type: 'module', main: 'index.js' }));
+    write('node_modules/hoisted/index.js', 'export const hoistedUrl = import.meta.url;');
+    write('app/src/local.ts', "export { page } from '../../shared/located.ts';\nexport const localPath = import.meta.path;");
+    write(
+      'app/src/index.ts',
+      [
+        "import { page } from '../../shared/located.ts';",
+        "import { plain } from '../../shared/plain.ts';",
+        "import { frameworkDir } from '../../framework/src/runtime.ts';",
+        "import { depDir } from 'dep';",
+        "import { hoistedUrl } from 'hoisted';",
+        "import { localPath } from './local.ts';",
+        'console.log(page, plain, frameworkDir, depDir, hoistedUrl, localPath);',
+      ].join('\n'),
+    );
+    const app = path.join(root, 'app');
+    const plugin = compilePlugin({
+      projectRoot: app,
+      outDir: path.join(app, '.mochi'),
+      frameworkSrc: path.join(root, 'framework', 'src'),
+      embedded: new Set(),
+      root: binaryRoot,
+      windows: false,
+    });
+    const warn = spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      const build = () => Bun.build({ entrypoints: [path.join(app, 'src', 'index.ts')], root: app, target: 'bun', plugins: [plugin], throw: false });
+      const result = await build();
+      expect(result.success).toBe(true);
+      expect(await build()).toHaveProperty('success', true);
+      const messages = warn.mock.calls.map((call) => String(call[0]));
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain(`${relForDisplay(path.join(root, 'shared', 'located.ts'))} is outside the project`);
+      expect(messages[0]).not.toContain('\\');
+      expect((await result.outputs[0]!.text()).includes('/$bunfs/root/src/local.ts')).toBe(binaryRoot !== null);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

@@ -2,7 +2,7 @@ import path from 'node:path';
 import { existsSync, rmSync, statSync } from 'node:fs';
 import { styleText } from 'node:util';
 import { code, js } from './jsTemplate';
-import type { BunPlugin, Loader } from 'bun';
+import type { BunPlugin, Loader, OnLoadResult } from 'bun';
 import type { MochiManifest } from '../types';
 import { scanPublicDir } from '../runtime/publicDir';
 import { binaryRoot } from '../runtime/standalone';
@@ -108,10 +108,14 @@ export async function expandAssets(assets: string[], projectRoot: string, label 
   return [...files].sort();
 }
 
-/** Import specifier from the generated entry in `outDir` to `target`, which may be anywhere on disk. */
-function specifierFrom(outDir: string, target: string): string {
-  const rel = toPosixPath(path.relative(outDir, target));
-  return rel.startsWith('.') ? rel : `./${rel}`;
+/** Import specifier from a generated module in `fromDir` to `target`, which may be anywhere on disk. */
+export function specifierFrom(fromDir: string, target: string, p: typeof path = path): string {
+  const rel = toPosixPath(p.relative(fromDir, target));
+  // A target on another Windows drive has no relative form, and Bun resolves the absolute `C:/…` one.
+  if (p.isAbsolute(rel)) {
+    return rel;
+  }
+  return rel === '..' || rel.startsWith('../') ? rel : `./${rel}`;
 }
 
 /**
@@ -212,12 +216,71 @@ export function renderCssInlineWasm(moduleDir: string, wasm: string): string {
   `.source;
 }
 
+function isInside(dir: string, file: string): boolean {
+  const rel = path.relative(dir, file);
+  return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`);
+}
+
+/** Without `--aot` Bun gives every bundled module its chunk's `import.meta.dir`, so an app module gets its `--aot` path instead. */
+async function relocateImportMeta(file: string, loader: Loader, rel: string, root: string, windows: boolean): Promise<OnLoadResult> {
+  const source = await Bun.file(file).text();
+  // Only modules that read `import.meta` are re-transpiled, so the rest keep exact source maps.
+  if (!source.includes('import.meta')) {
+    return undefined;
+  }
+  const join = windows ? path.win32.join : path.posix.join;
+  const located = join(root, ...rel.split(path.sep));
+  const dir = join(located, '..');
+  const define = {
+    'import.meta.dir': JSON.stringify(dir),
+    'import.meta.dirname': JSON.stringify(dir),
+    'import.meta.path': JSON.stringify(located),
+    'import.meta.filename': JSON.stringify(located),
+    'import.meta.file': JSON.stringify(path.basename(file)),
+    'import.meta.url': JSON.stringify(new URL(`file://${windows ? `/${located.replaceAll('\\', '/')}` : located}`).href),
+  };
+  return { contents: new Bun.Transpiler({ loader: loader as 'ts' | 'js', target: 'bun', define }).transformSync(source), loader: 'js' };
+}
+
+const LOCATION_READS = ['import.meta.url', 'import.meta.dir', 'import.meta.path', 'import.meta.filename'];
+
+async function warnIfLocatesItself(file: string): Promise<void> {
+  const source = await Bun.file(file).text();
+  if (LOCATION_READS.some((read) => source.includes(read))) {
+    logger.warn(
+      `compile: ${relForDisplay(file)} is outside the project and reads its own location from import.meta, but the binary can't find files next to it. Import such a file instead (with { type: 'text' } or with { type: 'file' }), or move the module into the project.`,
+    );
+  }
+}
+
 /**
- * Plugin for the compile build. Without `--aot` Bun gives every bundled module its chunk's `import.meta.dir`, so each app
- * module gets the path it has under `--aot` instead, where Bun keeps the source layout.
+ * Plugin for the compile build: relocates the app modules' `import.meta` without `--aot`, and warns about a module from
+ * outside the project that looks for files beside itself, which the binary doesn't embed.
  */
-export function compilePlugin(input: { projectRoot: string; outDir: string; embedded: ReadonlySet<string>; root: string | null; windows: boolean }): BunPlugin {
-  const join = input.windows ? path.win32.join : path.posix.join;
+export function compilePlugin(input: {
+  projectRoot: string;
+  outDir: string;
+  frameworkSrc: string;
+  embedded: ReadonlySet<string>;
+  root: string | null;
+  windows: boolean;
+}): BunPlugin {
+  const checked = new Set<string>();
+  const loadSource = async (file: string, loader: Loader): Promise<OnLoadResult> => {
+    if (isInside(input.outDir, file)) {
+      return undefined;
+    }
+    if (isInside(input.projectRoot, file)) {
+      const rel = path.relative(input.projectRoot, file);
+      return input.root === null || rel.split(path.sep).includes('node_modules') ? undefined : relocateImportMeta(file, loader, rel, input.root, input.windows);
+    }
+    // The framework reads `import.meta` knowing it may run inside a binary.
+    if (!checked.has(file) && !toPosixPath(file).split('/').includes('node_modules') && !isInside(input.frameworkSrc, file)) {
+      checked.add(file);
+      await warnIfLocatesItself(file);
+    }
+    return undefined;
+  };
   return {
     name: 'mochi-compile',
     setup(build) {
@@ -231,32 +294,7 @@ export function compilePlugin(input: { projectRoot: string; outDir: string; embe
         return input.embedded.has(file) ? { path: file, namespace: 'mochi-embedded', pluginData: type } : undefined;
       });
       build.onLoad({ filter: /.*/, namespace: 'mochi-embedded' }, async (args) => ({ contents: await Bun.file(args.path).bytes(), loader: args.pluginData as Loader }));
-      const root = input.root;
-      if (root === null) {
-        return;
-      }
-      build.onLoad({ filter: /\.[cm]?[jt]s$/ }, async (args) => {
-        const rel = path.relative(input.projectRoot, args.path);
-        if (rel.startsWith('..') || path.isAbsolute(rel) || rel.split(path.sep).includes('node_modules') || !path.relative(input.outDir, args.path).startsWith('..')) {
-          return undefined;
-        }
-        const source = await Bun.file(args.path).text();
-        // Only modules that read `import.meta` are re-transpiled, so the rest keep exact source maps.
-        if (!source.includes('import.meta')) {
-          return undefined;
-        }
-        const file = join(root, ...rel.split(path.sep));
-        const dir = join(file, '..');
-        const define = {
-          'import.meta.dir': JSON.stringify(dir),
-          'import.meta.dirname': JSON.stringify(dir),
-          'import.meta.path': JSON.stringify(file),
-          'import.meta.filename': JSON.stringify(file),
-          'import.meta.file': JSON.stringify(path.basename(args.path)),
-          'import.meta.url': JSON.stringify(new URL(`file://${input.windows ? `/${file.replaceAll('\\', '/')}` : file}`).href),
-        };
-        return { contents: new Bun.Transpiler({ loader: args.loader as 'ts' | 'js', target: 'bun', define }).transformSync(source), loader: 'js' };
-      });
+      build.onLoad({ filter: /\.[cm]?[jt]s$/ }, (args) => loadSource(args.path, args.loader));
     },
   };
 }
@@ -265,106 +303,151 @@ function isWindowsTarget(target: string | undefined): boolean {
   return target ? target.includes('windows') : process.platform === 'win32';
 }
 
-/** Compile a built app (`mochi-framework build` output in `outDir`) into one executable. */
-export async function compile(options: MochiCompileOptions): Promise<MochiCompileResult> {
+export function resolveOutfile(outfile: string | undefined, outDir: string, windows: boolean): string {
+  const resolved = path.resolve(outfile ?? path.join(outDir, 'server'));
+  return windows && path.extname(resolved).toLowerCase() !== '.exe' ? `${resolved}.exe` : resolved;
+}
+
+interface CompileModes {
+  aot: boolean;
+  bytecode: boolean;
+  trim: boolean;
+  sourcemap: boolean;
+}
+
+function compileModes(options: MochiCompileOptions): CompileModes {
   const aot = options.aot ?? false;
   if (aot && options.bytecode === true) {
     // Bun.build({ compile: { aot: true }, bytecode: true }) crashes with ERR_INVALID_ARG_TYPE rather than saying so.
     throw new Error('[mochi:compile] --aot and --bytecode cannot be combined: ahead-of-time compilation already emits machine code. Drop --bytecode.');
   }
-  const bytecode = !aot && options.bytecode !== false;
-  const projectRoot = process.cwd();
-  const outDir = path.resolve(options.outDir);
+  return { aot, bytecode: !aot && options.bytecode !== false, trim: options.trim !== false, sourcemap: options.sourcemap ?? !aot };
+}
+
+async function readManifest(outDir: string): Promise<MochiManifest> {
   const manifestPath = path.join(outDir, 'manifest.json');
   if (!existsSync(manifestPath)) {
     throw new Error(`[mochi:compile] No production build at ${relForDisplay(manifestPath)}. Run \`mochi-framework build\` first.`);
   }
-  const manifest = (await Bun.file(manifestPath).json()) as MochiManifest;
+  return (await Bun.file(manifestPath).json()) as MochiManifest;
+}
 
-  const publicRoot = options.publicDir === null ? null : path.resolve(options.publicDir);
-  const publicDir = publicRoot === null ? null : toPosixPath(path.relative(projectRoot, publicRoot)) || '.';
-  // The URLs come from the same scan as on disk, so a dotfile also embedded as an asset stays unpublished.
+interface AppFiles {
+  /** Project-relative POSIX paths, sorted. */
+  files: string[];
+  publicDir: string | null;
+  publicUrls: Record<string, string> | null;
+  shell: string | null;
+}
+
+async function scanPublicUrls(publicRoot: string, projectRoot: string): Promise<Record<string, string>> {
   const publicUrls: Record<string, string> = {};
-  const appFiles = new Set<string>();
-  if (publicRoot !== null) {
-    for (const [urlPath, file] of await scanPublicDir(publicRoot)) {
-      publicUrls[urlPath] = toPosixPath(path.relative(projectRoot, file));
-      appFiles.add(publicUrls[urlPath]);
-    }
+  for (const [urlPath, file] of await scanPublicDir(publicRoot)) {
+    publicUrls[urlPath] = toPosixPath(path.relative(projectRoot, file));
   }
-  const shell = options.htmlShell?.endsWith('.html') ? (await expandAssets([options.htmlShell], projectRoot, 'htmlShell'))[0]! : null;
-  if (shell) {
-    appFiles.add(shell);
-  }
-  const declared = [...(options.assets ?? [])];
+  return publicUrls;
+}
+
+async function expandDeclaredAssets(assets: string[], projectRoot: string): Promise<string[]> {
+  const declared = [...assets];
   // `storage` migrations are read from here at boot, so a binary that left them out would skip them silently.
   if (existsSync(path.join(projectRoot, 'migrations'))) {
     declared.push('migrations');
   }
-  for (const file of await expandAssets(declared, projectRoot)) {
-    appFiles.add(file);
-  }
+  return expandAssets(declared, projectRoot);
+}
+
+function dropEntrypoints(entrypoints: string[], projectRoot: string, appFiles: Set<string>, publicUrls: Record<string, string>): void {
   // An embedded copy of an entry point's source takes its place in the binary, and the entry never starts.
-  for (const entry of options.entrypoints ?? []) {
+  for (const entry of entrypoints) {
     const rel = toPosixPath(path.relative(projectRoot, path.resolve(projectRoot, entry)));
-    if (appFiles.delete(rel)) {
-      logger.warn(`compile: ${rel} is an entry point, so it is not also embedded as a file.`);
-      for (const [urlPath, file] of Object.entries(publicUrls)) {
-        if (file === rel) {
-          delete publicUrls[urlPath];
-        }
+    if (!appFiles.delete(rel)) {
+      continue;
+    }
+    logger.warn(`compile: ${rel} is an entry point, so it is not also embedded as a file.`);
+    for (const [urlPath, file] of Object.entries(publicUrls)) {
+      if (file === rel) {
+        delete publicUrls[urlPath];
       }
     }
   }
+}
 
-  const frameworkSrc = appFrameworkSrc(projectRoot);
+async function collectAppFiles(options: MochiCompileOptions, projectRoot: string): Promise<AppFiles> {
+  const publicRoot = options.publicDir === null ? null : path.resolve(options.publicDir);
+  // The URLs come from the same scan as on disk, so a dotfile also embedded as an asset stays unpublished.
+  const publicUrls = publicRoot === null ? {} : await scanPublicUrls(publicRoot, projectRoot);
+  const shell = options.htmlShell?.endsWith('.html') ? (await expandAssets([options.htmlShell], projectRoot, 'htmlShell'))[0]! : null;
+  const appFiles = new Set([...Object.values(publicUrls), ...(shell ? [shell] : []), ...(await expandDeclaredAssets(options.assets ?? [], projectRoot))]);
+  dropEntrypoints(options.entrypoints ?? [], projectRoot, appFiles, publicUrls);
+  return {
+    files: [...appFiles].sort(),
+    publicDir: publicRoot === null ? null : toPosixPath(path.relative(projectRoot, publicRoot)) || '.',
+    publicUrls: publicRoot === null ? null : publicUrls,
+    shell,
+  };
+}
+
+async function swapCssInlineWasm(outDir: string, frameworkSrc: string): Promise<Record<string, string>> {
+  const wasm = resolveOrNull('@css-inline/css-inline-wasm/index_bg.wasm', frameworkSrc);
+  if (!wasm) {
+    return {};
+  }
+  // Copied into the out-dir: a workspace hoists the package above the project, where `--aot` can't open an embedded file.
+  const copy = path.join(outDir, 'email', 'css-inline.wasm');
+  await Bun.write(copy, Bun.file(wasm));
+  const cssInlineModule = path.join(frameworkSrc, 'email', 'cssInlineWasm.ts');
+  return { [cssInlineModule]: renderCssInlineWasm(path.dirname(cssInlineModule), copy) };
+}
+
+interface CompileContext {
+  options: MochiCompileOptions;
+  modes: CompileModes;
+  projectRoot: string;
+  outDir: string;
+  frameworkSrc: string;
+  app: AppFiles;
+}
+
+/** Writes the binary's entry and returns it with the in-memory sources that replace framework modules in the build. */
+async function writeGeneratedModules(ctx: CompileContext, manifest: MochiManifest): Promise<{ entryFile: string; swapped: Record<string, string> }> {
+  const { options, projectRoot, outDir, frameworkSrc, app } = ctx;
   const entryFile = path.join(outDir, ENTRY_FILE);
   await Bun.write(entryFile, renderStandaloneEntry({ manifest, outDir, frameworkSrc, entry: path.resolve(options.entry), port: options.port }));
   const embeddedAppModule = path.join(frameworkSrc, 'runtime', 'embeddedApp.ts');
-  const sortedAppFiles = [...appFiles].sort();
   // Content hashes rather than timestamps, so a rebuild of unchanged files keeps serving 304s.
-  const etags = await Promise.all(sortedAppFiles.map(async (p) => `"${Bun.hash(await Bun.file(path.join(projectRoot, p)).bytes()).toString(36)}"`));
+  const etags = await Promise.all(app.files.map(async (p) => `"${Bun.hash(await Bun.file(path.join(projectRoot, p)).bytes()).toString(36)}"`));
   const embeddedAppSource = renderEmbeddedApp({
     moduleDir: path.dirname(embeddedAppModule),
     projectRoot,
-    appFiles: sortedAppFiles,
+    appFiles: app.files,
     etags,
-    publicDir,
-    publicUrls: publicRoot === null ? null : publicUrls,
-    shell,
+    publicDir: app.publicDir,
+    publicUrls: app.publicUrls,
+    shell: app.shell,
   });
   // Written beside the entry too, for inspection; the build reads the in-memory copy.
   await Bun.write(path.join(outDir, 'standalone-app.js'), embeddedAppSource);
-  const swapped: Record<string, string> = { [embeddedAppModule]: embeddedAppSource };
-  const cssInlineWasm = options.exclude?.includes('email') ? null : resolveOrNull('@css-inline/css-inline-wasm/index_bg.wasm', frameworkSrc);
-  if (cssInlineWasm) {
-    // Copied into the out-dir: a workspace hoists the package above the project, where `--aot` can't open an embedded file.
-    const copy = path.join(outDir, 'email', 'css-inline.wasm');
-    await Bun.write(copy, Bun.file(cssInlineWasm));
-    const cssInlineModule = path.join(frameworkSrc, 'email', 'cssInlineWasm.ts');
-    swapped[cssInlineModule] = renderCssInlineWasm(path.dirname(cssInlineModule), copy);
-  }
+  const cssInline = options.exclude?.includes('email') ? {} : await swapCssInlineWasm(outDir, frameworkSrc);
+  return { entryFile, swapped: { [embeddedAppModule]: embeddedAppSource, ...cssInline } };
+}
 
+function bunBuildConfig(ctx: CompileContext, entryFile: string, swapped: Record<string, string>, outfile: string): Bun.BuildConfig {
+  const { options, modes, projectRoot, outDir, frameworkSrc } = ctx;
   const windows = isWindowsTarget(options.target);
-  let outfile = path.resolve(options.outfile ?? path.join(outDir, 'server'));
-  if (windows && !outfile.endsWith('.exe')) {
-    outfile += '.exe';
-  }
-  const trim = options.trim !== false;
-  const sourcemap = options.sourcemap ?? !aot;
-  const startedAt = performance.now();
-  const result = await Bun.build({
+  const embedded = new Set(ctx.app.files.map((p) => path.join(projectRoot, p)));
+  return {
     entrypoints: [entryFile, ...(options.entrypoints ?? []).map((p) => path.resolve(projectRoot, p))],
     root: projectRoot,
     files: swapped,
-    plugins: [compilePlugin({ projectRoot, outDir, embedded: new Set(sortedAppFiles.map((p) => path.join(projectRoot, p))), root: aot ? null : binaryRoot(windows), windows })],
+    plugins: [compilePlugin({ projectRoot, outDir, frameworkSrc, embedded, root: modes.aot ? null : binaryRoot(windows), windows })],
     format: 'esm',
     minify: true,
     // Lazily imported SSR modules and extra entry points share chunks; one bundle duplicated a Worker's graph and cost
     // ~10 MB more idle RSS in bytecode mode.
     splitting: true,
-    bytecode,
-    ...(sourcemap ? { sourcemap: 'linked' as const } : {}),
+    bytecode: modes.bytecode,
+    ...(modes.sourcemap ? { sourcemap: 'linked' as const } : {}),
     // Embedded files keep their project-relative layout, as under `--aot`, so a directory listing of an embedded folder works.
     naming: { asset: '[dir]/[name].[ext]' },
     define: {
@@ -375,35 +458,61 @@ export async function compile(options: MochiCompileOptions): Promise<MochiCompil
     compile: {
       outfile,
       ...(options.target ? { target: options.target as Bun.Build.CompileTarget } : {}),
-      ...(aot ? { aot: true } : {}),
+      ...(modes.aot ? { aot: true } : {}),
       // Bun reads `.env` beside a bytecode binary but not an `--aot` one by default.
       autoloadDotenv: true,
-      ...(trim ? { trim: true } : {}),
+      ...(modes.trim ? { trim: true } : {}),
     },
     throw: false,
-  });
+  };
+}
+
+function assertCompiled(result: Bun.BuildOutput, aot: boolean, outfile: string, entryFile: string): void {
   // `--aot` only warns about an import it can't resolve, and the binary it builds then dies at boot.
   const unresolved = aot ? result.logs.filter((l) => l.message.includes('Could not resolve')) : [];
-  if (!result.success || unresolved.length > 0) {
-    const logs = result.success ? unresolved : result.logs;
-    if (result.success) {
-      rmSync(outfile, { force: true });
-    }
-    throw new Error(`[mochi:compile] Bun failed to compile ${relForDisplay(entryFile)}:\n${logs.map((l) => `  ${describeLog(l)}`).join('\n')}`);
+  if (result.success && unresolved.length === 0) {
+    return;
   }
-  for (const log of result.logs) {
-    logger.warn(describeLog(log));
+  if (result.success) {
+    rmSync(outfile, { force: true });
   }
+  const logs = result.success ? unresolved : result.logs;
+  throw new Error(`[mochi:compile] Bun failed to compile ${relForDisplay(entryFile)}:\n${logs.map((l) => `  ${describeLog(l)}`).join('\n')}`);
+}
+
+function removeSourcemaps(result: Bun.BuildOutput): void {
   // The binary embeds its source map; the copies Bun also writes beside it, one per chunk, would only pile up.
   for (const output of result.outputs) {
     if (output.kind === 'sourcemap') {
       rmSync(output.path, { force: true });
     }
   }
+}
+
+function describeModes({ aot, bytecode, trim }: CompileModes): string {
+  return `${aot ? 'ahead-of-time' : bytecode ? 'bytecode' : 'JavaScript'}${trim ? ', trimmed' : ''}`;
+}
+
+/** Compile a built app (`mochi-framework build` output in `outDir`) into one executable. */
+export async function compile(options: MochiCompileOptions): Promise<MochiCompileResult> {
+  const modes = compileModes(options);
+  const projectRoot = process.cwd();
+  const outDir = path.resolve(options.outDir);
+  const manifest = await readManifest(outDir);
+  const app = await collectAppFiles(options, projectRoot);
+  const ctx: CompileContext = { options, modes, projectRoot, outDir, frameworkSrc: appFrameworkSrc(projectRoot), app };
+  const { entryFile, swapped } = await writeGeneratedModules(ctx, manifest);
+  const outfile = resolveOutfile(options.outfile, outDir, isWindowsTarget(options.target));
+  const startedAt = performance.now();
+  const result = await Bun.build(bunBuildConfig(ctx, entryFile, swapped, outfile));
+  assertCompiled(result, modes.aot, outfile, entryFile);
+  for (const log of result.logs) {
+    logger.warn(describeLog(log));
+  }
+  removeSourcemaps(result);
   const bytes = Bun.file(outfile).size;
-  const mode = aot ? 'ahead-of-time' : bytecode ? 'bytecode' : 'JavaScript';
   logger.info(
-    `compile: ${styleText('bold', relForDisplay(outfile))} ${prettyBytes(bytes)} (${mode}${trim ? ', trimmed' : ''}, ${appFiles.size} app file(s) embedded) in ${Math.round(performance.now() - startedAt)}ms`,
+    `compile: ${styleText('bold', relForDisplay(outfile))} ${prettyBytes(bytes)} (${describeModes(modes)}, ${app.files.length} app file(s) embedded) in ${Math.round(performance.now() - startedAt)}ms`,
   );
   return { outfile, bytes };
 }
