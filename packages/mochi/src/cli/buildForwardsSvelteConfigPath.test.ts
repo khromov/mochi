@@ -4,6 +4,8 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { RegistryCore } from '../runtime/registryCore';
+import { build } from './build';
+import { Mochi } from '../Mochi';
 
 const CLI = path.join(import.meta.dir, 'cli.ts');
 const RM_OPTS = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 } as const;
@@ -59,5 +61,24 @@ describe('mochi-framework build forwards svelteConfigPath off the entry (subproc
     expect(page.body).toContain('class="c mochi-custom-hash"');
     const linked = page.cssUrls.map((url) => registry.getClientFile(url) ?? '').join('\n');
     expect(linked).toContain('.c.mochi-custom-hash');
+  });
+});
+
+describe('build() without a svelteConfigPath', () => {
+  test('compiles with ./svelte.config.js, the file a manifest miss would read', async () => {
+    const dir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-build-default-svelteconfig-'));
+    const previous = process.cwd();
+    try {
+      mkdirSync(path.join(dir, 'src'));
+      writeFileSync(path.join(dir, 'src', 'Page.svelte'), '<p class="c">page</p>\n<style>.c { color: red; }</style>\n');
+      writeFileSync(path.join(dir, 'svelte.config.js'), "export default { compilerOptions: { cssHash: () => 'mochi-default-path-hash' } };\n");
+      process.chdir(dir);
+      await build({ routes: { '/': Mochi.page('./src/Page.svelte') }, outDir: path.join(dir, '.mochi'), publicDir: './public', resources: false });
+      const registry = await RegistryCore.fromManifest(path.join(dir, '.mochi', 'manifest.json'));
+      expect((await registry.renderComponent('./src/Page.svelte')).body).toContain('class="c mochi-default-path-hash"');
+    } finally {
+      process.chdir(previous);
+      rmSync(dir, RM_OPTS);
+    }
   });
 });
