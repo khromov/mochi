@@ -61,6 +61,8 @@ Windows Firewall asks about every new executable that listens on all interfaces;
 
 `--exclude` drops bun-boss, or nodemailer and the CSS inliner, for a smaller binary. The build refuses to exclude a feature the entry configures, and `Mochi.email()` or `queue.add()` throw naming the flag.
 
+Mochi's own [internal migrations](/docs/database-migrations/#how-migrations-work) are part of the binary, whatever `--exclude` says. With `storage`, it creates `mochi_cache` and `mochi_captcha_nonces` at boot, before it applies the embedded `migrations/`. A `SqlStorage` or `captcha.storage` that points at another database gets them on first use. Nothing extra needs to be embedded or shipped next to the binary.
+
 <Callout type="warning">
 
 A compiled binary has no Svelte compiler, so it serves only what `build --compile` built. It refuses to start in development mode, and rendering a component the build didn't reach (an email template outside `src/emails/`, say) throws. `process.env.NODE_ENV` reads `production`. Embedded files are read-only, so keep caches and databases in the working directory, and `staticDirs` are served from disk.
