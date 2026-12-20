@@ -31,7 +31,7 @@ Mochi.serve({ manifest: '/srv/app/build/manifest.json' });
 
 Five things still anchor a prebuilt app to its project:
 
-- **Build and serve from the same working directory.** Components are keyed relative to the project root, which both `mochi-framework build` and `Mochi.serve()` take to be the current working directory. Run both from the project root.
+- **Build and serve from the same working directory.** Components are keyed relative to the project root, which both `mochi-framework build` and `Mochi.serve()` take to be the current working directory. Run both from the project root. On Windows both first move to that directory's real path (`c:\github\app` → `C:\GitHub\app`, a `subst` drive or junction → its target), so `process.cwd()` can change.
 - **Ship your `public/` directory.** Static files are never copied into the build. The runtime scans `publicDir` (default `./public`) at startup in production exactly as in development. A deploy that ships only `.mochi/` and `src/` 404s every static file.
 - **Keep the out-dir in the project tree.** The compiled SSR modules resolve `node_modules` from the out-dir's location.
 - **On-demand server islands need sources.** Islands missing from the manifest are compiled at request time from source paths recorded at build. Prebuilt islands relocate fine.
