@@ -132,7 +132,7 @@ import { resolvePublicFiles, registerPublicRoutes, isExcludedDotPath } from './r
 import { installMemoryPressureHandler, removeMemoryPressureHandler } from './runtime/memoryPressure';
 import { registerStaticDirRoutes, resolveStaticDirs } from './runtime/staticDirs';
 import { createCronJob, cronSignature, type MochiCronHandler, type MochiCronJob, type MochiCronOptions } from './cron';
-import { rangesByFamily } from './compiler/fontImportAttributes';
+import { rangesByFamily } from './compiler/fontRanges';
 import { buildPageCacheAdminRoutes, PAGE_CACHE_ADMIN_COMPONENT } from './dev/pageCacheAdminRoutes';
 import { liveReloadGreeting } from './dev/liveReloadGeneration';
 import { createProtectionRuntime } from './protection/gate';

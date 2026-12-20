@@ -3,6 +3,9 @@ import * as acorn from 'acorn';
 import { tsPlugin } from '@sveltejs/acorn-typescript';
 import { preprocess } from 'svelte/compiler';
 import type { CodepointRange } from './cssAst';
+import { mergeRanges } from './fontRanges';
+
+export { mergeRanges, rangesByFamily } from './fontRanges';
 
 /** What one `import '…' with { subset: … }` asks the font pipeline to keep. */
 export interface FontSubsetSpec {
@@ -168,20 +171,6 @@ export function parseFontSubsetSpec(attributes: Record<string, string>): { spec:
   return { spec: { text, weight, layoutClosure: attributes.layoutClosure !== 'none' }, error: null };
 }
 
-/** Sorted, disjoint ranges covering the same codepoints as `ranges`. */
-export function mergeRanges(ranges: CodepointRange[]): CodepointRange[] {
-  const merged: CodepointRange[] = [];
-  for (const range of ranges.toSorted((a, b) => a.lo - b.lo || a.hi - b.hi)) {
-    const last = merged[merged.length - 1];
-    if (last && range.lo <= last.hi + 1) {
-      last.hi = Math.max(last.hi, range.hi);
-    } else {
-      merged.push({ ...range });
-    }
-  }
-  return merged;
-}
-
 export function textToRanges(text: string): CodepointRange[] {
   return mergeRanges(Array.from(text, (ch) => ({ lo: ch.codePointAt(0)!, hi: ch.codePointAt(0)! })));
 }
@@ -242,18 +231,4 @@ export function mergeFontSubsetSpecs(specs: Iterable<FontSubsetSpec>): FontSubse
   }
   // Sorted so the result, and the fingerprint taken from it, doesn't depend on the order the importers were built in.
   return [...groups.entries()].sort(([a], [b]) => (a ?? 0) - (b ?? 0)).map(([weight, group]) => ({ weight, layoutClosure: group.layoutClosure, ranges: textToRanges(group.text) }));
-}
-
-/** The kept codepoints of every subsetted face on a page, by lowercased family, in the shape the dev-mode browser check reads. */
-export function rangesByFamily(faces: { family: string; ranges: CodepointRange[] }[]): Record<string, [number, number][]> {
-  const collected = new Map<string, CodepointRange[]>();
-  for (const face of faces) {
-    const key = face.family.toLowerCase();
-    collected.set(key, [...(collected.get(key) ?? []), ...face.ranges]);
-  }
-  const out: Record<string, [number, number][]> = {};
-  for (const [family, ranges] of collected) {
-    out[family] = mergeRanges(ranges).map((range) => [range.lo, range.hi]);
-  }
-  return out;
 }
