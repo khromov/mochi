@@ -193,6 +193,13 @@ function exerciseBinary(mode: string, flags: string[]): void {
       expect(await res.text()).toBe('Embedded note\n');
     });
 
+    test('Mochi.file serves an embedded file through a path joined onto appPath()', async () => {
+      const res = await fetch(`${running.base}/note-file-joined`);
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe('Embedded note\n');
+      expect(await (await fetch(`${running.base}/app-path-joins`)).json()).toEqual({ same: true });
+    });
+
     test('does not publish a dotfile under publicDir that is embedded as an asset', async () => {
       expect((await fetch(`${running.base}/.env`)).status).toBe(404);
     });
@@ -201,20 +208,18 @@ function exerciseBinary(mode: string, flags: string[]): void {
       expect(await (await fetch(`${running.base}/env`)).json()).toEqual({ fromDotenv: 'yes' });
     });
 
+    // Windows takes about 2 s to refuse a connection to a closed localhost port, which the second check makes.
     test('the healthcheck subcommand reports the running server', async () => {
       const port = new URL(running.base).port;
       const up = Bun.spawn([running.binary, 'healthcheck'], { cwd: running.dir, env: { PORT: port } });
       expect(await up.exited).toBe(0);
       const down = Bun.spawn([running.binary, 'healthcheck', 'http://127.0.0.1:1/health'], { cwd: running.dir, env: {} });
       expect(await down.exited).toBe(1);
-    });
+    }, 15_000);
   });
 }
 
-// Compiling for Windows works, but the binary's file paths are unverified there.
-if (process.platform !== 'win32') {
-  exerciseBinary('bytecode', []);
-  if (AOT) {
-    exerciseBinary('aot', ['--aot']);
-  }
+exerciseBinary('bytecode', []);
+if (AOT) {
+  exerciseBinary('aot', ['--aot']);
 }

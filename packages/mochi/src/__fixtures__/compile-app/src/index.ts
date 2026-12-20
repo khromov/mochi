@@ -18,6 +18,8 @@ const workerNote = (worker: Worker) =>
   });
 const server = await Mochi.serve({
   port: Number(process.env.PORT ?? 0),
+  // Loopback only, so Windows Firewall doesn't prompt for every freshly compiled binary.
+  hostname: '127.0.0.1',
   // Anchored on import.meta.dir, which points somewhere else inside a binary.
   htmlShell: path.join(import.meta.dir, 'shell.html'),
   publicDir: path.join(import.meta.dir, '..', 'public'),
@@ -45,6 +47,8 @@ const server = await Mochi.serve({
     '/meta-worker': Mochi.api(() => workerNote(new Worker(new URL('./worker.ts', import.meta.url).href))),
     '/note-text': Mochi.api(() => Response.json({ noteText })),
     '/note-file': Mochi.file(appPath('src/content/note.txt')),
+    '/note-file-joined': Mochi.file(path.join(appPath('src/content'), 'note.txt')),
+    '/app-path-joins': Mochi.api(() => Response.json({ same: path.join(appPath('src/content'), 'note.txt') === appPath('src/content/note.txt') })),
     '/env': Mochi.api(() => Response.json({ fromDotenv: process.env.FIXTURE_DOTENV ?? null })),
     '/health': Mochi.api(() => Response.json({ ok: true })),
     '/mail': Mochi.api(async () => {
