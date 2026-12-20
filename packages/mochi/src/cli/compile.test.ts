@@ -95,7 +95,7 @@ describe('renderEmbeddedApp', () => {
     const { imports, exports } = new Bun.Transpiler({ loader: 'ts' }).scan(source);
     expect(imports.map((i) => i.path)).toEqual(['../../../../public/robots.txt']);
     expect(exports).toEqual(['EMBEDDED_APP']);
-    expect(source).toContain('"public/robots.txt": a0,');
+    expect(source).toContain('["public/robots.txt"]: a0,');
     expect(source).toContain('publicDir: "public",');
   });
 });
