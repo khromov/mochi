@@ -26,6 +26,7 @@ import { mergeCompilerOptions } from './svelteConfig';
 import { backendId, resolveSvelteCompiler, type SvelteCompilerBackend } from './svelteCompilerBackend';
 import { applyFilter } from '../extensions';
 import { compilerFilename, encodeSourcePath } from './manifestPaths';
+import { sourcePathKey } from './sourcePathKey';
 import { buildServerOnlyStubModule, scanServerOnlyExports } from './serverOnlyScan';
 import { serverOnlyModuleGuard } from './serverOnlyModuleGuard';
 import { registerServerOnlyComponentStubs } from './serverOnlyComponents';
@@ -658,10 +659,13 @@ export class ComponentRegistry extends RegistryCore {
     const entryToInputKey = new Map<string, string>();
     for (const [outKey, outMeta] of Object.entries(outputsMeta)) {
       if (outMeta.entryPoint) {
-        entryToOutKey.set(path.resolve(outMeta.entryPoint), outKey);
-        entryToInputKey.set(path.resolve(outMeta.entryPoint), outMeta.entryPoint);
+        const entryKey = sourcePathKey(path.resolve(outMeta.entryPoint));
+        entryToOutKey.set(entryKey, outKey);
+        entryToInputKey.set(entryKey, outMeta.entryPoint);
       }
     }
+    // Metafile keys resolve against the cwd as typed, so the loaders' maps are read through the spelling Bun loaded.
+    const loadedPathByKey = new Map([...fileHydratables.keys()].map((p) => [sourcePathKey(p), p]));
 
     const transitiveInputs = (rootOutKey: string): Set<string> => {
       const visited = new Set<string>();
@@ -717,12 +721,12 @@ export class ComponentRegistry extends RegistryCore {
     const cssInputKeyByPath = new Map<string, string>();
     for (const key of Object.keys(inputsMeta)) {
       if (key.endsWith('.css')) {
-        cssInputKeyByPath.set(path.resolve(key), key);
+        cssInputKeyByPath.set(sourcePathKey(path.resolve(key)), key);
       }
     }
     const importedCssByKey = new Map<string, string>();
     for (const p of importedCssPaths) {
-      const cssKey = cssInputKeyByPath.get(path.resolve(p));
+      const cssKey = cssInputKeyByPath.get(sourcePathKey(path.resolve(p)));
       if (cssKey) {
         importedCssByKey.set(cssKey, p);
       }
@@ -741,7 +745,7 @@ export class ComponentRegistry extends RegistryCore {
 
     const compileDuration = performance.now() - compileStart;
     for (const filename of todo) {
-      const outKey = entryToOutKey.get(filename);
+      const outKey = entryToOutKey.get(sourcePathKey(filename));
       if (!outKey) {
         throw new Error(`Svelte SSR build produced no output for ${filename}`);
       }
@@ -759,7 +763,7 @@ export class ComponentRegistry extends RegistryCore {
 
       // Side-effect CSS imports reachable from this entry. The plugin records every `.css` load globally, so the
       // per-entry subset comes from the source-import walk.
-      const entrySourceInputs = transitiveSourceInputs(entryToInputKey.get(filename)!);
+      const entrySourceInputs = transitiveSourceInputs(entryToInputKey.get(sourcePathKey(filename))!);
       const entryCss = new Set<string>();
       // Walked in import order, not plugin load order: the loads race, and the link order would follow them.
       for (const key of entrySourceInputs) {
@@ -789,16 +793,20 @@ export class ComponentRegistry extends RegistryCore {
       const entryServerIslands: ServerIslandComponent[] = [];
       const entryCssComponents = new Set<string>();
       for (const inp of entryInputs) {
-        const h = fileHydratables.get(inp);
+        const loaded = loadedPathByKey.get(sourcePathKey(inp));
+        if (!loaded) {
+          continue;
+        }
+        const h = fileHydratables.get(loaded);
         if (h) {
           entryHydratables.push(...h);
         }
-        const si = fileServerIslands.get(inp);
+        const si = fileServerIslands.get(loaded);
         if (si) {
           entryServerIslands.push(...si);
         }
-        if (cssMap.has(inp)) {
-          entryCssComponents.add(inp);
+        if (cssMap.has(loaded)) {
+          entryCssComponents.add(loaded);
         }
       }
 
@@ -846,9 +854,9 @@ export class ComponentRegistry extends RegistryCore {
       }
       const css = new Set<string>();
       for (const key of transitiveSourceInputs(rootKey, true)) {
-        const abs = path.resolve(key);
-        if (cssMap.has(abs)) {
-          css.add(abs);
+        const loaded = loadedPathByKey.get(sourcePathKey(path.resolve(key)));
+        if (loaded && cssMap.has(loaded)) {
+          css.add(loaded);
         }
       }
       this.islandCss.set(islandPath, css);
@@ -1154,21 +1162,20 @@ export class ComponentRegistry extends RegistryCore {
     // This avoids fragile filename matching.
     if (result.metafile) {
       // entryPath → component name, with `null` for the bootstrap. Both sides go through the same
-      // `toPosixPath(path.resolve(...))` because the entrypoints mix POSIX and native paths while Bun's metafile
-      // entryPoint is native; on Windows the formats diverge, the bootstrap lookup misses, and the hydration `<script>` disappears.
+      // `sourcePathKey(toPosixPath(path.resolve(...)))` because the entrypoints mix POSIX and native paths while Bun's metafile
+      // entryPoint is native and cwd-cased; on Windows the spellings diverge, the bootstrap lookup misses, and the hydration `<script>` disappears.
       const entryToComponent = new Map<string, string | null>();
-      entryToComponent.set(toPosixPath(path.resolve(hydratableIslandPath)), null);
+      entryToComponent.set(sourcePathKey(toPosixPath(path.resolve(hydratableIslandPath))), null);
       for (const [, comp] of unique) {
         const entryPath = toPosixPath(path.resolve(path.join(srcDir, `_hydrate-${comp.name}.js`)));
-        entryToComponent.set(entryPath, comp.name);
+        entryToComponent.set(sourcePathKey(entryPath), comp.name);
       }
 
       for (const [outPath, outMeta] of Object.entries(result.metafile.outputs)) {
         if (!outMeta.entryPoint) {
           continue;
         }
-        const resolvedEntry = toPosixPath(path.resolve(outMeta.entryPoint));
-        const compName = entryToComponent.get(resolvedEntry);
+        const compName = entryToComponent.get(sourcePathKey(toPosixPath(path.resolve(outMeta.entryPoint))));
         const url = `${this.assetPrefix}/client/${path.basename(outPath)}`;
         if (compName === null) {
           newIslandBootstrapUrl = url;
@@ -1624,7 +1631,7 @@ export class ComponentRegistry extends RegistryCore {
       Object.entries(inputs).map(async ([key, meta]) => {
         const importer = path.resolve(key);
         const kind = scriptKindOf(importer);
-        const stylesheets = new Map(meta.imports.filter((imp) => imp.path.endsWith('.css')).map((imp) => [imp.original ?? imp.path, path.resolve(imp.path)]));
+        const stylesheets = new Map(meta.imports.filter((imp) => imp.path.endsWith('.css')).map((imp) => [imp.original ?? imp.path, sourcePathKey(path.resolve(imp.path))]));
         const scannable = kind && stylesheets.size > 0 && !importer.includes(`${path.sep}node_modules${path.sep}`);
         const found = scannable ? await scanImportAttributes(await Bun.file(importer).text(), kind) : [];
         if (!found) {
@@ -1668,7 +1675,7 @@ export class ComponentRegistry extends RegistryCore {
   private cssVariantFor(cssPath: string, entry: string, entryInputs: Set<string>, requests: Map<string, Map<string, FontSubsetSpec[] | null>>): string {
     const asked: { importer: string; specs: FontSubsetSpec[] | null }[] = [];
     for (const [key, byStylesheet] of requests) {
-      const specs = byStylesheet.get(path.resolve(cssPath));
+      const specs = byStylesheet.get(sourcePathKey(path.resolve(cssPath)));
       if (specs !== undefined && entryInputs.has(key)) {
         asked.push({ importer: path.resolve(key), specs });
       }

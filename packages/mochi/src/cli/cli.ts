@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { parseArgs } from 'node:util';
 import path from 'node:path';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { build } from './build';
 import { compile, expandAssets } from './compile';
 import { assertExcludedFeaturesUnused, parseCompileFeatures, validateBuildFlags, type MochiCompileFeature } from './compileFeatures';
@@ -159,7 +159,24 @@ async function runGenerateKey(force: boolean) {
   }
 }
 
+// Windows keeps the cwd as typed (a lowercase `c:\`, a `subst` drive) while Bun resolves modules to the real path, which
+// splits one file into two module identities: a missed metafile lookup, or a second bundled copy of Svelte.
+function canonicalizeCwd(): void {
+  if (process.platform !== 'win32') {
+    return;
+  }
+  try {
+    const canonical = realpathSync.native(process.cwd());
+    if (canonical !== process.cwd()) {
+      process.chdir(canonical);
+    }
+  } catch {
+    // An unresolvable cwd leaves the build running from the path as typed.
+  }
+}
+
 async function main() {
+  canonicalizeCwd();
   const { values, positionals } = parseArgs({
     args: Bun.argv.slice(2),
     allowPositionals: true,
