@@ -8,6 +8,7 @@ import { mochiEvents } from '../events';
 import { registerPressureResponder } from '../runtime/memoryPressure';
 import { pinGlobal } from '../utils/globalState';
 import { logger } from '../utils/log';
+import { onRealCwd } from '../utils/canonicalCwd';
 
 // A closure rather than the instance, so taking a sweeper over needs no public method on `FileStorage` — the registry
 // may hold an entry from a different bundled copy of this class.
@@ -632,7 +633,7 @@ export class FileStorage implements Storage {
     };
     // Newest wins: an older instance is usually a dead HMR copy, and first-wins would pin the sweep to one that
     // `dispose()` can never reach.
-    const key = resolve(this.directory);
+    const key = onRealCwd(resolve(this.directory));
     sweeperOwners.get(key)?.stop();
     this.sweepKey = key;
     this.sweepOwner = { stop: () => this.stopSweepTimers() };

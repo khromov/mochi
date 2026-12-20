@@ -27,6 +27,7 @@ import { backendId, resolveSvelteCompiler, type SvelteCompilerBackend } from './
 import { applyFilter } from '../extensions';
 import { compilerFilename, encodeSourcePath } from './manifestPaths';
 import { sourcePathKey } from './sourcePathKey';
+import { onRealCwd } from '../utils/canonicalCwd';
 import { buildServerOnlyStubModule, scanServerOnlyExports } from './serverOnlyScan';
 import { serverOnlyModuleGuard } from './serverOnlyModuleGuard';
 import { registerServerOnlyComponentStubs } from './serverOnlyComponents';
@@ -363,7 +364,7 @@ export class ComponentRegistry extends RegistryCore {
   override async compileAll(filenames: string[], opts: { force?: boolean; deferClientBundle?: boolean } = {}): Promise<void> {
     // Every source-keyed map uses the resolved absolute path, so a component registered as `./src/X.svelte` or as an
     // absolute path hits the same entry, including entries restored from a manifest built elsewhere.
-    const resolved = [...new Set(filenames.map((f) => path.resolve(f)))];
+    const resolved = [...new Set(filenames.map((f) => onRealCwd(path.resolve(f))))];
     const todo = opts.force ? resolved : resolved.filter((f) => !this.compiledComponents.has(f));
     if (todo.length === 0) {
       return;
