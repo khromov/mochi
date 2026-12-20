@@ -46,7 +46,7 @@ $env:PORT = 3000; .\.mochi\server.exe
 .\.mochi\server.exe healthcheck
 ```
 
-Windows Firewall asks about every new executable that listens on all interfaces; set `hostname: '127.0.0.1'` in `Mochi.serve()` for a local-only server that doesn't ask. Write `Worker` paths with forward slashes, since `--aot` can't follow `.\src\worker.ts` and warns that it may be missing. `appPath()` keys match case-sensitively on Linux and macOS; a Windows binary also finds a mis-cased key, and warns with the right casing.
+Windows Firewall asks about every new executable that listens on all interfaces; set `hostname: '127.0.0.1'` in `Mochi.serve()` for a local-only server that doesn't ask. The minimal template's server reads `HOST` and, when it is set, listens only on that address, e.g. `HOST=127.0.0.1`. Write `Worker` paths with forward slashes, since `--aot` can't follow `.\src\worker.ts` and warns that it may be missing. `appPath()` keys match case-sensitively on Linux and macOS; a Windows binary also finds a mis-cased key, and warns with the right casing.
 
 | Flag                   | Default         | Description                                                                                                |
 | ---------------------- | --------------- | ---------------------------------------------------------------------------------------------------------- |
