@@ -115,14 +115,14 @@ export async function startBinary(binary: string, options: StartOptions & { app?
     cpSync(path.join(options.app ?? '.', file), path.join(dir, file), { recursive: true });
   }
   const server = await start([copy], dir, options).catch((error: unknown) => {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
     throw error;
   });
   return {
     ...server,
     stop: async () => {
       await server.stop();
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
     },
   };
 }
@@ -260,9 +260,9 @@ async function follow(origin: string, key: string, queue: Map<string, string>): 
       continue;
     }
     for (const { path: specifier } of transpiler.scanImports(text)) {
-      const target = new URL(specifier, new URL(url, origin));
-      const next = target.pathname + target.search;
-      if (target.origin === origin && !seen.has(next)) {
+      const target = URL.parse(specifier, new URL(url, origin));
+      const next = target && target.pathname + target.search;
+      if (next && target.origin === origin && !seen.has(next)) {
         seen.add(next);
         queue.set(next, next);
       }
@@ -285,8 +285,8 @@ function references(html: string, origin: string): Map<string, string> {
     if (!value) {
       return;
     }
-    const url = new URL(value, origin);
-    if (url.origin === origin) {
+    const url = URL.parse(value, origin);
+    if (url?.origin === origin) {
       add(url.pathname + url.search, url.pathname + url.search);
     }
   };
@@ -408,7 +408,7 @@ export async function checkParity(options: ParityOptions): Promise<ParityResult>
     }
     return result;
   } finally {
-    rmSync(app, { recursive: true, force: true });
+    rmSync(app, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
