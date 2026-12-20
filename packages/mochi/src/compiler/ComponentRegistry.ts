@@ -688,20 +688,22 @@ export class ComponentRegistry extends RegistryCore {
     // chunk nor the stylesheet, and it ends up attributed to no page at all. The pre-chunking input graph still records
     // the import edge, so CSS is walked there instead. Unbundled specifiers (`svelte`, `node:fs`) appear as edges with
     // no `inputs[]` entry of their own, which is why this compares raw metafile keys rather than resolving every hop.
+    // Depth first, in source order, so the returned set lists stylesheets in the order a page imports them — the order
+    // their links take, as in esbuild and Vite.
     const transitiveSourceInputs = (rootInputKey: string, followDynamic = false): Set<string> => {
       const visited = new Set<string>();
-      const queue = [rootInputKey];
-      while (queue.length > 0) {
-        const key = queue.shift()!;
+      const stack = [rootInputKey];
+      while (stack.length > 0) {
+        const key = stack.pop()!;
         const meta = inputsMeta[key];
         if (visited.has(key) || !meta) {
           continue;
         }
         visited.add(key);
-        for (const imp of meta.imports) {
+        for (const imp of meta.imports.toReversed()) {
           // A dynamic import's `path` is the output chunk; Bun names its source input on the record only from 1.4.3.
           const dynamicEntry = followDynamic && imp.kind === 'dynamic-import' ? (imp.entryPoint ?? outputsMeta[imp.path]?.entryPoint) : undefined;
-          queue.push(dynamicEntry ?? imp.path);
+          stack.push(dynamicEntry ?? imp.path);
         }
       }
       return visited;
@@ -755,7 +757,7 @@ export class ComponentRegistry extends RegistryCore {
       // per-entry subset comes from the source-import walk.
       const entrySourceInputs = transitiveSourceInputs(entryToInputKey.get(filename)!);
       const entryCss = new Set<string>();
-      // Walked in import-graph order, not plugin load order: the loads race, and the link order would follow them.
+      // Walked in import order, not plugin load order: the loads race, and the link order would follow them.
       for (const key of entrySourceInputs) {
         const p = importedCssByKey.get(key);
         if (p) {
