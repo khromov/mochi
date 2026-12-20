@@ -107,15 +107,16 @@ describe('RegistryCompiler.prepareShake', () => {
   });
 
   test('shakes src/ and matches exclude globs against the cwd the registry was created in', async () => {
-    dir = mkdtempSync(path.join(tmpdir(), 'shake-cwd-'));
+    const root = mkdtempSync(path.join(tmpdir(), 'shake-cwd-'));
+    dir = root;
     const app = writeFoldableApp();
-    const src = path.join(dir, 'src');
+    const src = path.join(root, 'src');
     renameSync(app.dir, src);
     const elsewhere = mkdtempSync(path.join(tmpdir(), 'shake-elsewhere-'));
     const cwd = process.cwd();
     let compiler: InstanceType<typeof RegistryCompiler>;
     try {
-      process.chdir(dir);
+      process.chdir(root);
       compiler = makeCompiler({ enabled: true, exclude: ['src/Child.svelte'] });
       // An embedding host, or a Windows `serve()`, can move the cwd before the first manifest miss shakes.
       process.chdir(elsewhere);
@@ -126,7 +127,7 @@ describe('RegistryCompiler.prepareShake', () => {
     }
 
     const cache = shakenSources(compiler);
-    expect([...cache.keys()].map((p) => path.relative(realpathSync(dir), realpathSync(p)))).toEqual([path.join('src', 'Parent.svelte')]);
+    expect([...cache.keys()].map((p) => path.relative(realpathSync(root), realpathSync(p)))).toEqual([path.join('src', 'Parent.svelte')]);
   });
 
   test('logs a per-component before → after breakdown', async () => {
