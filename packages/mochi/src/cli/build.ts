@@ -1,5 +1,6 @@
 import { checkEnvironment } from './checkEnvironment';
-import { ComponentRegistry, formatCompileErrors } from '../compiler/ComponentRegistry';
+import { formatCompileErrors } from '../compiler/RegistryCompiler';
+import { RegistryCore } from '../runtime/registryCore';
 import { buildInlineWebComponent } from '../compiler/buildInlineWebComponent';
 import { DEFAULT_ERROR_PAGE_PATH } from '../runtime/errors';
 import { CLIENT_STATS_COMPONENT } from '../dev/clientStatsRoutes';
@@ -15,7 +16,6 @@ import { scanPublicDir, publicRouteKey } from '../runtime/publicDir';
 import { scanEmailTemplates } from '../email/templates';
 import { encodeSourcePath } from '../compiler/manifestPaths';
 import { resolveOutDir } from '../compiler/resolveOutDir';
-import { loadSvelteConfig } from '../compiler/svelteConfig';
 import { logger, setLogLevel } from '../utils/log';
 import { relForDisplay, toPosixPath } from '../utils/index';
 import { consoleLogger } from '../dev/consoleLogger';
@@ -144,12 +144,11 @@ export async function build(options: MochiBuildOptions): Promise<void> {
       return publicSrc.size;
     });
 
-    const svelteConfig = await loadSvelteConfig(options.svelteConfigPath);
-    const registry = new ComponentRegistry({
+    const registry = new RegistryCore({
       development,
       outDir,
       assetPrefix: options.assetPrefix,
-      svelteConfig,
+      svelteConfigPath: options.svelteConfigPath ?? 'svelte.config.js',
       svelteCompiler: options.svelteCompiler,
       markdown: options.markdown,
       optimize: options.optimize,
@@ -160,7 +159,8 @@ export async function build(options: MochiBuildOptions): Promise<void> {
       // `--dev` build keeps the dev server's immediate per-package lines.
       bufferBarrelWarnings: !development,
     });
-    await timed('shake', () => registry.prepareShake());
+    // Through the core, so this is the same compiler a manifest miss on the server would create.
+    const compiler = await timed('shake', () => registry.compiler());
 
     // One `Bun.build` for every `Mochi.page()` handler emits transitive deps as shared chunks alongside the per-page
     // `.server.js` files instead of inlining them into each page.
@@ -252,13 +252,13 @@ export async function build(options: MochiBuildOptions): Promise<void> {
 
     // Both compileAll passes above defer the client bundle so the second pass
     // doesn't rebuild the same monolithic bundle the first one just produced.
-    await timed('client-bundle', () => registry.finalizeClientBundle());
+    await timed('client-bundle', () => compiler.finalizeClientBundle());
 
     // Flush after every compile pass — including the deferred client bundle — so
     // island-only and client-only barrels are in the summary.
-    registry.flushBarrelWarnings();
+    compiler.flushBarrelWarnings();
 
-    printPrerenderModules(registry.getPrerenderModules().map(relForDisplay));
+    printPrerenderModules(compiler.getPrerenderModules().map(relForDisplay));
 
     allRoutes.sort((a, b) => a.pattern.localeCompare(b.pattern, undefined, { numeric: true }));
     printBuildTree({
@@ -290,11 +290,11 @@ export async function build(options: MochiBuildOptions): Promise<void> {
     const serverIslandScriptPath = path.join(outDir, 'server-island.js');
     const serverIslandJs = await serverIslandScriptPromise;
     await Bun.write(serverIslandScriptPath, serverIslandJs);
-    registry.setServerIslandScript(serverIslandScriptPath, serverIslandJs);
+    compiler.setServerIslandScript(serverIslandScriptPath, serverIslandJs);
 
     // Write manifest
     const manifestPath = path.join(outDir, 'manifest.json');
-    const manifest = registry.toManifest();
+    const manifest = compiler.toManifest();
     // Recorded here rather than in `toManifest()`, since the registry holds no public files: this is the build's own
     // count, and the only evidence at boot that static files existed when it ran.
     manifest.publicFileCount = publicFileCount;
@@ -421,7 +421,7 @@ interface BuildTreeInput {
   /** As passed to `Mochi.serve({ errorPage })`, or Mochi's built-in when unset — either way it lands in the manifest. */
   errorPage: string;
   emails: { file: string; ssrSizeBytes: number }[];
-  /** `[islandName, resolvedPath]`, as `ComponentRegistry.getServerIslandPaths()` records them. */
+  /** `[islandName, resolvedPath]`, as `RegistryCore.getServerIslandPaths()` records them. */
   islands: [string, string][];
   assetPrefix: string;
   stats: Map<string, { ssrSizeBytes: number; hydratableCount: number }>;

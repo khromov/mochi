@@ -3,11 +3,11 @@ import { checkEnvironment } from './cli/checkEnvironment';
 import { existsSync, rmSync, mkdirSync } from 'fs';
 import path from 'node:path';
 import { RegistryCore, type RenderResult } from './runtime/registryCore';
-import type { ComponentRegistry } from './compiler/ComponentRegistry';
+import type { RegistryCompiler } from './compiler/RegistryCompiler';
 import { formatCompileErrors } from './compiler/compileErrors';
 import { MINIFIER_ENV_VAR, resolveJsMinifier } from './compiler/jsMinifierOption';
 import { resolveOutDir } from './compiler/resolveOutDir';
-import { loadCompiler, loadDevWatcher, loadInlineScriptBuilder, loadSvelteConfigModule } from './runtime/compilerLoader';
+import { loadDevWatcher, loadInlineScriptBuilder } from './runtime/compilerLoader';
 import { getStandaloneBuild, appPath, embeddedAppKey, embeddedFileResponse, embeddedShellPath, sourcePath } from './runtime/standalone';
 import { buildClientStatsRoutes, CLIENT_STATS_COMPONENT } from './dev/clientStatsRoutes';
 import { buildEmailViewerRoutes, EMAIL_VIEWER_COMPONENT } from './dev/emailViewerRoutes';
@@ -413,8 +413,8 @@ export class Mochi {
       const css = cssStylePrefix + cssLinks;
       const body = result.body + debugInfoScript + pageEntryScript + toolbarDiv;
       const fontSubsetCheck =
-        registry.fontSubsetCheckClientJs && result.fontSubsetFaces
-          ? inlineScript(`window.__mochi_font_subsets=${jsonForHtml(rangesByFamily(result.fontSubsetFaces))}`, attr) + inlineScript(registry.fontSubsetCheckClientJs, attr)
+        registry.state.fontSubsetCheckClientJs && result.fontSubsetFaces
+          ? inlineScript(`window.__mochi_font_subsets=${jsonForHtml(rangesByFamily(result.fontSubsetFaces))}`, attr) + inlineScript(registry.state.fontSubsetCheckClientJs, attr)
           : '';
       const script =
         (bootstrapUrl ? `<script type="module"${attr} src="${bootstrapUrl}"></script>` : '') +
@@ -633,25 +633,30 @@ export class Mochi {
     // In production, load prebuilt assets from manifest if available
     const manifestPath = options.manifest ?? `${outDir}/manifest.json`;
     let registry: RegistryCore;
-    // The dev watcher needs the compiling subclass; production keeps the runtime half until a manifest miss loads it.
-    let devRegistry: ComponentRegistry | undefined;
+    // The dev watcher drives the compiler directly; production loads one only on a manifest miss.
+    let devCompiler: RegistryCompiler | undefined;
     if (standalone) {
       registry = await RegistryCore.fromStandalone(standalone, { fonts: options.fonts });
     } else if (!development && existsSync(manifestPath)) {
       logger.info(`Loading prebuilt manifest from ${relForDisplay(manifestPath)}`);
       // The registry takes its outDir from the manifest's own directory, so an explicit `manifest` pointing elsewhere
       // relocates on-demand island compiles along with it.
-      registry = await RegistryCore.fromManifest(manifestPath, development, { fonts: options.fonts });
+      registry = await RegistryCore.fromManifest(manifestPath, development, {
+        fonts: options.fonts,
+        debugBar: options.debugBar,
+        svelteConfigPath: options.svelteConfigPath ?? 'svelte.config.js',
+        svelteCompiler: options.svelteCompiler,
+        markdown: options.markdown,
+        optimize: options.optimize,
+        barrelWarnings: options.barrelWarnings,
+      });
     } else {
-      const { ComponentRegistry } = await loadCompiler();
-      const { loadSvelteConfig } = await loadSvelteConfigModule();
-      const svelteConfig = await loadSvelteConfig(options.svelteConfigPath);
-      const compiling = new ComponentRegistry({
+      const compiling = new RegistryCore({
         development,
         debugBar: options.debugBar,
         outDir,
         assetPrefix: options.assetPrefix,
-        svelteConfig,
+        svelteConfigPath: options.svelteConfigPath ?? 'svelte.config.js',
         svelteCompiler: options.svelteCompiler,
         markdown: options.markdown,
         optimize: options.optimize,
@@ -659,11 +664,10 @@ export class Mochi {
         barrelWarnings: options.barrelWarnings,
         fonts: options.fonts,
       });
-      // No-op in dev or when the option is off; production-without-manifest
-      // compiles at startup, so the shake must run before the first compile.
-      await compiling.prepareShake();
+      // Eager: the dev watcher drives it, and a production boot without a manifest must shake before its first compile.
+      const compiler = await compiling.compiler();
       if (development) {
-        devRegistry = compiling;
+        devCompiler = compiler;
         // outDir is the dev-only dir (.mochi/dev). Wipe it whole each startup so
         // stale entry-hmr / import-css / compiled chunks can't leak across restarts.
         rmSync(outDir, { recursive: true, force: true });
@@ -783,7 +787,7 @@ export class Mochi {
     // Prod-with-manifest restores this from disk (baked by `build()`); otherwise
     // build it on demand. LiveReload is dev-only, so it's never prebuilt.
     const serverIslandClientJs =
-      registry.serverIslandClientJs ?? (await (await loadInlineScriptBuilder()).buildInlineWebComponent('./web-components/ServerIsland.ts', registry.minifier));
+      registry.state.serverIslandClientJs ?? (await (await loadInlineScriptBuilder()).buildInlineWebComponent('./web-components/ServerIsland.ts', registry.minifier));
     const liveReloadClientJs = liveReloadEnabled ? await (await loadInlineScriptBuilder()).buildInlineWebComponent('./web-components/LiveReload.ts', registry.minifier) : '';
 
     // Precompute request-invariant shell fragments once; `getTemplate` reads the
@@ -2318,11 +2322,11 @@ export class Mochi {
       })();
     }
 
-    if (devRegistry) {
+    if (devCompiler) {
       const { startDevWatcher } = await loadDevWatcher();
       await startDevWatcher({
         initialCronSignature: cronSignature(declaredCron),
-        registry: devRegistry,
+        compiler: devCompiler,
         server,
         options,
         liveReloadClients,

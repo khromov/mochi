@@ -6,8 +6,8 @@ import type { BunPlugin } from 'bun';
 import { relForDisplay, resolveArgsPath, toCompileErrorLogs, toPosixPath } from '../utils';
 import { logger } from '../utils/log';
 import { mochiEvents } from '../events';
-import { detectHeavyBarrels, formatBarrelLine, formatBarrelSummary, type BarrelMetafile } from './barrelDetect';
-import type { MarkdownConfig, MochiManifest } from '../types';
+import { detectHeavyBarrels, formatBarrelLine, formatBarrelSummary, type BarrelMetafile, type HeavyBarrel } from './barrelDetect';
+import type { MarkdownConfig, MochiManifest, MochiSvelteShakerOptions } from '../types';
 import {
   adoptEmittedFontAssets,
   classifyFontAssets,
@@ -22,8 +22,8 @@ import { type HydratableComponent, type PreprocessIslandError, type ServerIsland
 import { cachedPreprocessHydratable, createPreprocessCacheStats } from './preprocessCache';
 import { isCssTracked } from './cssTracking';
 import { CompileCache, compileFingerprint, createCompileCacheStats, type CompileCacheStats } from './compileCache';
-import { mergeCompilerOptions } from './svelteConfig';
-import { backendId, resolveSvelteCompiler, type SvelteCompilerBackend } from './svelteCompilerBackend';
+import { loadSvelteConfig, mergeCompilerOptions, type MochiSvelteConfig } from './svelteConfig';
+import { backendId, resolveSvelteCompiler, type MochiSvelteCompiler, type SvelteCompilerBackend } from './svelteCompilerBackend';
 import { applyFilter } from '../extensions';
 import { compilerFilename, encodeSourcePath } from './manifestPaths';
 import { sourcePathKey } from './sourcePathKey';
@@ -32,7 +32,7 @@ import { serverOnlyModuleGuard } from './serverOnlyModuleGuard';
 import { registerServerOnlyComponentStubs } from './serverOnlyComponents';
 import { SERVER_ONLY_MODULE_NAMESPACE, SSR_ONLY_COMPONENT_NAMESPACE } from './bundleInputPaths';
 import { renderMochiEnvServer } from './virtualModuleTemplate';
-import { buildDebugBarBundle } from './buildDebugBarBundle';
+import { buildDebugBarBundle, type DebugBarBundle } from './buildDebugBarBundle';
 import { buildInlineWebComponent } from './buildInlineWebComponent';
 import { formatBuildMessages } from './formatBuildMessages';
 import { clientBuildDefine, registerEsmEnvStrip, registerMochiEnvClient, registerSvelteModuleLoader } from './clientBuildLoaders';
@@ -47,11 +47,12 @@ import prettyBytes from '../vendor/pretty-bytes';
 import { formatRanges, mergeFontSubsetSpecs, parseFontSubsetSpec, scanImportAttributes, scriptKindOf, type FontSubsetSpec } from './fontImportAttributes';
 import { applyFontSubsets } from './fontSubset';
 import { formatCompileError, type MochiCompileError } from './compileErrors';
-import { indexHydratables, MANIFEST_VERSION, RegistryCore, type FontSubsetFace } from '../runtime/registryCore';
+import { indexHydratables, MANIFEST_VERSION, type FontSubsetFace, type RegistryCore } from '../runtime/registryCore';
+import type { RegistryState } from '../runtime/registryState';
 
 export { formatCompileErrors, type MochiCompileError } from './compileErrors';
 export { RegistryCore } from '../runtime/registryCore';
-export type { ComponentRegistryOptions, FontSubsetFace, RenderResult, StaticRenderResult } from '../runtime/registryCore';
+export type { RegistryOptions, FontSubsetFace, RenderResult, StaticRenderResult } from '../runtime/registryCore';
 
 function sortedByKey<V>(table: Record<string, V>): Record<string, V> {
   return Object.fromEntries(Object.entries(table).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
@@ -202,14 +203,95 @@ function createMarkdownLoader(opts: {
 }
 
 /**
- * The compiling half of the registry. A manifest-restored `RegistryCore` swaps its prototype to this class on a miss, so it
- * must declare no instance state of its own — no fields, `#private` ones included; keep state on `RegistryCore`.
+ * The compiling half of the registry. It writes everything it compiles into its core's `RegistryState`, so the core
+ * serves the result; what only compiling needs (caches, config, warn-once sets) stays here.
  */
-export class ComponentRegistry extends RegistryCore {
+export class RegistryCompiler {
+  readonly core: RegistryCore;
+  readonly state: RegistryState;
+  readonly development: boolean;
+  readonly debugBarEnabled: boolean;
+  readonly outDir: string;
+  readonly assetPrefix: string;
+  readonly minifier: MochiJsMinifier;
+  svelteConfig: MochiSvelteConfig;
+  private readonly svelteCompiler: MochiSvelteCompiler | undefined;
+  readonly markdown: MarkdownConfig | undefined;
+  readonly optimize: boolean | MochiSvelteShakerOptions;
+  /** Instance-scoped so two registries with different markdown/preprocessor config can't serve each other stale output for the same path — see {@link CompileCache}. */
+  readonly compileCache = new CompileCache();
+  /** Disk path recorded for the manifest; see `RegistryState.serverIslandClientJs`. */
+  private serverIslandScriptFile?: string;
+  private debugBarBundle: DebugBarBundle | null = null;
+  private debugBarBuildPromise: Promise<DebugBarBundle> | null = null;
+  /**
+   * Last-extracted raw CSS per component path, letting `compileAll`'s write-CSS-files loop decide on content equality
+   * rather than mere presence in `cssFileUrls` — otherwise an HMR recompile of a child short-circuits and leaves the stale hashed URL.
+   */
+  private cssRawByPath: Map<string, string> = new Map();
+  /** A prerendered module's imports vanish from the bundle, so the metafile cannot say which first-party files feed it. */
+  private prerenderInputs: Map<string, Set<string>> = new Map();
+  /** Font-subset warnings already printed, so one that many pages share is reported once. */
+  private readonly fontSubsetWarnings: Set<string> = new Set();
+  /** Tail of the serialized `bundleImportedCss` chain; see the comment there for why batches may not overlap. */
+  private importedCssBatches: Promise<unknown> = Promise.resolve();
+  private warnedOxcFallback = false;
+  private readonly fontInlineThreshold: number;
+  private readonly fontDropLegacyWoff: boolean;
+  private readonly barrelWarningsEnabled: boolean;
+  private readonly barrelIgnore: Set<string>;
+  private readonly barrelMinBytes: number;
+  private readonly barrelBuffering: boolean;
+  /** Packages already warned about this process, so the warning fires once, not on every rebuild. */
+  private readonly warnedBarrels = new Set<string>();
+  private readonly warnedRetainedStubs = new Set<string>();
+  private readonly warnedOxcDroppedCalls = new Set<string>();
+  /** Buffer used when `bufferBarrelWarnings` is on: barrels collected across the build, flushed as one grouped summary by `flushBarrelWarnings()`. */
+  private pendingBarrels: HeavyBarrel[] = [];
+  /** absPath → slimmed `.svelte` source from the last `prepareShake()`; empty when shaking is off. */
+  private shakenSources: Map<string, string> = new Map();
+  /** Bumped each time `buildClientBundle()` runs; read+reset by `recompileAll()`. */
+  private clientBundleCallCount = 0;
+
+  /** Use `core.compiler()` outside unit tests: it also loads `svelte.config.js` and shakes, and keeps one compiler per core. */
+  constructor(core: RegistryCore) {
+    const opts = core.options;
+    this.core = core;
+    this.state = core.state;
+    this.development = core.development;
+    this.debugBarEnabled = core.debugBarEnabled;
+    this.outDir = core.outDir;
+    this.assetPrefix = core.assetPrefix;
+    this.minifier = core.minifier;
+    this.svelteConfig = opts.svelteConfig ?? {};
+    this.svelteCompiler = opts.svelteCompiler;
+    this.markdown = opts.markdown;
+    this.optimize = opts.optimize ?? false;
+    this.fontInlineThreshold = opts.fonts?.inlineThreshold ?? 4096;
+    this.fontDropLegacyWoff = opts.fonts?.dropLegacyWoff ?? true;
+    const bw = opts.barrelWarnings;
+    this.barrelWarningsEnabled = bw !== false;
+    this.barrelIgnore = new Set(typeof bw === 'object' ? (bw.ignore ?? []) : []);
+    this.barrelMinBytes = (typeof bw === 'object' ? bw.minBytes : undefined) ?? 50 * 1024;
+    this.barrelBuffering = opts.bufferBarrelWarnings ?? false;
+  }
+
+  /** What `RegistryCore.compiler()` builds: the same pipeline for `build`, the dev server and a manifest miss. */
+  static async create(core: RegistryCore): Promise<RegistryCompiler> {
+    const compiler = new RegistryCompiler(core);
+    if (core.options.svelteConfig === undefined && core.options.svelteConfigPath !== undefined) {
+      compiler.svelteConfig = await loadSvelteConfig(core.options.svelteConfigPath);
+    }
+    // The shake must run before the first compile; it is a no-op in dev or with `optimize` off.
+    await compiler.prepareShake();
+    return compiler;
+  }
+
+
   private prerenderContext(evaluations: PrerenderEvaluationCache): PrerenderContext {
     return {
       development: this.development,
-      isPrebuilt: () => this.loadedFromManifest,
+      isPrebuilt: () => this.core.loadedFromManifest,
       onInputs: (prerenderPath, inputs) => this.prerenderInputs.set(path.resolve(prerenderPath), inputs),
       evaluations,
     };
@@ -218,7 +300,7 @@ export class ComponentRegistry extends RegistryCore {
   /** Distinct `*.prerender.ts` modules across every compiled page's dep graph, for the build report and the dev watcher. */
   getPrerenderModules(): string[] {
     const files = new Set<string>();
-    for (const deps of this.entryDeps.values()) {
+    for (const deps of this.state.entryDeps.values()) {
       for (const dep of deps) {
         if (PRERENDER_MODULE_FILTER.test(dep)) {
           files.add(dep);
@@ -321,7 +403,7 @@ export class ComponentRegistry extends RegistryCore {
    * omitted the `oxc-minify` dev dependency, so there a missing package degrades to Bun instead of failing the request.
    */
   private async clientMinifier(): Promise<MochiJsMinifier> {
-    if (this.minifier !== 'oxc' || !this.loadedFromManifest) {
+    if (this.minifier !== 'oxc' || !this.core.loadedFromManifest) {
       return this.minifier;
     }
     try {
@@ -353,25 +435,25 @@ export class ComponentRegistry extends RegistryCore {
   /** Record the prebuilt ServerIsland inline script (content + disk path for the manifest). */
   setServerIslandScript(diskPath: string, content: string): void {
     this.serverIslandScriptFile = diskPath;
-    this.serverIslandClientJs = content;
+    this.state.serverIslandClientJs = content;
   }
 
   /**
    * Compile a cohort of page entrypoints in one `Bun.build` with `splitting: true`, so shared transitive deps land in
    * chunk files alongside each `<basename>.server.js` and are emitted exactly once across the cohort.
    */
-  override async compileAll(filenames: string[], opts: { force?: boolean; deferClientBundle?: boolean } = {}): Promise<void> {
+  async compileAll(filenames: string[], opts: { force?: boolean; deferClientBundle?: boolean } = {}): Promise<void> {
     // Every source-keyed map uses the resolved absolute path, so a component registered as `./src/X.svelte` or as an
     // absolute path hits the same entry, including entries restored from a manifest built elsewhere.
     const resolved = [...new Set(filenames.map((f) => path.resolve(f)))];
-    const todo = opts.force ? resolved : resolved.filter((f) => !this.compiledComponents.has(f));
+    const todo = opts.force ? resolved : resolved.filter((f) => !this.state.compiledComponents.has(f));
     if (todo.length === 0) {
       return;
     }
 
     // A prebuilt manifest is meant to cover every component the app renders, so a miss costs a cold compile on the
     // request that hit it — and means this deploy needs its Svelte sources and the compiler at runtime.
-    if (this.loadedFromManifest && !this.development && !opts.force) {
+    if (this.core.loadedFromManifest && !this.development && !opts.force) {
       logger.warn(
         `${todo.length} component(s) are missing from the prebuilt manifest and will be compiled now:\n` +
           todo.map((f) => `  - ${relForDisplay(f)}`).join('\n') +
@@ -413,8 +495,8 @@ export class ComponentRegistry extends RegistryCore {
     const imageAssetLoader = createImageAssetLoader({
       outDir: this.outDir,
       assetPrefix: this.assetPrefix,
-      assets: this.localImageAssets,
-      rejectUnknown: this.loadedFromManifest && !this.development,
+      assets: this.state.localImageAssets,
+      rejectUnknown: this.core.loadedFromManifest && !this.development,
     });
 
     const prerenderModuleLoader = createPrerenderModuleLoader(this.prerenderContext(evaluations));
@@ -570,7 +652,7 @@ export class ComponentRegistry extends RegistryCore {
     // fires for every entry before Bun resolves transitive JS deps, so a later bundler failure must not swallow a
     // structural error already detected — including under the `bun test`-only EISDIR bug, where the SSR build fails
     // after preprocessing succeeded.
-    this.errors = this.errors.filter(
+    this.state.errors = this.state.errors.filter(
       (e) =>
         !(e.kind === 'nested-hydration' && fileHydratables.has(e.parentPath)) &&
         !(e.kind === 'defer-in-hydratable' && fileServerIslands.has(e.parentPath)) &&
@@ -591,7 +673,7 @@ export class ComponentRegistry extends RegistryCore {
             compileError = { kind: 'unresolved-island', component: err.component, directive: err.directive, filePath: err.filePath, importSource: err.importSource };
             break;
         }
-        this.errors.push(compileError);
+        this.state.errors.push(compileError);
         logger.error(`\n${formatCompileError(compileError)}\n`);
       }
     }
@@ -604,7 +686,7 @@ export class ComponentRegistry extends RegistryCore {
       if (hydratablePaths.has(filePath) && children.length > 0) {
         const parent = allHydratables.find((h) => h.resolvedPath === filePath)!;
         for (const child of children) {
-          this.errors.push({
+          this.state.errors.push({
             kind: 'nested-hydration',
             parent: parent.displayName,
             child: child.displayName,
@@ -625,7 +707,7 @@ export class ComponentRegistry extends RegistryCore {
       if (hydratablePaths.has(filePath) && children.length > 0) {
         const parent = allHydratables.find((h) => h.resolvedPath === filePath)!;
         for (const child of children) {
-          this.errors.push({
+          this.state.errors.push({
             kind: 'defer-in-hydratable',
             parent: parent.displayName,
             child: child.displayName,
@@ -736,7 +818,7 @@ export class ComponentRegistry extends RegistryCore {
     // after: either way a stale module meets an always-linked stylesheet rather than a pruned one.
     for (const [filePath, tracked] of cssTrackingUpdates) {
       if (!tracked) {
-        this.trackedCss.delete(filePath);
+        this.state.trackedCss.delete(filePath);
       }
     }
 
@@ -773,7 +855,7 @@ export class ComponentRegistry extends RegistryCore {
           entryCss.add(this.cssVariantFor(p, filename, entrySourceInputs, subsetRequests));
         }
       }
-      this.entryImportedCss.set(filename, entryCss);
+      this.state.entryImportedCss.set(filename, entryCss);
       // A module holding only a stylesheet import compiles to nothing and drops out of the output graph, so it is added
       // here for an edit to its import attributes to recompile the page.
       for (const key of subsetRequests.keys()) {
@@ -784,7 +866,7 @@ export class ComponentRegistry extends RegistryCore {
 
       // Dev-watcher dep tracking: every absolute file path that contributed
       // to this entry's bundle (via its own output and any shared chunks).
-      this.entryDeps.set(filename, entryInputs);
+      this.state.entryDeps.set(filename, entryInputs);
 
       // Per-entry hydratables / CSS components, restricted to files reachable
       // from this entry. With one batched build, plugin closures see every
@@ -810,7 +892,7 @@ export class ComponentRegistry extends RegistryCore {
         }
       }
 
-      this.compiledComponents.set(filename, {
+      this.state.compiledComponents.set(filename, {
         module: mod,
         cssComponents: entryCssComponents,
         hydratables: entryHydratables,
@@ -829,7 +911,7 @@ export class ComponentRegistry extends RegistryCore {
 
     for (const [filePath, tracked] of cssTrackingUpdates) {
       if (tracked) {
-        this.trackedCss.set(filePath, encodeSourcePath(filePath));
+        this.state.trackedCss.set(filePath, encodeSourcePath(filePath));
       }
     }
 
@@ -849,7 +931,7 @@ export class ComponentRegistry extends RegistryCore {
         rootKey = inputKeyByRealPath.get(realpathOrSelf(islandPath));
       }
       if (!rootKey) {
-        this.islandCss.set(islandPath, new Set(cssMap.keys()));
+        this.state.islandCss.set(islandPath, new Set(cssMap.keys()));
         continue;
       }
       const css = new Set<string>();
@@ -859,7 +941,7 @@ export class ComponentRegistry extends RegistryCore {
           css.add(loaded);
         }
       }
-      this.islandCss.set(islandPath, css);
+      this.state.islandCss.set(islandPath, css);
     }
 
     // The build's entrypoints are exactly `todo`, so every stylesheet the plugin loaded must belong to at least one of
@@ -928,28 +1010,28 @@ export class ComponentRegistry extends RegistryCore {
         const cssFilename = `${compName}-${hash}.css`;
         const cssUrl = `${this.assetPrefix}/css/${cssFilename}`;
         cssWrites.push(Bun.write(`${cssOutDir}/${cssFilename}`, minified));
-        this.clientFiles.set(cssUrl, minified);
-        this.cssFileUrls.set(componentPath, cssUrl);
+        this.state.clientFiles.set(cssUrl, minified);
+        this.state.cssFileUrls.set(componentPath, cssUrl);
         this.cssRawByPath.set(componentPath, cssCode);
       }
       await Promise.all(cssWrites);
     }
 
     if (importedCssPaths.size > 0) {
-      await this.bundleImportedCss(new Set([...todo.flatMap((f) => [...(this.entryImportedCss.get(f) ?? [])]), ...unattributedCss]));
+      await this.bundleImportedCss(new Set([...todo.flatMap((f) => [...(this.state.entryImportedCss.get(f) ?? [])]), ...unattributedCss]));
     }
 
     // Register server island component paths
     for (const si of allServerIslands) {
-      this.serverIslandPaths.set(si.name, si.resolvedPath);
+      this.state.serverIslandPaths.set(si.name, si.resolvedPath);
       if (si.exportName !== 'default') {
-        this.serverIslandExports.set(si.name, si.exportName);
+        this.state.serverIslandExports.set(si.name, si.exportName);
       } else {
-        this.serverIslandExports.delete(si.name);
+        this.state.serverIslandExports.delete(si.name);
       }
     }
 
-    this.hydratableComponents.push(...allHydratables);
+    this.state.hydratableComponents.push(...allHydratables);
     if (!opts.deferClientBundle && allHydratables.length > 0) {
       await this.buildClientBundle(evaluations);
     }
@@ -960,7 +1042,7 @@ export class ComponentRegistry extends RegistryCore {
    * compiles pages, then server islands, and without deferral each pass rebuilds the same monolithic bundle.
    */
   async finalizeClientBundle(): Promise<void> {
-    if (this.hydratableComponents.length > 0) {
+    if (this.state.hydratableComponents.length > 0) {
       await this.buildClientBundle();
     }
   }
@@ -981,7 +1063,7 @@ export class ComponentRegistry extends RegistryCore {
     // named exports of one file, or two pages aliasing the same file's default
     // under different local names, are distinct islands that each need an entry.
     const unique = new Map<string, HydratableComponent>();
-    for (const c of this.hydratableComponents) {
+    for (const c of this.state.hydratableComponents) {
       unique.set(c.name, c);
     }
 
@@ -1026,8 +1108,8 @@ export class ComponentRegistry extends RegistryCore {
     const imageAssetLoader = createImageAssetLoader({
       outDir: this.outDir,
       assetPrefix: this.assetPrefix,
-      assets: this.localImageAssets,
-      rejectUnknown: this.loadedFromManifest && !this.development,
+      assets: this.state.localImageAssets,
+      rejectUnknown: this.core.loadedFromManifest && !this.development,
     });
 
     const prerenderModuleLoader = createPrerenderModuleLoader(this.prerenderContext(evaluations));
@@ -1202,7 +1284,7 @@ export class ComponentRegistry extends RegistryCore {
         };
       });
       outputStats.sort((a, b) => b.size - a.size);
-      this.clientStats = { outputs: outputStats };
+      this.state.clientStats = { outputs: outputStats };
       this.warnOnRetainedComponentStubs(result.metafile);
       this.warnOnBarrelImports(result.metafile);
     }
@@ -1213,19 +1295,19 @@ export class ComponentRegistry extends RegistryCore {
     const clientPrefix = `${this.assetPrefix}/client/`;
     // Snapshot the keys: the loop deletes from `clientFiles` while iterating it.
     // oxlint-disable-next-line no-useless-spread
-    for (const key of [...this.clientFiles.keys()]) {
+    for (const key of [...this.state.clientFiles.keys()]) {
       if (key.startsWith(clientPrefix)) {
-        this.clientFiles.delete(key);
+        this.state.clientFiles.delete(key);
       }
     }
     for (const [k, v] of newClientFiles) {
-      this.clientFiles.set(k, v);
+      this.state.clientFiles.set(k, v);
     }
-    this.componentEntryUrls.clear();
+    this.state.componentEntryUrls.clear();
     for (const [k, v] of newComponentEntryUrls) {
-      this.componentEntryUrls.set(k, v);
+      this.state.componentEntryUrls.set(k, v);
     }
-    this.islandBootstrapUrl = newIslandBootstrapUrl;
+    this.state.islandBootstrapUrl = newIslandBootstrapUrl;
 
     if (this.debugBarBuildPromise && !this.debugBarBundle) {
       try {
@@ -1239,13 +1321,13 @@ export class ComponentRegistry extends RegistryCore {
     }
     if (this.debugBarBundle) {
       const debugBarUrl = `${clientPrefix}${this.debugBarBundle.fileName}`;
-      this.clientFiles.set(debugBarUrl, this.debugBarBundle.contents);
-      this.debugBarUrl = debugBarUrl;
+      this.state.clientFiles.set(debugBarUrl, this.debugBarBundle.contents);
+      this.state.debugBarUrl = debugBarUrl;
     } else {
-      this.debugBarUrl = null;
+      this.state.debugBarUrl = null;
     }
 
-    const outputBytes = this.clientStats?.outputs.reduce((sum, o) => sum + o.size, 0) ?? 0;
+    const outputBytes = this.state.clientStats?.outputs.reduce((sum, o) => sum + o.size, 0) ?? 0;
     mochiEvents.emit('client-bundle:complete', {
       entryCount: entrypoints.length,
       outputBytes,
@@ -1342,47 +1424,47 @@ export class ComponentRegistry extends RegistryCore {
 
   /** Clear all compiled/cached state so components are recompiled on next render. */
   clearCompileCache(): void {
-    this.compiledComponents.clear();
-    this.hydratableComponents = [];
-    this.componentEntryUrls.clear();
-    this.islandBootstrapUrl = null;
-    this.debugBarUrl = null;
-    this.clientFiles.clear();
-    this.cssFileUrls.clear();
+    this.state.compiledComponents.clear();
+    this.state.hydratableComponents = [];
+    this.state.componentEntryUrls.clear();
+    this.state.islandBootstrapUrl = null;
+    this.state.debugBarUrl = null;
+    this.state.clientFiles.clear();
+    this.state.cssFileUrls.clear();
     this.cssRawByPath.clear();
-    this.trackedCss.clear();
-    this.islandCss.clear();
-    this.importedCssUrls.clear();
-    this.entryImportedCss.clear();
-    this.entryDeps.clear();
-    this.importedCssStats = [];
-    this.clientStats = null;
-    this.errors = [];
-    this.serverIslandPaths.clear();
-    this.serverIslandExports.clear();
+    this.state.trackedCss.clear();
+    this.state.islandCss.clear();
+    this.state.importedCssUrls.clear();
+    this.state.entryImportedCss.clear();
+    this.state.entryDeps.clear();
+    this.state.importedCssStats = [];
+    this.state.clientStats = null;
+    this.state.errors = [];
+    this.state.serverIslandPaths.clear();
+    this.state.serverIslandExports.clear();
     // Only the per-registry map is cleared; `localAssetRegistry` on globalThis stays append-only so already-rendered dev
     // HTML can still resolve a replaced image's old hashed URL, and the manifest builds from this map, keeping stale
     // globals out of prod.
-    this.localImageAssets.clear();
+    this.state.localImageAssets.clear();
     this.retireFontAssets();
-    this.importedCssFontPreloads.clear();
-    this.importedCssSubsets.clear();
+    this.state.importedCssFontPreloads.clear();
+    this.state.importedCssSubsets.clear();
     this.fontSubsetWarnings.clear();
-    this.importedCssSubsetFaces.clear();
+    this.state.importedCssSubsetFaces.clear();
   }
 
   /** Dev-only: bridges the async gap during a re-bundle by keeping old hashed font URLs resolvable via `devStaleFontAssets` while the manifest reads only the live map. */
   private retireFontAssets(): void {
     if (this.development) {
-      for (const [url, asset] of this.fontAssets) {
-        this.devStaleFontAssets.set(url, asset);
+      for (const [url, asset] of this.state.fontAssets) {
+        this.state.devStaleFontAssets.set(url, asset);
       }
     }
-    this.fontAssets.clear();
+    this.state.fontAssets.clear();
   }
 
   /**
-   * Bundle a set of side-effect CSS import variants in parallel, pushing a `css-bundle-failed` entry into `this.errors` on
+   * Bundle a set of side-effect CSS import variants in parallel, pushing a `css-bundle-failed` entry into `this.state.errors` on
    * failure so the dev overlay surfaces it. Hashed naming keeps entrypoints sharing a filename — every fontsource package
    * ships `index.css` — from colliding.
    */
@@ -1429,7 +1511,7 @@ export class ComponentRegistry extends RegistryCore {
 
   private async bundleImportedCssBatch(variants: Iterable<string>): Promise<void> {
     const importCssOutDir = path.resolve(`${this.outDir}/import-css`);
-    const todo = [...variants].filter((variant) => !this.importedCssUrls.has(variant));
+    const todo = [...variants].filter((variant) => !this.state.importedCssUrls.has(variant));
     if (todo.length === 0) {
       return;
     }
@@ -1439,7 +1521,7 @@ export class ComponentRegistry extends RegistryCore {
     // The same copy can be adopted by one stylesheet and left in place by another, whose url() still names it.
     const liveArtifacts = new Set<string>();
     const bundleVariant = async (variant: string): Promise<void> => {
-      const { cssPath, groups } = this.importedCssSubsets.get(variant) ?? { cssPath: variant, groups: [] };
+      const { cssPath, groups } = this.state.importedCssSubsets.get(variant) ?? { cssPath: variant, groups: [] };
       // Bun's CSS bundler resolves every url() itself and runs plugin hooks for them, so font discovery rides the
       // bundler: large fonts become tiny marker data: URIs (see createFontMarkerPlugin) substituted below.
       const { plugin: fontPlugin, refs: fontRefs } = createFontMarkerPlugin(this.fontInlineThreshold, { markAll: groups.length > 0 });
@@ -1458,14 +1540,14 @@ export class ComponentRegistry extends RegistryCore {
       if (!cssResult.success) {
         const message = `\n${formatBuildMessages(cssResult.logs)}`;
         logger.error(`Failed to bundle CSS import ${cssPath}:${message}`);
-        this.errors.push({ kind: 'css-bundle-failed', cssPath, message });
+        this.state.errors.push({ kind: 'css-bundle-failed', cssPath, message });
         return;
       }
       const out = cssResult.outputs.find((o) => o.path.endsWith('.css'));
       if (!out) {
         const message = 'bundle produced no .css output';
         logger.error(`CSS bundle for ${cssPath}: ${message}`);
-        this.errors.push({ kind: 'css-bundle-failed', cssPath, message });
+        this.state.errors.push({ kind: 'css-bundle-failed', cssPath, message });
         return;
       }
       // Read from disk: when Bun.build writes via `outdir`, the output's
@@ -1490,7 +1572,7 @@ export class ComponentRegistry extends RegistryCore {
       for (const assetPath of adopted.missing) {
         const message = `the bundler's copy of ${relForDisplay(assetPath)} vanished before it could be read, so its @font-face still points at a file no route serves. Please report this.`;
         logger.error(`CSS bundle for ${cssPath}: ${message}`);
-        this.errors.push({ kind: 'css-bundle-failed', cssPath, message });
+        this.state.errors.push({ kind: 'css-bundle-failed', cssPath, message });
       }
       // Bun printed these relative to the stylesheet, so serving them under its `import-css/` prefix is what makes
       // the URL it already wrote resolve.
@@ -1498,11 +1580,11 @@ export class ComponentRegistry extends RegistryCore {
         liveArtifacts.add(assetPath);
         const name = path.basename(assetPath);
         const file = Bun.file(assetPath);
-        this.importCssAssets.set(`${this.assetPrefix}/import-css/${name}`, { diskPath: assetPath, contentType: file.type });
+        this.state.importCssAssets.set(`${this.assetPrefix}/import-css/${name}`, { diskPath: assetPath, contentType: file.type });
         // Deduped against the stats rather than the map, which a dev re-bundle rebuilds while leaving entries in place.
         const statName = path.posix.join('import-css', name);
-        if (!this.importedCssStats.some((s) => s.name === statName)) {
-          this.importedCssStats.push({ name: statName, size: file.size, inputs: [], imports: [] });
+        if (!this.state.importedCssStats.some((s) => s.name === statName)) {
+          this.state.importedCssStats.push({ name: statName, size: file.size, inputs: [], imports: [] });
         }
       }
       const fontPass = classifyFontAssets(cssText, fontRefs, { dropLegacyWoff: this.fontDropLegacyWoff });
@@ -1510,7 +1592,7 @@ export class ComponentRegistry extends RegistryCore {
       if (fontPass.parseFailed) {
         const message = 'the bundled stylesheet could not be parsed, so any extracted font is still a marker where its bytes should be. Please report this.';
         logger.error(`CSS bundle for ${cssPath}: ${message}`);
-        this.errors.push({ kind: 'css-bundle-failed', cssPath, message });
+        this.state.errors.push({ kind: 'css-bundle-failed', cssPath, message });
       }
       const preloadUrls: string[] = [];
       const subsetFaces: FontSubsetFace[] = [];
@@ -1547,7 +1629,7 @@ export class ComponentRegistry extends RegistryCore {
           subsetOutcome = 'failed';
           const message = e instanceof Error ? e.message : String(e);
           logger.error(`CSS bundle for ${cssPath}: ${message}`);
-          this.errors.push({ kind: 'css-bundle-failed', cssPath, message });
+          this.state.errors.push({ kind: 'css-bundle-failed', cssPath, message });
         }
       }
       if (groups.length > 0 && subsetOutcome === 'none') {
@@ -1565,7 +1647,7 @@ export class ComponentRegistry extends RegistryCore {
         if (fontChangedSinceResolved(font.ref, bytes)) {
           const message = `the source font ${relForDisplay(font.ref.path)} was ${font.ref.size} bytes when the bundle resolved it but read back ${bytes.length}, so it changed mid-build. If this persists the file is corrupt.`;
           logger.error(`CSS bundle for ${cssPath}: ${message}`);
-          this.errors.push({ kind: 'css-bundle-failed', cssPath, message });
+          this.state.errors.push({ kind: 'css-bundle-failed', cssPath, message });
         }
         const fontUrl = await this.emitFontAsset(font.ref, bytes, font.contentType);
         fontUrlByMarker.set(font.markerUri, fontUrl);
@@ -1578,7 +1660,7 @@ export class ComponentRegistry extends RegistryCore {
         if (cssText.includes(font.ref.markerB64)) {
           const message = `extracted font ${relForDisplay(font.ref.path)} kept its marker after URL substitution — the bundler printed a url() form the substitution missed. Please report this.`;
           logger.error(`CSS bundle for ${cssPath}: ${message}`);
-          this.errors.push({ kind: 'css-bundle-failed', cssPath, message });
+          this.state.errors.push({ kind: 'css-bundle-failed', cssPath, message });
         }
       }
       let outPath = out.path;
@@ -1591,15 +1673,15 @@ export class ComponentRegistry extends RegistryCore {
       }
       const urlPath = `${this.assetPrefix}/import-css/${path.basename(outPath)}`;
       if (preloadUrls.length > 0) {
-        this.importedCssFontPreloads.set(variant, preloadUrls);
+        this.state.importedCssFontPreloads.set(variant, preloadUrls);
       }
       if (subsetFaces.length > 0 && this.development) {
-        this.importedCssSubsetFaces.set(variant, subsetFaces);
-        this.fontSubsetCheckClientJs ||= await buildInlineWebComponent('./dev/FontSubsetCheck.ts', this.minifier);
+        this.state.importedCssSubsetFaces.set(variant, subsetFaces);
+        this.state.fontSubsetCheckClientJs ||= await buildInlineWebComponent('./dev/FontSubsetCheck.ts', this.minifier);
       }
-      this.clientFiles.set(urlPath, cssText);
-      this.importedCssUrls.set(variant, urlPath);
-      this.importedCssStats.push({
+      this.state.clientFiles.set(urlPath, cssText);
+      this.state.importedCssUrls.set(variant, urlPath);
+      this.state.importedCssStats.push({
         name: path.basename(outPath),
         size: cssText.length,
         inputs: [{ path: relForDisplay(cssPath), size: cssText.length }],
@@ -1607,7 +1689,7 @@ export class ComponentRegistry extends RegistryCore {
       });
     };
     // Variants of one stylesheet share the bundler's entry output path, so they bundle one after another.
-    const bySheet = Map.groupBy(todo, (variant) => this.importedCssSubsets.get(variant)?.cssPath ?? variant);
+    const bySheet = Map.groupBy(todo, (variant) => this.state.importedCssSubsets.get(variant)?.cssPath ?? variant);
     await Promise.all(
       [...bySheet.values()].map(async (sameSheet) => {
         for (const variant of sameSheet) {
@@ -1641,7 +1723,7 @@ export class ComponentRegistry extends RegistryCore {
       }),
     );
     const built = new Set(modules.map((module) => module.importer));
-    this.errors = this.errors.filter((e) => !(e.kind === 'font-subset-invalid' && built.has(e.filePath)));
+    this.state.errors = this.state.errors.filter((e) => !(e.kind === 'font-subset-invalid' && built.has(e.filePath)));
     const requests = new Map<string, Map<string, FontSubsetSpec[] | null>>();
     for (const { key, importer, stylesheets, found } of modules) {
       if (stylesheets.size === 0) {
@@ -1657,7 +1739,7 @@ export class ComponentRegistry extends RegistryCore {
         const { spec, error } = parseFontSubsetSpec(attributes);
         if (error) {
           const compileError: MochiCompileError = { kind: 'font-subset-invalid', filePath: importer, specifier, line, message: error };
-          this.errors.push(compileError);
+          this.state.errors.push(compileError);
           logger.error(`\n${formatCompileError(compileError)}\n`);
         } else if (spec) {
           byStylesheet.set(cssPath, [...(byStylesheet.get(cssPath) ?? []), spec]);
@@ -1698,7 +1780,7 @@ export class ComponentRegistry extends RegistryCore {
       return cssPath;
     }
     const variant = `${cssPath}#${fontContentHash(Buffer.from(JSON.stringify(groups)))}`;
-    this.importedCssSubsets.set(variant, { cssPath, groups });
+    this.state.importedCssSubsets.set(variant, { cssPath, groups });
     return variant;
   }
 
@@ -1717,9 +1799,9 @@ export class ComponentRegistry extends RegistryCore {
     const fontUrl = `${this.assetPrefix}/fonts/${fileName}`;
     // Registering before the first await keeps the check-then-set atomic across the concurrently bundling
     // entrypoints, so a font shared between stylesheets is written and counted in the stats exactly once.
-    if (!this.fontAssets.has(fontUrl)) {
-      this.fontAssets.set(fontUrl, { diskPath, contentType });
-      this.importedCssStats.push({
+    if (!this.state.fontAssets.has(fontUrl)) {
+      this.state.fontAssets.set(fontUrl, { diskPath, contentType });
+      this.state.importedCssStats.push({
         name: path.posix.join('fonts', fileName),
         size: bytes.length,
         inputs: [{ path: relForDisplay(ref.path), size: ref.size }],
@@ -1740,29 +1822,29 @@ export class ComponentRegistry extends RegistryCore {
     // paths as already-bundled, serving pre-edit CSS.
     return this.serializeCssBundling(async () => {
       const cssPaths = new Set<string>();
-      for (const set of this.entryImportedCss.values()) {
+      for (const set of this.state.entryImportedCss.values()) {
         for (const p of set) {
           cssPaths.add(p);
         }
       }
       // Drop bundle-failure errors so a fixed file clears the overlay; nested-
       // hydration errors come from the SSR pass and aren't relevant here.
-      this.errors = this.errors.filter((e) => e.kind !== 'css-bundle-failed');
+      this.state.errors = this.state.errors.filter((e) => e.kind !== 'css-bundle-failed');
       // Drop existing import-css entries from clientFiles so stale URLs don't
       // linger when content (and therefore hash) changes.
       const importCssPrefix = `${this.assetPrefix}/import-css/`;
       // Snapshot the keys: the loop deletes from `clientFiles` while iterating it.
       // oxlint-disable-next-line no-useless-spread
-      for (const key of [...this.clientFiles.keys()]) {
+      for (const key of [...this.state.clientFiles.keys()]) {
         if (key.startsWith(importCssPrefix)) {
-          this.clientFiles.delete(key);
+          this.state.clientFiles.delete(key);
         }
       }
-      this.importedCssUrls.clear();
-      this.importedCssStats = [];
+      this.state.importedCssUrls.clear();
+      this.state.importedCssStats = [];
       this.retireFontAssets();
-      this.importedCssFontPreloads.clear();
-      this.importedCssSubsetFaces.clear();
+      this.state.importedCssFontPreloads.clear();
+      this.state.importedCssSubsetFaces.clear();
       await this.bundleImportedCssBatch(cssPaths);
     });
   }
@@ -1788,9 +1870,9 @@ export class ComponentRegistry extends RegistryCore {
   // Called after a rebuild loop completes so the union reflects only pages
   // that survived; cheap enough that we redo it whole rather than splicing.
   private rebuildHydratables(): void {
-    this.hydratableComponents = [];
-    for (const e of this.compiledComponents.values()) {
-      this.hydratableComponents.push(...e.hydratables);
+    this.state.hydratableComponents = [];
+    for (const e of this.state.compiledComponents.values()) {
+      this.state.hydratableComponents.push(...e.hydratables);
     }
   }
 
@@ -1826,10 +1908,10 @@ export class ComponentRegistry extends RegistryCore {
   private async recompileDependents(seeds: Iterable<string>, label: string): Promise<{ pages: Set<string>; clientBundleCount: number }> {
     const affected = new Set<string>();
     for (const seed of seeds) {
-      if (this.compiledComponents.has(seed)) {
+      if (this.state.compiledComponents.has(seed)) {
         affected.add(seed);
       }
-      for (const [entry, deps] of this.entryDeps) {
+      for (const [entry, deps] of this.state.entryDeps) {
         if (deps.has(seed)) {
           affected.add(entry);
         }
@@ -1847,7 +1929,7 @@ export class ComponentRegistry extends RegistryCore {
     // `compileAll` already calls `buildClientBundle` once when the cohort contributes hydratables, so a trailing call is
     // forced only where this recompile removed the cohort's hydratables while other cached pages still have some, leaving
     // stale entries for the bundle to drop.
-    if (this.hydratableComponents.length > 0 && this.clientBundleCallCount === 0) {
+    if (this.state.hydratableComponents.length > 0 && this.clientBundleCallCount === 0) {
       await this.buildClientBundle();
     }
     return { pages: new Set(affected), clientBundleCount: this.clientBundleCallCount };
@@ -1862,14 +1944,14 @@ export class ComponentRegistry extends RegistryCore {
    * absolute paths in `pages` matching the `recompileChanged` contract.
    */
   async recompileAll(): Promise<{ pages: Set<string>; clientBundleCount: number }> {
-    const pageFiles = [...this.compiledComponents.keys()];
+    const pageFiles = [...this.state.compiledComponents.keys()];
     this.clientBundleCallCount = 0;
     if (pageFiles.length === 0) {
       return { pages: new Set(), clientBundleCount: 0 };
     }
     await this.safeBatchCompile(pageFiles, 'Rebuild failed');
     this.rebuildHydratables();
-    if (this.hydratableComponents.length > 0 && this.clientBundleCallCount === 0) {
+    if (this.state.hydratableComponents.length > 0 && this.clientBundleCallCount === 0) {
       await this.buildClientBundle();
     }
     return { pages: new Set(pageFiles), clientBundleCount: this.clientBundleCallCount };
@@ -1900,7 +1982,7 @@ export class ComponentRegistry extends RegistryCore {
     // project-root-relative treatment so a manifest carries nothing specific to
     // the machine that built it. See `manifestPaths.ts`.
     const components: MochiManifest['components'] = {};
-    for (const [filename, entry] of this.compiledComponents) {
+    for (const [filename, entry] of this.state.compiledComponents) {
       components[encodeSourcePath(filename)] = {
         ssrModule: relToOutDir(entry.ssrPath),
         hydratables: entry.hydratables.map((h) => ({
@@ -1917,7 +1999,7 @@ export class ComponentRegistry extends RegistryCore {
     const clientPrefix = `${this.assetPrefix}/client/`;
     const cssPrefix = `${this.assetPrefix}/css/`;
     const importCssPrefix = `${this.assetPrefix}/import-css/`;
-    for (const [urlPath] of this.clientFiles) {
+    for (const [urlPath] of this.state.clientFiles) {
       if (urlPath.startsWith(clientPrefix)) {
         clientFiles[urlPath] = path.posix.join('svelte-client', path.basename(urlPath));
       } else if (urlPath.startsWith(cssPrefix)) {
@@ -1931,45 +2013,45 @@ export class ComponentRegistry extends RegistryCore {
       version: MANIFEST_VERSION,
       assetPrefix: this.assetPrefix,
       minifier: this.minifier,
-      bootstrapUrl: this.islandBootstrapUrl,
-      componentEntryUrls: Object.fromEntries(this.componentEntryUrls),
-      cssFileUrls: Object.fromEntries([...this.cssFileUrls].map(([componentPath, url]) => [encodeSourcePath(componentPath), url])),
+      bootstrapUrl: this.state.islandBootstrapUrl,
+      componentEntryUrls: Object.fromEntries(this.state.componentEntryUrls),
+      cssFileUrls: Object.fromEntries([...this.state.cssFileUrls].map(([componentPath, url]) => [encodeSourcePath(componentPath), url])),
       clientFiles,
       components,
-      stats: this.getClientStats(),
-      serverIslandPaths: Object.fromEntries([...this.serverIslandPaths].map(([name, resolvedPath]) => [name, encodeSourcePath(resolvedPath)])),
+      stats: this.core.getClientStats(),
+      serverIslandPaths: Object.fromEntries([...this.state.serverIslandPaths].map(([name, resolvedPath]) => [name, encodeSourcePath(resolvedPath)])),
     };
-    if (this.serverIslandExports.size > 0) {
-      manifest.serverIslandExports = Object.fromEntries(this.serverIslandExports);
+    if (this.state.serverIslandExports.size > 0) {
+      manifest.serverIslandExports = Object.fromEntries(this.state.serverIslandExports);
     }
-    if (this.localImageAssets.size > 0) {
-      manifest.localImageAssets = Object.fromEntries([...this.localImageAssets].map(([url, asset]) => [url, { ...asset, diskPath: relToOutDir(asset.diskPath) }]));
+    if (this.state.localImageAssets.size > 0) {
+      manifest.localImageAssets = Object.fromEntries([...this.state.localImageAssets].map(([url, asset]) => [url, { ...asset, diskPath: relToOutDir(asset.diskPath) }]));
     }
-    if (this.importedCssUrls.size > 0) {
-      manifest.importedCssUrls = Object.fromEntries([...this.importedCssUrls].map(([cssPath, url]) => [encodeSourcePath(cssPath), url]));
+    if (this.state.importedCssUrls.size > 0) {
+      manifest.importedCssUrls = Object.fromEntries([...this.state.importedCssUrls].map(([cssPath, url]) => [encodeSourcePath(cssPath), url]));
     }
-    if (this.fontAssets.size > 0) {
-      manifest.fontAssets = Object.fromEntries([...this.fontAssets].map(([url, asset]) => [url, { ...asset, diskPath: relToOutDir(asset.diskPath) }]));
+    if (this.state.fontAssets.size > 0) {
+      manifest.fontAssets = Object.fromEntries([...this.state.fontAssets].map(([url, asset]) => [url, { ...asset, diskPath: relToOutDir(asset.diskPath) }]));
     }
-    if (this.importCssAssets.size > 0) {
-      manifest.importCssAssets = Object.fromEntries([...this.importCssAssets].map(([url, asset]) => [url, { ...asset, diskPath: relToOutDir(asset.diskPath) }]));
+    if (this.state.importCssAssets.size > 0) {
+      manifest.importCssAssets = Object.fromEntries([...this.state.importCssAssets].map(([url, asset]) => [url, { ...asset, diskPath: relToOutDir(asset.diskPath) }]));
     }
-    if (this.importedCssFontPreloads.size > 0) {
-      manifest.importedCssFontPreloads = Object.fromEntries([...this.importedCssFontPreloads].map(([cssPath, urls]) => [encodeSourcePath(cssPath), urls]));
+    if (this.state.importedCssFontPreloads.size > 0) {
+      manifest.importedCssFontPreloads = Object.fromEntries([...this.state.importedCssFontPreloads].map(([cssPath, urls]) => [encodeSourcePath(cssPath), urls]));
     }
-    if (this.importedCssSubsets.size > 0) {
+    if (this.state.importedCssSubsets.size > 0) {
       manifest.importedCssSubsets = Object.fromEntries(
-        [...this.importedCssSubsets].map(([variant, subset]) => [encodeSourcePath(variant), { cssPath: encodeSourcePath(subset.cssPath), groups: subset.groups }]),
+        [...this.state.importedCssSubsets].map(([variant, subset]) => [encodeSourcePath(variant), { cssPath: encodeSourcePath(subset.cssPath), groups: subset.groups }]),
       );
     }
-    if (this.entryImportedCss.size > 0) {
-      manifest.entryImportedCss = Object.fromEntries([...this.entryImportedCss].map(([k, v]) => [encodeSourcePath(k), [...v].map((p) => encodeSourcePath(p))]));
+    if (this.state.entryImportedCss.size > 0) {
+      manifest.entryImportedCss = Object.fromEntries([...this.state.entryImportedCss].map(([k, v]) => [encodeSourcePath(k), [...v].map((p) => encodeSourcePath(p))]));
     }
-    if (this.trackedCss.size > 0) {
-      manifest.trackedCss = [...this.trackedCss.values()].sort();
+    if (this.state.trackedCss.size > 0) {
+      manifest.trackedCss = [...this.state.trackedCss.values()].sort();
     }
-    if (this.islandCss.size > 0) {
-      manifest.islandCss = Object.fromEntries([...this.islandCss].map(([islandPath, paths]) => [encodeSourcePath(islandPath), [...paths].map((p) => encodeSourcePath(p)).sort()]));
+    if (this.state.islandCss.size > 0) {
+      manifest.islandCss = Object.fromEntries([...this.state.islandCss].map(([islandPath, paths]) => [encodeSourcePath(islandPath), [...paths].map((p) => encodeSourcePath(p)).sort()]));
     }
     if (this.serverIslandScriptFile) {
       manifest.serverIslandScript = relToOutDir(this.serverIslandScriptFile);

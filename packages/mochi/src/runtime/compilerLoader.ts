@@ -6,9 +6,9 @@ function unavailable(what: string): never {
   throw new Error(`${what} is not part of a compiled binary. Run the app with \`bun\` for development, or rebuild with \`mochi-framework build --compile\`.`);
 }
 
-export function loadCompiler(): Promise<typeof import('../compiler/ComponentRegistry')> {
+export function loadCompiler(): Promise<typeof import('../compiler/RegistryCompiler')> {
   if (typeof MOCHI_STANDALONE === 'undefined') {
-    return import('../compiler/ComponentRegistry');
+    return import('../compiler/RegistryCompiler');
   }
   return unavailable('The Svelte compiler');
 }
