@@ -1015,8 +1015,10 @@ export class RegistryCompiler {
       }
     }
 
+    // Islands the client bundle already holds need no rebuild, so a manifest miss that reuses them keeps the restored bundle.
+    const newIslands = opts.force ? allHydratables : allHydratables.filter((h) => !this.state.componentEntryUrls.has(h.name));
     this.state.hydratableComponents.push(...allHydratables);
-    if (!opts.deferClientBundle && allHydratables.length > 0) {
+    if (!opts.deferClientBundle && newIslands.length > 0) {
       await this.buildClientBundle(evaluations);
     }
   }
@@ -1277,11 +1279,14 @@ export class RegistryCompiler {
     // succeeded. Replace only the client-prefix JS entries; the per-component CSS
     // entries in `clientFiles` are stable and preserved.
     const clientPrefix = `${this.assetPrefix}/client/`;
-    // Snapshot the keys: the loop deletes from `clientFiles` while iterating it.
-    // oxlint-disable-next-line no-useless-spread
-    for (const key of [...this.state.clientFiles.keys()]) {
-      if (key.startsWith(clientPrefix)) {
-        this.state.clientFiles.delete(key);
+    // Production keeps superseded chunks, which are content-hashed, so a page served before this rebuild still loads its islands.
+    if (this.development) {
+      // Snapshot the keys: the loop deletes from `clientFiles` while iterating it.
+      // oxlint-disable-next-line no-useless-spread
+      for (const key of [...this.state.clientFiles.keys()]) {
+        if (key.startsWith(clientPrefix)) {
+          this.state.clientFiles.delete(key);
+        }
       }
     }
     for (const [k, v] of newClientFiles) {

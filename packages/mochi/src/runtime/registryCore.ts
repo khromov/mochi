@@ -132,7 +132,13 @@ export class RegistryCore {
   readonly minifier: MochiJsMinifier;
   /** Kept whole so a compiler created on a manifest miss is configured exactly like the one `mochi-framework build` ran. */
   readonly options: Readonly<RegistryOptions>;
+  /** The working directory at construction; pinned like `outDir`, so a later `process.chdir()` can't move what the shake reads. */
+  readonly cwd: string;
   #compiler: Promise<RegistryCompiler> | undefined;
+  /** Compiles run one at a time, since each rebuilds the shared client bundle from a snapshot of every island. */
+  #compileQueue: Promise<unknown> = Promise.resolve();
+  /** The queued compile of each source not compiled yet, so a second miss on it waits instead of compiling it again. */
+  readonly #pending = new Map<string, Promise<void>>();
 
   constructor(opts: RegistryOptions = {}) {
     this.development = opts.development ?? true;
@@ -145,6 +151,7 @@ export class RegistryCore {
     this.minifier = opts.minifier === undefined ? resolveJsMinifier() : parseJsMinifier(opts.minifier, 'RegistryCore({ minifier })');
     // Resolved now for the same reason as outDir: a manifest miss may load it long after a `process.chdir()`.
     this.options = { ...opts, svelteConfigPath: opts.svelteConfigPath === undefined ? undefined : path.resolve(opts.svelteConfigPath) };
+    this.cwd = process.cwd();
   }
 
   /**
@@ -154,7 +161,7 @@ export class RegistryCore {
   compiler(): Promise<RegistryCompiler> {
     // Async so a binary's synchronous `loadCompiler()` throw reaches callers as a rejection, like any other load failure.
     this.#compiler ??= (async () => (await loadCompiler()).RegistryCompiler.create(this))().catch((err: unknown) => {
-      // Forgotten so the next miss retries rather than replaying one failure for the life of the process.
+      // Forgotten so the next miss tries again, which helps only outside Bun's module cache: a module that failed to resolve or evaluate fails the same way until a restart.
       this.#compiler = undefined;
       throw err;
     });
@@ -214,17 +221,39 @@ export class RegistryCore {
    * only on a miss — and a compiled binary, which leaves it out, can only fail.
    */
   async compileAll(filenames: string[], opts: { force?: boolean; deferClientBundle?: boolean } = {}): Promise<void> {
-    const missing = opts.force ? filenames : filenames.filter((f) => !this.state.compiledComponents.has(sourcePath(f)));
+    const keys = [...new Set(filenames.map(sourcePath))];
+    const missing = opts.force ? keys : keys.filter((key) => !this.state.compiledComponents.has(key));
     if (missing.length === 0) {
       return;
     }
     if (typeof MOCHI_STANDALONE === 'undefined') {
-      // Before the compiler loads, so a deploy whose compiler can't load still names what the manifest lacks.
-      if (this.loadedFromManifest && !this.development && !opts.force) {
-        warnManifestMiss([...new Set(missing.map(sourcePath))]);
+      const fresh = opts.force ? missing : missing.filter((key) => !this.#pending.has(key));
+      const waits = missing.flatMap((key) => (fresh.includes(key) ? [] : [this.#pending.get(key)!]));
+      if (fresh.length > 0) {
+        // Before the compiler loads, so a deploy whose compiler can't load still names what the manifest lacks.
+        if (this.loadedFromManifest && !this.development && !opts.force) {
+          warnManifestMiss(fresh);
+        }
+        // Loaded outside the queue, so misses that overlap share one load and one load failure.
+        const compiler = this.compiler();
+        compiler.catch(() => {});
+        const run = this.#compileQueue.then(async () => (await compiler).compileAll(fresh, opts));
+        this.#compileQueue = run.catch(() => {});
+        for (const key of fresh) {
+          this.#pending.set(key, run);
+        }
+        const settle = () => {
+          for (const key of fresh) {
+            if (this.#pending.get(key) === run) {
+              this.#pending.delete(key);
+            }
+          }
+        };
+        run.then(settle, settle);
+        waits.push(run);
       }
-      const compiler = await this.compiler();
-      return compiler.compileAll(filenames, opts);
+      await Promise.all(waits);
+      return;
     }
     throw new Error(
       `${missing.map((f) => relForDisplay(sourcePath(f))).join(', ')} ${missing.length === 1 ? 'is' : 'are'} not in this binary's prebuilt manifest, and a compiled binary has no Svelte compiler. ` +
