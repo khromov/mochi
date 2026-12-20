@@ -56,6 +56,12 @@ function toKey(relPath: string): string {
   return key;
 }
 
+/** The build-time ETag of an embedded app file, for conditional requests Bun doesn't answer for embedded files. */
+export function embeddedEtag(filePath: string): string | undefined {
+  state.app ??= EMBEDDED_APP;
+  return state.app?.etags?.[filePath];
+}
+
 /** Whether `filePath` is one the binary embeds, which Bun serves without Range support. */
 export function isEmbeddedFile(filePath: string): boolean {
   state.app ??= EMBEDDED_APP;
@@ -106,7 +112,12 @@ export function appPath(relPath: string): string {
   const anchor = state.dirs.has(key) ? Object.entries(app.files).find(([rel]) => rel.startsWith(`${key}/`)) : undefined;
   if (anchor) {
     const [rel, embedded] = anchor;
-    return embedded.slice(0, embedded.length - (rel.length - key.length));
+    // Climbed by segment, not by length: an embedded file without an extension gains a trailing dot.
+    let dir = embedded;
+    for (let depth = rel.split('/').length - key.split('/').length; depth > 0; depth--) {
+      dir = path.dirname(dir);
+    }
+    return dir;
   }
   return path.resolve(relPath);
 }
@@ -124,35 +135,38 @@ function embeddedDirs(files: Readonly<Record<string, string>>): Set<string> {
 }
 
 /**
- * A `Response` for a file embedded in the binary. Bun answers Range requests for files on disk, but serves embedded ones
- * whole, which breaks media seeking (Safari refuses to play a video that can't be range-requested); a single byte range
- * is answered here, and anything else falls back to the whole file, as RFC 9110 allows.
+ * A `Response` for a file embedded in the binary. Bun answers Range and conditional requests for files on disk, but
+ * serves embedded ones whole, which breaks media seeking (Safari refuses to play a video it can't range-request). This
+ * answers a single byte range, and an `If-None-Match` or `If-Range` against the `ETag` in `headers`; anything else
+ * gets the whole file, as RFC 9110 allows.
  */
 export function embeddedFileResponse(req: Request, file: Blob, headers: Record<string, string>): Response {
   const size = file.size;
-  const header = req.method === 'GET' || req.method === 'HEAD' ? req.headers.get('Range') : null;
-  // Embedded files carry no validator an `If-Range` could match, so a conditional range always gets the full body.
-  if (!header || req.headers.has('If-Range')) {
-    return new Response(file, { headers: { ...headers, 'Accept-Ranges': 'bytes' } });
+  const etag = headers['ETag'];
+  const base: Record<string, string> = { ...headers, 'Accept-Ranges': 'bytes' };
+  // Bun names an octet-stream download after the embedded file, which for a file without an extension ends in a dot.
+  if (base['Content-Type'] === 'application/octet-stream' && !('Content-Disposition' in base)) {
+    base['Content-Disposition'] = 'inline';
+  }
+  const readable = req.method === 'GET' || req.method === 'HEAD';
+  const ifNoneMatch = req.headers.get('If-None-Match');
+  if (readable && etag && (ifNoneMatch === etag || ifNoneMatch === `W/${etag}` || ifNoneMatch === '*')) {
+    return new Response(null, { status: 304, headers: base });
+  }
+  const header = readable ? req.headers.get('Range') : null;
+  const ifRange = req.headers.get('If-Range');
+  if (!header || (ifRange !== null && ifRange !== etag)) {
+    return new Response(file, { headers: base });
   }
   const parsed = parseRange(size, header);
-  if (parsed.type !== 'bytes' || parsed.code & 1) {
-    return new Response(file, { headers: { ...headers, 'Accept-Ranges': 'bytes' } });
+  if (parsed.type !== 'bytes' || parsed.code & 1 || parsed.ranges.length > 1 || (parsed.ranges.length === 0 && size === 0)) {
+    return new Response(file, { headers: base });
   }
   if (parsed.ranges.length === 0) {
-    if (size === 0) {
-      return new Response(file, { headers: { ...headers, 'Accept-Ranges': 'bytes' } });
-    }
-    return new Response(null, { status: 416, headers: { ...headers, 'Content-Range': `bytes */${size}` } });
-  }
-  if (parsed.ranges.length > 1) {
-    return new Response(file, { headers: { ...headers, 'Accept-Ranges': 'bytes' } });
+    return new Response(null, { status: 416, headers: { ...base, 'Content-Range': `bytes */${size}` } });
   }
   const { start, end } = parsed.ranges[0]!;
-  return new Response(file.slice(start, end + 1), {
-    status: 206,
-    headers: { ...headers, 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${size}` },
-  });
+  return new Response(file.slice(start, end + 1), { status: 206, headers: { ...base, 'Content-Range': `bytes ${start}-${end}/${size}` } });
 }
 
 /**

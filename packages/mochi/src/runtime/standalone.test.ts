@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import path from 'node:path';
-import { appPath, embeddedFileResponse, embeddedPublicFiles, isEmbeddedFile, registerStandaloneBuild, runHealthcheck, setEmbeddedApp, type StandaloneBuild } from './standalone';
+import { appPath, embeddedEtag, embeddedFileResponse, embeddedPublicFiles, isEmbeddedFile, registerStandaloneBuild, runHealthcheck, setEmbeddedApp, type StandaloneBuild } from './standalone';
 
 const BYTES = new Uint8Array(Array.from({ length: 100 }, (_, i) => i));
 const file = new Blob([BYTES], { type: 'application/octet-stream' });
@@ -14,7 +14,9 @@ const APP = {
     'public/robots.txt': '/$bunfs/root/public/robots.txt',
     'public/img/logo.png': '/$bunfs/root/public/img/logo.png',
     'src/content/posts/a.md': '/$bunfs/root/src/content/posts/a.md',
+    'src/licenses/LICENSE': '/$bunfs/root/src/licenses/LICENSE.',
   },
+  etags: { '/$bunfs/root/public/robots.txt': '"abc"' },
   publicDir: 'public' as string | null,
 };
 
@@ -62,6 +64,24 @@ describe('embeddedFileResponse', () => {
     expect(embeddedFileResponse(get({ Range: 'bytes=0-9', 'If-Range': '"x"' }), file, {}).status).toBe(200);
   });
 
+  test('a matching If-None-Match answers 304, a stale one the file', () => {
+    const headers = { ETag: '"v1"' };
+    expect(embeddedFileResponse(get({ 'If-None-Match': '"v1"' }), file, headers).status).toBe(304);
+    expect(embeddedFileResponse(get({ 'If-None-Match': 'W/"v1"' }), file, headers).status).toBe(304);
+    expect(embeddedFileResponse(get({ 'If-None-Match': '"v0"' }), file, headers).status).toBe(200);
+    expect(embeddedFileResponse(get({ 'If-None-Match': '"v1"' }), file, {}).status).toBe(200);
+  });
+
+  test('If-Range with the current ETag keeps the range', () => {
+    expect(embeddedFileResponse(get({ Range: 'bytes=0-9', 'If-Range': '"v1"' }), file, { ETag: '"v1"' }).status).toBe(206);
+    expect(embeddedFileResponse(get({ Range: 'bytes=0-9', 'If-Range': '"v0"' }), file, { ETag: '"v1"' }).status).toBe(200);
+  });
+
+  test('an octet-stream file is served inline, without the embedded name', () => {
+    expect(embeddedFileResponse(get(), file, { 'Content-Type': 'application/octet-stream' }).headers.get('Content-Disposition')).toBe('inline');
+    expect(embeddedFileResponse(get(), file, { 'Content-Type': 'image/png' }).headers.get('Content-Disposition')).toBeNull();
+  });
+
   test('a POST ignores Range', () => {
     expect(embeddedFileResponse(get({ Range: 'bytes=0-9' }, 'POST'), file, {}).status).toBe(200);
   });
@@ -79,12 +99,20 @@ describe('appPath', () => {
     expect(appPath('src/content/posts')).toBe('/$bunfs/root/src/content/posts');
     expect(appPath('src/content/posts/')).toBe('/$bunfs/root/src/content/posts');
     expect(appPath('src/content')).toBe('/$bunfs/root/src/content');
+    expect(appPath('src/licenses')).toBe('/$bunfs/root/src/licenses');
+    expect(appPath('src/licenses/LICENSE')).toBe('/$bunfs/root/src/licenses/LICENSE.');
     expect(appPath('.cache/images')).toBe(path.resolve('.cache/images'));
     expect(appPath('../src/content')).toBe(path.resolve('../src/content'));
   });
 });
 
 describe('embedded build lookups', () => {
+  test('embeddedEtag reads the build-time hash of an app file', () => {
+    setEmbeddedApp(APP);
+    expect(embeddedEtag('/$bunfs/root/public/robots.txt')).toBe('"abc"');
+    expect(embeddedEtag('/$bunfs/root/public/img/logo.png')).toBeUndefined();
+  });
+
   test('isEmbeddedFile recognises out-dir artifacts and app files only', () => {
     expect(isEmbeddedFile('/$bunfs/root/.mochi/fonts/a.woff2')).toBe(false);
     registerStandaloneBuild(build());

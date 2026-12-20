@@ -142,6 +142,12 @@ function exerciseBinary(mode: string, flags: string[]): void {
       const image = /\/_mochi\/asset\/[^"]+\.png/.exec(home)![0];
       expect((await fetch(`${running.base}${image}`)).status).toBe(200);
       expect(await (await fetch(`${running.base}/robots.txt`)).text()).toContain('User-agent');
+      const cname = await fetch(`${running.base}/CNAME`);
+      expect(await cname.text()).toBe('example.com\n');
+      expect(cname.headers.get('content-type')).toBe('application/octet-stream');
+      const etag = cname.headers.get('etag')!;
+      expect(etag).toBeTruthy();
+      expect((await fetch(`${running.base}/CNAME`, { headers: { 'If-None-Match': etag } })).status).toBe(304);
     });
 
     test('renders the 404 page for an unknown route', async () => {

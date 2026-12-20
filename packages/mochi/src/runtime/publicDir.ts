@@ -6,7 +6,7 @@ import { logger } from '../utils/log';
 import { applyFilter } from '../extensions';
 import { addSecurityHeaders } from './security';
 import type { BunRouteValue } from '../types';
-import { embeddedFileResponse, embeddedPublicFiles, isEmbeddedFile } from './standalone';
+import { embeddedEtag, embeddedFileResponse, embeddedPublicFiles, isEmbeddedFile } from './standalone';
 
 // `.well-known` is the IETF-standard discovery path (RFC 8615) used for
 // `security.txt`, ACME HTTP-01 challenges, etc., so it is served even though
@@ -102,7 +102,9 @@ export function registerPublicRoutes(
     // An unguarded file stays static: a `Response` wrapping the `BunFile` keeps Bun's Range and conditional-GET handling.
     if (isEmbeddedFile(diskPath)) {
       const file = Bun.file(diskPath);
-      const headers = { ...securityHeaders, 'Content-Type': file.type };
+      // Typed by the public URL: an embedded file without an extension is stored with a trailing dot, which Bun can't type.
+      const etag = embeddedEtag(diskPath);
+      const headers: Record<string, string> = { ...securityHeaders, 'Content-Type': Bun.file(urlPath).type, ...(etag ? { ETag: etag } : {}) };
       routes[routeKey] = guard
         ? async (req: Request, server: Server<undefined>): Promise<Response> =>
             addSecurityHeaders(await guard(req, server, async () => embeddedFileResponse(req, file, headers)), securityHeaders)
