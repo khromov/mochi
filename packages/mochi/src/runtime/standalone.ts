@@ -182,17 +182,30 @@ export function embeddedFileResponse(req: Request, file: Blob, headers: Record<s
 
 /**
  * Exit code for `<binary> healthcheck [path|url]`: 0 when the server answers 2xx. Distroless images have no shell,
- * `wget` or `curl`, so the binary probes itself. The target defaults to `/health` on `PORT`, else the build-time port.
+ * `wget` or `curl`, so the binary probes itself. A path is tried on every port the server may have taken — the ones Bun
+ * reads from the environment and the one the entry passed at build time — since the entry decides which wins.
  */
 export async function runHealthcheck(target: string | undefined, buildPort: number | undefined): Promise<number> {
-  const port = process.env.PORT || (buildPort ? String(buildPort) : '3000');
-  const url = target && URL.canParse(target) ? target : `http://127.0.0.1:${port}${target ?? '/health'}`;
-  try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(5_000), redirect: 'manual' });
-    return res.status >= 200 && res.status < 300 ? 0 : 1;
-  } catch {
-    return 1;
+  const urls =
+    target && URL.canParse(target)
+      ? [target]
+      : [...new Set([process.env.PORT, process.env.BUN_PORT, process.env.NODE_PORT, buildPort === undefined ? undefined : String(buildPort)].filter(Boolean))].map(
+          (port) => `http://127.0.0.1:${port}${target ?? '/health'}`,
+        );
+  if (urls.length === 0) {
+    urls.push(`http://127.0.0.1:3000${target ?? '/health'}`);
   }
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(5_000), redirect: 'manual' });
+      if (res.status >= 200 && res.status < 300) {
+        return 0;
+      }
+    } catch {
+      // Nothing listening on this port; try the next.
+    }
+  }
+  return 1;
 }
 
 /** Entry point of a compiled binary: registers the embedded build, then runs the healthcheck or boots the app. */

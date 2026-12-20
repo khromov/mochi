@@ -171,3 +171,19 @@ describe('runHealthcheck', () => {
     expect(await runHealthcheck(`http://127.0.0.1:${server.port}/health`, undefined)).toBe(1);
   });
 });
+
+test('runHealthcheck falls back to the build-time port when $PORT names another one', async () => {
+  const server = Bun.serve({ port: 0, fetch: () => Response.json({ ok: true }) });
+  const previous = process.env.PORT;
+  process.env.PORT = '1';
+  try {
+    expect(await runHealthcheck(undefined, server.port)).toBe(0);
+  } finally {
+    if (previous === undefined) {
+      delete process.env.PORT;
+    } else {
+      process.env.PORT = previous;
+    }
+    await server.stop(true);
+  }
+});
