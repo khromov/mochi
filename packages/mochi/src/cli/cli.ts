@@ -3,8 +3,8 @@ import { parseArgs } from 'node:util';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { build } from './build';
-import { compile } from './compile';
-import { parseCompileFeatures } from './compileFeatures';
+import { compile, expandAssets } from './compile';
+import { assertExcludedFeaturesUnused, parseCompileFeatures, validateBuildFlags, type MochiCompileFeature } from './compileFeatures';
 import { closeAllQueueResources } from '../queue';
 import { extractServeOptions } from './extractServeOptions';
 import { resolveJsMinifier } from '../compiler/jsMinifier';
@@ -251,8 +251,19 @@ async function main() {
       process.exit(1);
     }
   };
+  const exitWithError = async (err: unknown): Promise<never> => {
+    process.stderr.write(`[mochi] ${err instanceof Error ? err.message : String(err)}\n`);
+    await closeAllQueueResources();
+    process.exit(1);
+  };
   // Run once before the entry is read so a typo in the flag or env var fails fast.
   resolveMinifierOrExit();
+  let flagExclude: MochiCompileFeature[] = [];
+  try {
+    flagExclude = validateBuildFlags(values);
+  } catch (err) {
+    await exitWithError(err);
+  }
 
   const entryPath = path.resolve(process.cwd(), values.entry ?? './src/index.ts');
   let serveOptions: Awaited<ReturnType<typeof extractServeOptions>> = null;
@@ -269,6 +280,20 @@ async function main() {
   if (!routes || typeof routes !== 'object') {
     process.stderr.write(`[mochi] No \`routes\` found. Ensure ${entryPath} calls Mochi.serve({ routes }).\n`);
     process.exit(1);
+  }
+
+  const compileConfig = serveOptions?.build?.compile;
+  const assets = [...(compileConfig?.assets ?? []), ...(values.asset ?? [])];
+  let exclude: MochiCompileFeature[] = [];
+  if (values.compile) {
+    try {
+      exclude = parseCompileFeatures([...(compileConfig?.exclude ?? []), ...flagExclude], 'build.compile.exclude');
+      assertExcludedFeaturesUnused(exclude, serveOptions);
+      await expandAssets(compileConfig?.assets ?? [], process.cwd());
+      await expandAssets(values.asset ?? [], process.cwd(), '--asset');
+    } catch (err) {
+      await exitWithError(err);
+    }
   }
 
   await build({
@@ -291,11 +316,6 @@ async function main() {
   });
 
   if (values.compile) {
-    if (values.dev) {
-      process.stderr.write('[mochi] --compile builds a production binary; drop --dev.\n');
-      process.exit(1);
-    }
-    const compileConfig = serveOptions?.build?.compile;
     try {
       await compile({
         entry: entryPath,
@@ -308,31 +328,14 @@ async function main() {
         sourcemap: values.sourcemap,
         publicDir: compileConfig?.embedPublic === false ? null : (values['public-dir'] ?? serveOptions?.publicDir ?? './public'),
         htmlShell: serveOptions?.htmlShell,
-        assets: [...(compileConfig?.assets ?? []), ...(values.asset ?? [])],
+        assets,
         entrypoints: compileConfig?.entrypoints,
-        exclude: parseCompileFeatures(
-          [
-            ...(compileConfig?.exclude ?? []),
-            ...(values.exclude ?? []).flatMap((v) =>
-              v
-                .split(',')
-                .map((f) => f.trim())
-                .filter(Boolean),
-            ),
-          ],
-          '--exclude / build.compile.exclude',
-        ),
+        exclude,
         port: typeof serveOptions?.port === 'number' ? serveOptions.port : undefined,
       });
     } catch (err) {
-      process.stderr.write(`[mochi] ${err instanceof Error ? err.message : String(err)}\n`);
-      await closeAllQueueResources();
-      process.exit(1);
+      await exitWithError(err);
     }
-  } else if (values.outfile || values.target || values.aot || values.asset || values.exclude) {
-    process.stderr.write('[mochi] --outfile, --target, --aot, --asset and --exclude only apply with --compile.\n');
-    await closeAllQueueResources();
-    process.exit(1);
   }
 
   // Extracting serve options imports the user's entry for real; if anything started the queue runtime, its
