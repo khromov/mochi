@@ -1,6 +1,6 @@
 import type { Storage, SweepOptions, SweepResult } from './cache';
 import { acquireSqlBackend, sqlCacheTuning, type OpKind, type SqlBackendHandle, type SqlOp } from './sql-backend';
-import { assertMaxAge, assertPurgeInterval, assertPurgeOnInit, clampTimerMs, jsonForm } from './storage-common';
+import { assertMaxAge, assertPurgeInterval, assertPurgeOnInit, clampTimerMs, decodeValue, encodeValue, isEncodedValue } from './storage-common';
 import { mochiEvents } from '../events';
 import { isValidStorage, type MochiStorage } from '../migrations/storage';
 import { isBuildingEntry } from '../utils/buildFlag';
@@ -15,59 +15,6 @@ interface SweeperOwner {
 const sweeperOwners = pinGlobal('__mochi_cache_sweeper_owners__', () => new Map<string, SweeperOwner>());
 
 const COMMON_OPTION_KEYS = new Set(['namespace', 'purgeOnInit', 'purgeInterval', 'maxAge']);
-
-interface InlineBinary {
-  __mochiBinary: string;
-}
-
-interface ValueEnvelope {
-  __mochiValue: unknown;
-}
-
-function isInlineBinary(value: unknown): value is InlineBinary {
-  return typeof value === 'object' && value !== null && typeof (value as { __mochiBinary?: unknown }).__mochiBinary === 'string' && Object.keys(value).length === 1;
-}
-
-function isValueEnvelope(value: unknown): value is ValueEnvelope {
-  return typeof value === 'object' && value !== null && '__mochiValue' in value;
-}
-
-// Mirrors `FileStorage.encodeBlobs` with offloading off — every non-null object is walked, class instances included —
-// so a value reads back the same from any backend.
-function encodeInlineValue(value: unknown): unknown {
-  if (value instanceof Uint8Array) {
-    return { __mochiBinary: Buffer.from(value).toString('base64') } satisfies InlineBinary;
-  }
-  const json = jsonForm(value);
-  if (Array.isArray(json)) {
-    return json.map(encodeInlineValue);
-  }
-  if (json !== null && typeof json === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(json)) {
-      Object.defineProperty(out, k, { value: encodeInlineValue(v), enumerable: true, writable: true, configurable: true });
-    }
-    return out;
-  }
-  return json;
-}
-
-function decodeInlineValue(value: unknown): unknown {
-  if (isInlineBinary(value)) {
-    return new Uint8Array(Buffer.from(value.__mochiBinary, 'base64'));
-  }
-  if (Array.isArray(value)) {
-    return value.map(decodeInlineValue);
-  }
-  if (value !== null && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) {
-      Object.defineProperty(out, k, { value: decodeInlineValue(v), enumerable: true, writable: true, configurable: true });
-    }
-    return out;
-  }
-  return value;
-}
 
 // Rows are keyed by this digest, as `FileStorage` names its files, so a key of any length or content fits the index.
 function hashKey(key: string): string {
@@ -177,16 +124,16 @@ abstract class SqlCacheStorage implements Storage {
     if (!row) {
       return null;
     }
-    const parsed = JSON.parse(row.value);
-    if (!isValueEnvelope(parsed)) {
+    const parsed: unknown = JSON.parse(row.value);
+    // A row in another form, such as the JSON envelope a pre-release build wrote, is a miss that the next write replaces.
+    if (!isEncodedValue(parsed)) {
       return null;
     }
-    return decodeInlineValue(parsed.__mochiValue);
+    return decodeValue(parsed) ?? null;
   }
 
   async setItem(key: string, value: unknown): Promise<void> {
-    const envelope: ValueEnvelope = { __mochiValue: value === undefined ? null : encodeInlineValue(value) };
-    const serialized = JSON.stringify(envelope);
+    const serialized = encodeValue(this.label, value);
     // The key is stored JSON-encoded because Postgres text cannot hold the NUL or lone surrogates a JS string can.
     // Ascending `$1..$5` order is required by Bun's sqlite adapter, which binds array parameters positionally.
     await this.run('write', (sql, table) =>

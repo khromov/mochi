@@ -162,7 +162,7 @@ import { MemoryStorage, MochiCache } from 'mochi-framework';
 export const sessionsCache = new MochiCache({ storage: new MemoryStorage(), maxTimeToLive: 60_000 });
 ```
 
-`MemoryStorage` accepts `{ maxAge, purgeInterval }` for age-based eviction. With no options it never evicts. It keeps the object you cached, not a copy, so a `Date` or a class instance survives and changing a value you fetched changes the cached one. Treat cached values as read-only, and keep them JSON-shaped, because in a database they are stored as JSON.
+`MemoryStorage` accepts `{ maxAge, purgeInterval }` for age-based eviction. With no options it never evicts. It keeps the object you cached, not a copy, so it accepts any value, a class instance included, and changing a value you fetched changes the cached one. Treat cached values as read-only. Keep the values of a cache that follows the app to [what every storage keeps](#what-a-cache-can-store), because that cache moves to a database when the app gets one.
 
 Every built-in storage checks its options when it is constructed: `maxAge` must be a positive number (`Infinity` for "never"), and `purgeInterval` a finite number. Each also has a `dispose()` to call when the storage is no longer needed; always `await` it. On `MemoryStorage` and `FileStorage` it only stops the background sweep. A disposed `SqliteStorage` or `PostgresStorage` has released its database client and rejects further calls.
 
@@ -211,7 +211,24 @@ Only one background sweeper runs per cache directory per process. A new `FileSto
 
 </Callout>
 
-**Persistent storages keep values as JSON.** On `FileStorage`, `SqliteStorage`, `PostgresStorage` and a cache in the app's database, a `Date` reads back as its ISO string, a `Map` or `Set` as `{}`, a class instance as a plain object, and `undefined` fields are dropped. A `BigInt` or a circular value cannot be stored at all: the write fails, so the entry is never cached and a `cache:error` event fires on every call.
+### What a cache can store
+
+<VersionNote since="0.10.0" message="Before 0.10.0, FileStorage keeps values as JSON: a Date, Map or Set reads back as an empty object, and a class instance as a plain object." />
+
+`FileStorage`, `SqliteStorage`, `PostgresStorage` and a cache in the app's database keep values with [devalue](https://github.com/sveltejs/devalue), the format Mochi also uses for island props. A hit returns the value as `fn` returned it.
+
+| Kept as it is                                             | Not stored                           |
+| --------------------------------------------------------- | ------------------------------------ |
+| Plain objects and arrays                                  | Class instances, including `Error`   |
+| Strings, numbers, booleans, `null`, `undefined`, `BigInt` | Functions and symbols                |
+| `Date`, `RegExp`, `Map`, `Set`, `URL`, `URLSearchParams`  | Promises                             |
+| `Uint8Array`, other typed arrays, `ArrayBuffer`           | Objects with a key named `__proto__` |
+
+A `Buffer` reads back as a `Uint8Array`. Repeated and circular references are kept.
+
+A value that holds anything from the second column is not stored. `set()` throws. `fetch()` returns the value it computed and emits a `cache:error` event that names the field, and the next call runs `fn` again. Convert such a value to plain data before you return it from `fn`.
+
+`MemoryStorage` keeps the object itself, so it accepts anything.
 
 If a `storage` call throws, the cache degrades instead of failing the request: a read error recomputes via `fn` (reported as a `miss`), a write error returns the freshly computed value uncached, and a `delete` error is re-thrown to the caller. Every case emits a `cache:error` event.
 
@@ -247,7 +264,7 @@ export const sharedFeedCache = new MochiCache({
 });
 ```
 
-`SqliteStorage` persists entries to a local SQLite file, which is switched to WAL mode. `PostgresStorage` shares entries across server instances. Both store values exactly as `FileStorage` does without `offloadBinary` — JSON, with `Uint8Array` / `Buffer` fields at any depth read back as `Uint8Array` — so they need no `serialize` / `deserialize`. A cache in the app's database is one of the two underneath, so everything below applies to it too.
+`SqliteStorage` persists entries to a local SQLite file, which is switched to WAL mode. `PostgresStorage` shares entries across server instances. Both keep [the same values](#what-a-cache-can-store) as `FileStorage` does without `offloadBinary`, with `Uint8Array` / `Buffer` fields at any depth read back as `Uint8Array`, so they need no `serialize` / `deserialize`. A cache in the app's database is one of the two underneath, so everything below applies to it too.
 
 Multiple `MochiCache` instances can share one SQLite file or Postgres database by setting distinct `namespace` values — `clearItems()`, `count()`, `keys()`, `purgeOnInit`, and `sweep()` only affect that cache's namespace. Keys can be any string of any length, as with `FileStorage`.
 

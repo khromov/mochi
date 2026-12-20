@@ -99,9 +99,17 @@ One block per version: every breaking change, who it affects, and what to do abo
     new MochiCache({ namespace: 'pokemon', maxTimeToLive: 300_000 })
     new MochiCache({ storage: new MemoryStorage(), maxTimeToLive: 300_000 })    ← always in memory, as before
 
-- `new MochiCache()` without a `storage` now throws unless it has a `namespace`. Give each such cache a name. Its entries stay in memory as before, until the app sets a `storage` database on `Mochi.serve()`: from then on they are rows in that database, stored as JSON. Pass `storage: new MemoryStorage()` to a cache that must stay in memory, for example one whose values are not JSON-shaped.
+- `new MochiCache()` without a `storage` now throws unless it has a `namespace`. Give each such cache a name. Its entries stay in memory as before, until the app sets a `storage` database on `Mochi.serve()`: from then on they are rows in that database, which keeps [plain data only](/docs/cache/#what-a-cache-can-store). Pass `storage: new MemoryStorage()` to a cache that must stay in memory, for example one that holds class instances.
 - `MemoryStorage` and `FileStorage` now throw when constructed with a `maxAge` that is not a positive number (`0`, a negative number, `NaN`, a string) or a `purgeInterval` that is not a finite number, and `FileStorage` also with a `purgeOnInit` that is not a boolean. They used to accept these, and a negative `maxAge` swept entries as soon as they were written. Pass `maxAge: Infinity` for entries that never age out, and correct any other value.
-- On `FileStorage`, a `Date` or any other value with a `toJSON` method inside a cached value is now stored as `JSON.stringify` stores it, so a `Date` reads back as an ISO string instead of `{}`. Review code that reads such a field from a cache hit.
+
+### What `FileStorage` stores
+
+    cache.fetch('user', () => ({ joined: new Date(), account }))                    ← `account` is a class instance: no longer stored
+    cache.fetch('user', () => ({ joined: new Date(), account: { id: account.id } }))
+
+- `FileStorage` now keeps values with devalue instead of JSON. On a cache hit, a `Date`, `Map`, `Set` or `RegExp` reads back as itself instead of `{}`, and a `BigInt` can be cached. Review code that reads such a field from a cache hit.
+- A value that holds a class instance, a function or a symbol is no longer stored on `FileStorage`. It used to be stored with the instance turned into a plain object and the function or symbol left out. `cache.set()` now throws, and `cache.fetch()` returns the value uncached and emits `cache:error` on every call. Convert the value to plain data before you cache it. See [what a cache can store](/docs/cache/#what-a-cache-can-store).
+- Cache files that 0.9 wrote are read as a miss and replaced. Nothing to do.
 
 ## Rate limiting
 

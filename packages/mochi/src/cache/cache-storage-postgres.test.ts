@@ -8,6 +8,13 @@ import { sqlClientTuning } from '../utils/sqlClient';
 import { sweepBatchSql } from './sql-storage';
 import { startTestPostgres, type TestPostgres } from '../__fixtures__/postgres/startTestPostgres';
 import { startStartupCapture, startTcpProxy, type TcpProxy } from '../__fixtures__/postgres/tcpProxy';
+import {
+  expectMissAndHitAgree,
+  expectStoredAsWritten,
+  expectUnstorableReportedNotCached,
+  expectUnsupportedValuesRefused,
+  expectViewsStoreOwnBytes,
+} from '../__fixtures__/cache/storedValues';
 import { mochiEvents } from '../events';
 import { runMigrations } from '../migrations/runner';
 import { runStartupMigrations } from '../migrations/startup';
@@ -182,54 +189,46 @@ describe('PostgresStorage validation & core operations', () => {
     }
   });
 
-  test('a Uint8Array inside a class instance round-trips exactly as on FileStorage', async () => {
-    class Asset {
-      constructor(
-        public name: string,
-        public bytes: Uint8Array,
-      ) {}
-    }
-    const file = new FileStorage({ directory: path.join(root, 'class-instances'), purgeInterval: 0 });
+  test('a Date, Map, Set, BigInt and every other supported type reads back as it was written', async () => {
+    await expectStoredAsWritten(makeStorage());
+  });
+
+  test('a value that cannot be represented fails the write and names where it is', async () => {
+    await expectUnsupportedValuesRefused(makeStorage(), 'PostgresStorage');
+  });
+
+  test('a view over part of a buffer is stored as its own bytes', async () => {
+    await expectViewsStoreOwnBytes(makeStorage());
+  });
+
+  test('a cache returns the same value on a miss and on a hit', async () => {
+    await expectMissAndHitAgree(makeStorage());
+  });
+
+  test('a cache returns a value it cannot store, reports it, and never serves it from the cache', async () => {
+    await expectUnstorableReportedNotCached(makeStorage(), 'PostgresStorage');
+  });
+
+  test('a value reads back from Postgres exactly as it does from FileStorage', async () => {
+    const file = new FileStorage({ directory: path.join(root, 'same-as-file'), purgeInterval: 0 });
     const storage = makeStorage();
-    const value = {
-      value: { asset: new Asset('logo', new Uint8Array([1, 2, 3])), list: [new Asset('icon', Buffer.from([4, 5]))], when: new Date(0), tags: new Map([['a', 1]]) },
-      createdAt: 1,
-    };
+    const value = { value: { asset: { name: 'logo', bytes: new Uint8Array([1, 2, 3]) }, list: [Buffer.from([4, 5])], when: new Date(0), tags: new Map([['a', 1]]) }, createdAt: 1 };
     try {
       await file.setItem('k', value);
       await storage.setItem('k', value);
-      const fromFile = await file.getItem('k');
-      const fromPostgres = (await storage.getItem('k')) as { value: { asset: { name: string; bytes: unknown } } };
-      expect(fromPostgres.value.asset.bytes).toBeInstanceOf(Uint8Array);
-      expect(Array.from(fromPostgres.value.asset.bytes as Uint8Array)).toEqual([1, 2, 3]);
-      expect(fromPostgres).toEqual(fromFile as never);
+      const fromPostgres = (await storage.getItem('k')) as typeof value;
+      expect(fromPostgres.value.asset.bytes).toStrictEqual(new Uint8Array([1, 2, 3]));
+      expect(fromPostgres).toStrictEqual((await file.getItem('k')) as typeof value);
     } finally {
       file.dispose();
     }
   });
 
-  test('a Date, or any value with toJSON, is stored as JSON.stringify would store it', async () => {
-    class Money {
-      constructor(private readonly cents: number) {}
-      toJSON(): string {
-        return `${this.cents / 100} EUR`;
-      }
-    }
+  test('a row in another form, such as the JSON envelope of a pre-release build, is a miss', async () => {
     const storage = makeStorage();
-    await storage.setItem('k', {
-      at: new Date(0),
-      url: new URL('https://example.com/a?b=1'),
-      price: new Money(1250),
-      list: [new Date(1)],
-      bytes: Buffer.from('hi'),
-    });
-    expect(await storage.getItem('k')).toEqual({
-      at: '1970-01-01T00:00:00.000Z',
-      url: 'https://example.com/a?b=1',
-      price: '12.5 EUR',
-      list: ['1970-01-01T00:00:00.001Z'],
-      bytes: new Uint8Array([104, 105]),
-    });
+    await storage.setItem('k', { value: 1, createdAt: 0 });
+    await pg.query(`UPDATE mochi_cache SET value = '{"__mochiValue":{"value":"old","createdAt":0}}' WHERE key_json = '"k"'`);
+    expect(await storage.getItem('k')).toBeNull();
   });
 
   test('a corrupt JSON row surfaces as a read error and MochiCache degrades to a miss', async () => {
@@ -286,7 +285,7 @@ describe('PostgresStorage validation & core operations', () => {
     const storage = makeStorage({ maxAge: 1_000 });
     await storage.setItem('seed', { value: 0, createdAt: 0 });
     await pg.query(
-      `INSERT INTO mochi_cache (namespace, key_hash, key_json, value, written_at) SELECT 'default', 'h' || i, '"old-' || i || '"', '{"__mochiValue":1}', i FROM generate_series(1, 45) i`,
+      `INSERT INTO mochi_cache (namespace, key_hash, key_json, value, written_at) SELECT 'default', 'h' || i, '"old-' || i || '"', '[1]', i FROM generate_series(1, 45) i`,
     );
 
     // Another task sees the table shrink step by step: the delete is several statements, not one.
@@ -306,7 +305,7 @@ describe('PostgresStorage validation & core operations', () => {
     expect(await storage.keys()).toEqual(['seed']);
 
     await pg.query(
-      `INSERT INTO mochi_cache (namespace, key_hash, key_json, value, written_at) SELECT 'default', 'h' || i, '"old-' || i || '"', '{"__mochiValue":1}', i FROM generate_series(1, 25) i`,
+      `INSERT INTO mochi_cache (namespace, key_hash, key_json, value, written_at) SELECT 'default', 'h' || i, '"old-' || i || '"', '[1]', i FROM generate_series(1, 25) i`,
     );
     const reported = await storage.sweep(Date.now(), { reportKeys: true });
     expect(reported.removed).toBe(25);
@@ -321,7 +320,7 @@ describe('PostgresStorage validation & core operations', () => {
     // a delete that leaves it free to walk the namespace once per batch takes minutes instead of milliseconds.
     await pg.query('ANALYZE mochi_cache');
     await pg.query(
-      `INSERT INTO mochi_cache (namespace, key_hash, key_json, value, written_at) SELECT 'backlog', 'h' || i, '"old-' || i || '"', '{"__mochiValue":1}', i FROM generate_series(1, 40000) i`,
+      `INSERT INTO mochi_cache (namespace, key_hash, key_json, value, written_at) SELECT 'backlog', 'h' || i, '"old-' || i || '"', '[1]', i FROM generate_series(1, 40000) i`,
     );
 
     const plan = await pg.query<{ 'QUERY PLAN': string }>(

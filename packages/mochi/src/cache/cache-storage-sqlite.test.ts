@@ -7,6 +7,13 @@ import { MochiCache } from './cache';
 import { FileStorage, SqliteStorage, isBlobRef, type SqliteStorageOptions } from './cache-storage';
 import { sqlBackendStats, sqlCacheTuning } from './sql-backend';
 import { sweepBatchSql } from './sql-storage';
+import {
+  expectMissAndHitAgree,
+  expectStoredAsWritten,
+  expectUnstorableReportedNotCached,
+  expectUnsupportedValuesRefused,
+  expectViewsStoreOwnBytes,
+} from '../__fixtures__/cache/storedValues';
 import { mochiEvents } from '../events';
 import { runMigrations } from '../migrations/runner';
 import { runStartupMigrations } from '../migrations/startup';
@@ -53,7 +60,7 @@ afterEach(async () => {
 });
 
 // `$1` rows in the default namespace, keyed `old-1`… and written at times 1…`$1`.
-const SEED_OLD_ROWS = `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < $1) INSERT INTO mochi_cache (namespace, key_hash, key_json, value, written_at) SELECT 'default', 'h' || i, '"old-' || i || '"', '{"__mochiValue":1}', i FROM n`;
+const SEED_OLD_ROWS = `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < $1) INSERT INTO mochi_cache (namespace, key_hash, key_json, value, written_at) SELECT 'default', 'h' || i, '"old-' || i || '"', '[1]', i FROM n`;
 
 async function queryDb<T = Record<string, unknown>>(dbPath: string, query: string, params: unknown[] = []): Promise<T[]> {
   const sql = new SQL({ adapter: 'sqlite', filename: dbPath });
@@ -98,7 +105,8 @@ describe('SqliteStorage validation & lifecycle', () => {
     await storage.setItem('k', { value: 1, createdAt: 0 });
     expect(existsSync(actualPath)).toBe(true);
     await wait(50);
-    expect(sweeps).toBe(0);
+    // The sweep one second after first use lands in this window when that first use is slow; a storm would be dozens.
+    expect(sweeps).toBeLessThanOrEqual(1);
 
     await expect(storage.sweep(Number.NaN)).rejects.toThrow(/finite timestamp/);
   });
@@ -226,18 +234,11 @@ describe('SqliteStorage core operations', () => {
     expect(Array.from(raw.value.nested[1] as Uint8Array)).toEqual([9, 8, 7]);
   });
 
-  test('preserves ["__proto__"] own properties, multi-key __mochiBinary user objects, and undefined setItem safely', async () => {
+  test('objects shaped like the markers of the storage are plain data, and undefined reads back as a miss', async () => {
     const storage = makeStorage();
-    const withProto = JSON.parse('{"__proto__":{"polluted":123},"safe":1}') as Record<string, unknown>;
-    const multiKeyBinary = { __mochiBinary: 'not-a-sentinel', extra: 42 };
-    await storage.setItem('proto', { value: { withProto, multiKeyBinary }, createdAt: 1 });
-
-    const decoded = (await storage.getItem('proto')) as {
-      value: { withProto: Record<string, unknown>; multiKeyBinary: { __mochiBinary: string; extra: number } };
-    };
-    expect(Object.getPrototypeOf(decoded.value.withProto)).toBe(Object.prototype);
-    expect(Object.getOwnPropertyDescriptor(decoded.value.withProto, '__proto__')?.value).toEqual({ polluted: 123 });
-    expect(decoded.value.multiKeyBinary).toEqual({ __mochiBinary: 'not-a-sentinel', extra: 42 });
+    const value = { binary: { __mochiBinary: 'aGk=' }, envelope: { __mochiValue: 1 }, tagged: ['Date', '1970-01-01T00:00:00.000Z'] };
+    await storage.setItem('lookalikes', { value, createdAt: 1 });
+    expect(await storage.getItem('lookalikes')).toStrictEqual({ value, createdAt: 1 });
 
     await storage.setItem('undef', undefined);
     expect(await storage.getItem('undef')).toBeNull();
@@ -260,12 +261,18 @@ describe('SqliteStorage core operations', () => {
     expect(errors).toEqual(['get']);
   });
 
-  test('a non-envelope JSON row reads back as a cache miss', async () => {
+  test('a row in another form, such as the JSON envelope of a pre-release build, is a miss the next write replaces', async () => {
     const dbPath = makeDbPath();
     const storage = makeStorage({ path: dbPath });
     await storage.setItem('k', { value: 1, createdAt: 0 });
-    await queryDb(dbPath, 'UPDATE mochi_cache SET value = $1 WHERE key_json = $2', ['{"foreign":true}', '"k"']);
-    expect(await storage.getItem('k')).toBeNull();
+    for (const foreign of ['{"__mochiValue":{"value":"old","createdAt":0}}', '{"foreign":true}', '"text"', 'null']) {
+      await queryDb(dbPath, 'UPDATE mochi_cache SET value = $1 WHERE key_json = $2', [foreign, '"k"']);
+      expect(await storage.getItem('k')).toBeNull();
+    }
+
+    const cache = new MochiCache({ storage });
+    expect(await cache.fetchWithStatus('k', () => 'new')).toEqual({ value: 'new', status: 'miss' });
+    expect(await cache.fetchWithStatus('k', () => 'newer')).toEqual({ value: 'new', status: 'fresh' });
   });
 
   test('isolates multiple namespaces sharing one SQLite file across clear, count, keys, purgeOnInit, and sweep', async () => {
@@ -431,51 +438,37 @@ describe('MochiCache with SqliteStorage (SWR & cross-process inflight)', () => {
 });
 
 describe('SqliteStorage values and keys match FileStorage', () => {
-  test('a Date, or any value with toJSON, is stored as JSON.stringify would store it', async () => {
-    class Money {
-      constructor(private readonly cents: number) {}
-      toJSON(): string {
-        return `${this.cents / 100} EUR`;
-      }
-    }
-    const storage = makeStorage();
-    await storage.setItem('k', {
-      at: new Date(0),
-      url: new URL('https://example.com/a?b=1'),
-      price: new Money(1250),
-      list: [new Date(1)],
-      bytes: Buffer.from('hi'),
-    });
-    expect(await storage.getItem('k')).toEqual({
-      at: '1970-01-01T00:00:00.000Z',
-      url: 'https://example.com/a?b=1',
-      price: '12.5 EUR',
-      list: ['1970-01-01T00:00:00.001Z'],
-      bytes: new Uint8Array([104, 105]),
-    });
+  test('a Date, Map, Set, BigInt and every other supported type reads back as it was written', async () => {
+    await expectStoredAsWritten(makeStorage());
   });
 
-  test('a Uint8Array inside a class instance round-trips exactly as on FileStorage', async () => {
-    class Asset {
-      constructor(
-        public name: string,
-        public bytes: Uint8Array,
-      ) {}
-    }
+  test('a value that cannot be represented fails the write and names where it is', async () => {
+    await expectUnsupportedValuesRefused(makeStorage(), 'SqliteStorage');
+  });
+
+  test('a view over part of a buffer is stored as its own bytes', async () => {
+    await expectViewsStoreOwnBytes(makeStorage());
+  });
+
+  test('a cache returns the same value on a miss and on a hit', async () => {
+    await expectMissAndHitAgree(makeStorage());
+  });
+
+  test('a cache returns a value it cannot store, reports it, and never serves it from the cache', async () => {
+    await expectUnstorableReportedNotCached(makeStorage(), 'SqliteStorage');
+  });
+
+  test('a value reads back from SQLite exactly as it does from FileStorage', async () => {
     const file = new FileStorage({ directory: join(makeDir(), 'files'), purgeInterval: 0 });
     const storage = makeStorage();
-    const value = {
-      value: { asset: new Asset('logo', new Uint8Array([1, 2, 3])), list: [new Asset('icon', Buffer.from([4, 5]))], when: new Date(0), tags: new Map([['a', 1]]) },
-      createdAt: 1,
-    };
+    const value = { value: { asset: { name: 'logo', bytes: new Uint8Array([1, 2, 3]) }, list: [Buffer.from([4, 5])], when: new Date(0), tags: new Map([['a', 1]]) }, createdAt: 1 };
     try {
       await file.setItem('k', value);
       await storage.setItem('k', value);
-      const fromFile = await file.getItem('k');
-      const fromSqlite = (await storage.getItem('k')) as { value: { asset: { bytes: unknown } } };
-      expect(fromSqlite.value.asset.bytes).toBeInstanceOf(Uint8Array);
-      expect(Array.from(fromSqlite.value.asset.bytes as Uint8Array)).toEqual([1, 2, 3]);
-      expect(fromSqlite).toEqual(fromFile as never);
+      const fromSqlite = (await storage.getItem('k')) as typeof value;
+      expect(fromSqlite.value.asset.bytes).toStrictEqual(new Uint8Array([1, 2, 3]));
+      expect(fromSqlite.value.when).toStrictEqual(new Date(0));
+      expect(fromSqlite).toStrictEqual((await file.getItem('k')) as typeof value);
     } finally {
       file.dispose();
     }
@@ -577,7 +570,7 @@ describe('SqliteStorage sweep plan', () => {
     const rows = 120_000;
     await queryDb(
       dbPath,
-      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < $1) INSERT INTO mochi_cache (namespace, key_hash, key_json, value, written_at) SELECT 'default', 'h' || i, '"old-' || i || '"', '{"__mochiValue":1}', i FROM n`,
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < $1) INSERT INTO mochi_cache (namespace, key_hash, key_json, value, written_at) SELECT 'default', 'h' || i, '"old-' || i || '"', '[1]', i FROM n`,
       [rows],
     );
 
