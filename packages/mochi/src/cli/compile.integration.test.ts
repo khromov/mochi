@@ -43,7 +43,7 @@ beforeAll(async () => {
 }, 240_000);
 
 afterAll(() => {
-  rmSync(workDir, { recursive: true, force: true });
+  rmSync(workDir, { recursive: true, force: true, maxRetries: 5 });
 });
 
 interface Running {
@@ -89,7 +89,8 @@ async function boot(binary: string): Promise<Running> {
 async function stop(running: Running): Promise<void> {
   running.proc.kill();
   await running.proc.exited;
-  rmSync(running.dir, { recursive: true, force: true });
+  // Windows can hold the executable locked for a moment after it exits.
+  rmSync(running.dir, { recursive: true, force: true, maxRetries: 5 });
 }
 
 function exerciseBinary(mode: CompileMode): void {
