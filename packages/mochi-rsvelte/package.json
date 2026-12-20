@@ -58,7 +58,7 @@
     }
   },
   "devDependencies": {
-    "@types/bun": "1.4.4",
+    "@types/bun": "1.5.0",
     "mochi-framework": "workspace:*",
     "svelte": "^5.57.3",
     "typescript": "^6.0.3"

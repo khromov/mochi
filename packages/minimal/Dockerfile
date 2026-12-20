@@ -1,4 +1,4 @@
-FROM oven/bun:1.4.4-alpine
+FROM oven/bun:1.5.0-alpine
 WORKDIR /app
 RUN chown bun:bun /app
 USER bun

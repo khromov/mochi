@@ -1,8 +1,8 @@
 import { Mochi, getRequestContext } from 'mochi-framework';
 import type { MochiRouteValue } from 'mochi-framework';
 
-// Persist rate-limit counters to SQLite so they survive restarts; ./db is gitignored.
-const storage = { type: 'sqlite', path: './db/rate-limit.sqlite' } as const;
+// Persist rate-limit counters to SQLite so they survive restarts; ./.db is gitignored.
+const storage = { type: 'sqlite', path: './.db/rate-limit.sqlite' } as const;
 
 export const routes: Record<string, MochiRouteValue> = {
   '/demos/rate-limit': Mochi.page('./src/demos/rate-limit/RateLimit.svelte', {

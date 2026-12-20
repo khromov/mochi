@@ -133,7 +133,7 @@
     "@happy-dom/global-registrator": "^20.14.6",
     "@tailwindcss/node": "^4.3.5",
     "@tailwindcss/oxide": "^4.3.5",
-    "@types/bun": "1.4.4",
+    "@types/bun": "1.5.0",
     "@types/smtp-server": "3.5.13",
     "fast-check": "4.10.2",
     "oxc-minify": "0.151.0",
