@@ -287,7 +287,6 @@ export class RegistryCompiler {
     return compiler;
   }
 
-
   private prerenderContext(evaluations: PrerenderEvaluationCache): PrerenderContext {
     return {
       development: this.development,
@@ -2051,7 +2050,9 @@ export class RegistryCompiler {
       manifest.trackedCss = [...this.state.trackedCss.values()].sort();
     }
     if (this.state.islandCss.size > 0) {
-      manifest.islandCss = Object.fromEntries([...this.state.islandCss].map(([islandPath, paths]) => [encodeSourcePath(islandPath), [...paths].map((p) => encodeSourcePath(p)).sort()]));
+      manifest.islandCss = Object.fromEntries(
+        [...this.state.islandCss].map(([islandPath, paths]) => [encodeSourcePath(islandPath), [...paths].map((p) => encodeSourcePath(p)).sort()]),
+      );
     }
     if (this.serverIslandScriptFile) {
       manifest.serverIslandScript = relToOutDir(this.serverIslandScriptFile);

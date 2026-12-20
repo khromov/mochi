@@ -13,13 +13,6 @@ export function loadCompiler(): Promise<typeof import('../compiler/RegistryCompi
   return unavailable('The Svelte compiler');
 }
 
-export function loadSvelteConfigModule(): Promise<typeof import('../compiler/svelteConfig')> {
-  if (typeof MOCHI_STANDALONE === 'undefined') {
-    return import('../compiler/svelteConfig');
-  }
-  return unavailable('svelte.config.js loading');
-}
-
 export function loadInlineScriptBuilder(): Promise<typeof import('../compiler/buildInlineWebComponent')> {
   if (typeof MOCHI_STANDALONE === 'undefined') {
     return import('../compiler/buildInlineWebComponent');
