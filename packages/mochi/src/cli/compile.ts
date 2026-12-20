@@ -341,7 +341,15 @@ export async function compile(options: MochiCompileOptions): Promise<MochiCompil
   const sortedAppFiles = [...appFiles].sort();
   // Content hashes rather than timestamps, so a rebuild of unchanged files keeps serving 304s.
   const etags = await Promise.all(sortedAppFiles.map(async (p) => `"${Bun.hash(await Bun.file(path.join(projectRoot, p)).bytes()).toString(36)}"`));
-  const embeddedAppSource = renderEmbeddedApp({ moduleDir: path.dirname(embeddedAppModule), projectRoot, appFiles: sortedAppFiles, etags, publicDir, publicUrls: publicRoot === null ? null : publicUrls, shell });
+  const embeddedAppSource = renderEmbeddedApp({
+    moduleDir: path.dirname(embeddedAppModule),
+    projectRoot,
+    appFiles: sortedAppFiles,
+    etags,
+    publicDir,
+    publicUrls: publicRoot === null ? null : publicUrls,
+    shell,
+  });
   // Written beside the entry too, for inspection; the build reads the in-memory copy.
   await Bun.write(path.join(outDir, 'standalone-app.js'), embeddedAppSource);
   const swapped: Record<string, string> = { [embeddedAppModule]: embeddedAppSource };
@@ -366,9 +374,7 @@ export async function compile(options: MochiCompileOptions): Promise<MochiCompil
     entrypoints: [entryFile, ...(options.entrypoints ?? []).map((p) => path.resolve(projectRoot, p))],
     root: projectRoot,
     files: swapped,
-    plugins: [
-      compilePlugin({ projectRoot, outDir, embedded: new Set(sortedAppFiles.map((p) => path.join(projectRoot, p))), root: aot ? null : binaryRoot(windows), windows }),
-    ],
+    plugins: [compilePlugin({ projectRoot, outDir, embedded: new Set(sortedAppFiles.map((p) => path.join(projectRoot, p))), root: aot ? null : binaryRoot(windows), windows })],
     format: 'esm',
     minify: true,
     // Lazily imported SSR modules and extra entry points share chunks; one bundle duplicated a Worker's graph and cost

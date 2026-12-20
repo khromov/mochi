@@ -275,10 +275,7 @@ describe('mochi-framework build flag checks (subprocess)', () => {
 
   it('refuses --exclude email for an entry that configures email, before building', async () => {
     const cwd = freshCwd();
-    await Bun.write(
-      path.join(cwd, 'src', 'index.ts'),
-      "import { Mochi } from 'mochi-framework';\nawait Mochi.serve({ routes: {}, email: { transport: { type: 'log' } } });\n",
-    );
+    await Bun.write(path.join(cwd, 'src', 'index.ts'), "import { Mochi } from 'mochi-framework';\nawait Mochi.serve({ routes: {}, email: { transport: { type: 'log' } } });\n");
     const { exitCode, stderr } = await runCliIn(cwd, 'build', '--compile', '--exclude', 'email');
 
     expect(exitCode).toBe(1);

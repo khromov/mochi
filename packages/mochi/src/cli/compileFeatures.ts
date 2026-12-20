@@ -82,7 +82,9 @@ export function assertExcludedFeaturesUnused(exclude: readonly MochiCompileFeatu
   for (const feature of exclude) {
     const { what, inUse } = FEATURE_USE[feature];
     if (serveOptions && inUse(serveOptions)) {
-      throw new Error(`${what} needs the "${feature}" feature, which --exclude ${feature} (or build.compile.exclude) leaves out of the binary. Stop excluding it or remove the config.`);
+      throw new Error(
+        `${what} needs the "${feature}" feature, which --exclude ${feature} (or build.compile.exclude) leaves out of the binary. Stop excluding it or remove the config.`,
+      );
     }
   }
 }
