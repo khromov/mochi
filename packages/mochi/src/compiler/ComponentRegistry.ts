@@ -200,6 +200,10 @@ function createMarkdownLoader(opts: {
   };
 }
 
+/**
+ * The compiling half of the registry. A manifest-restored `RegistryCore` swaps its prototype to this class on a miss, so it
+ * must declare no instance state of its own — no fields, `#private` ones included; keep state on `RegistryCore`.
+ */
 export class ComponentRegistry extends RegistryCore {
   private prerenderContext(evaluations: PrerenderEvaluationCache): PrerenderContext {
     return {

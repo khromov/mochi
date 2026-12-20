@@ -13,7 +13,7 @@ description: 'Ship a Mochi app as one executable file with mochi-framework build
 
 <VersionNote since="0.10.0" message="build --compile ships in 0.10.0." />
 
-`mochi-framework build --compile` builds your app, then compiles it into one executable. The file embeds the build, `public/` and a file-based `htmlShell`, carries no Svelte compiler, and starts from an empty directory with no `node_modules`:
+`mochi-framework build --compile` builds your app, then compiles it into one executable. The file embeds the build, `public/`, `migrations/` and a file-based `htmlShell`, carries no Svelte compiler, and starts from an empty directory with no `node_modules`:
 
 ```sh
 bunx mochi-framework build --compile
@@ -37,7 +37,7 @@ await Mochi.serve({
 });
 ```
 
-The binary also answers `healthcheck`: it requests `/health` on `$PORT` and exits `0` on a 2xx, for images that have no shell or `curl`. Pass a path or a full URL to probe something else, e.g. `./server healthcheck /ready`.
+The binary also answers `healthcheck`: it requests `/health` on `$PORT` (or `BUN_PORT`, `NODE_PORT`, or the port the entry passed at build time) and exits `0` on a 2xx, for images that have no shell or `curl`. Pass a path or a full URL to probe something else, e.g. `./server healthcheck /ready`.
 
 | Flag                   | Default         | Description                                                                                                                           |
 | ---------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
@@ -54,7 +54,7 @@ The binary also answers `healthcheck`: it requests `/health` on `$PORT` and exit
 
 <Callout type="warning">
 
-A compiled binary cannot compile. Development mode is refused, and a component the build did not reach (an email template outside `src/emails/`, say) fails when rendered. Embedded files are read-only, so keep caches and databases in the working directory.
+A compiled binary cannot compile. Development mode is refused, `process.env.NODE_ENV` reads `production`, and a component the build did not reach (an email template outside `src/emails/`, say) fails when rendered. Embedded files are read-only, so keep caches and databases in the working directory, and `staticDirs` are served from disk. An embedded file without an extension is listed with a trailing dot, so open it through `appPath(file)` rather than a directory listing.
 
 </Callout>
 

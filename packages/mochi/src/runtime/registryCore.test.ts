@@ -77,6 +77,17 @@ describe('RegistryCore', () => {
     expect(registry.serverIslandClientJs).toBe(embedded.text['server-island.js']!);
   });
 
+  test('a manifest-restored registry compiles a miss and keeps serving what it restored', async () => {
+    const outDir = path.join(root, '.mochi-restored');
+    await build({ routes: { '/': Mochi.page('./src/Page.svelte') }, outDir, publicDir: './public', resources: false });
+    const registry = await RegistryCore.fromManifest(path.join(outDir, 'manifest.json'));
+    expect(registry).not.toBeInstanceOf(ComponentRegistry);
+    await registry.compile('./src/Late.svelte');
+    expect(registry).toBeInstanceOf(ComponentRegistry);
+    expect((await registry.renderComponent('./src/Late.svelte')).body).toContain('<p>late</p>');
+    expect((await registry.renderComponent('./src/Page.svelte', { name: 'still' })).body).toContain('hello still');
+  });
+
   test('fromStandalone names an artifact the binary is missing', async () => {
     const manifest = {
       version: 5,

@@ -137,8 +137,8 @@ One block per version: every breaking change, who it affects, and what to do abo
 - A module named `*.prerender.ts` or `*.prerender.js` now runs at build time and ships only its serialized exports, so one that exports a function fails the build. Rename the file if the suffix was incidental.
 - Every framework response now sends `X-Content-Type-Options: nosniff` and `Referrer-Policy: strict-origin-when-cross-origin`, unless the route or middleware already set the header, so a browser refuses a script or stylesheet served with a wrong or missing `Content-Type`. Fix the type where the route builds its response, or set `securityHeaders: { contentTypeOptions: false }` (`securityHeaders: false` drops both headers).
 - At most 8 remote image-source fetches now run at once per process, one host gets at most half of them, and `fetchTimeoutMs` now includes the wait for a slot, so a fetch that waits too long fails with `503`. Raise `image.maxConcurrentFetches` or `image.fetchTimeoutMs` if a cold burst from one image host slows down or gets 503s.
-- Production builds pass Svelte the project-relative path of each component, so scoped class names (`svelte-…`) change for components outside the project directory, including Mochi's own. Nothing to do unless such a class name was hard-coded.
-- A page links imported stylesheets in import order rather than in the order the build happened to load them. Check pages whose imported stylesheets override each other.
+- Production builds pass Svelte the project-relative path of each component, so scoped class names (`svelte-…`) change for components outside the project directory, including Mochi's own, and a `cssHash` or `warningFilter` in `svelte.config.js` receives that relative path in production. Nothing to do unless such a class name was hard-coded.
+- A page links imported stylesheets in depth-first import order rather than in the order the build happened to load them. Check pages whose imported stylesheets override each other.
 
 ## Other
 
