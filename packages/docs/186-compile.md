@@ -39,9 +39,18 @@ await Mochi.serve({
 
 The binary also answers `healthcheck`, for images that have no shell or `curl`. It requests your app's `/health` route over HTTP or HTTPS on `BUN_PORT`, `PORT`, `NODE_PORT` and the port the entry passed at build time, in that order, and exits `0` when the first port that answers returns a 2xx. Pass a path or a full URL to probe something else, e.g. `./server healthcheck /ready`.
 
+On Windows the executable is `.mochi\server.exe`. In PowerShell:
+
+```powershell
+$env:PORT = 3000; .\.mochi\server.exe
+.\.mochi\server.exe healthcheck
+```
+
+Windows Firewall asks about every new executable that listens on all interfaces; set `hostname: '127.0.0.1'` in `Mochi.serve()` for a local-only server that doesn't ask. Write `Worker` paths with forward slashes, since `--aot` can't follow `.\src\worker.ts` and warns that it may be missing. `appPath()` keys match case-sensitively on Linux and macOS; a Windows binary also finds a mis-cased key, and warns with the right casing.
+
 | Flag                   | Default         | Description                                                                                                |
 | ---------------------- | --------------- | ---------------------------------------------------------------------------------------------------------- |
-| `--outfile <path>`     | `.mochi/server` | Where to write the executable.                                                                             |
+| `--outfile <path>`     | `.mochi/server` | Where to write the executable; `.exe` is added for Windows targets.                                        |
 | `--target <target>`    | this machine    | Cross-compile, e.g. `bun-linux-arm64`.                                                                     |
 | `--aot`                | off             | Compile to machine code with Bun's experimental ahead-of-time compiler. Builds for the host platform only. |
 | `--no-bytecode`        | bytecode on     | Embed JavaScript instead of bytecode.                                                                      |

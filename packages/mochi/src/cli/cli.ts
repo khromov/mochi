@@ -70,7 +70,7 @@ Options for "build":
                            \`build.compile.assets\`, and boots from an empty
                            directory. \`<binary> healthcheck [path|url]\` probes
                            a running server (default /health on $PORT).
-  --outfile <path>         Executable path. Default: <out-dir>/server
+  --outfile <path>         Executable path. Default: <out-dir>/server (server.exe for Windows targets)
   --target <target>        Cross-compile, e.g. bun-linux-arm64. Default: this machine.
   --aot                    Compile to machine code ahead of time (experimental).
   --no-bytecode            Embed JavaScript instead of bytecode (ignored with --aot).
