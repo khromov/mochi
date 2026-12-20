@@ -4,42 +4,47 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { cpSync, mkdtempSync, rmSync, writeFileSync, copyFileSync, chmodSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  type CompileMode,
+  type Exchange,
+  type ParityRequest,
+  ORIGIN,
+  buildApp,
+  captureWith,
+  compareExchanges,
+  compileApp,
+  embeddedValidator,
+  startBinary,
+  startProduction,
+  untypedDisposition,
+} from './parity';
 
 const PKG_ROOT = path.join(import.meta.dir, '..', '..');
-const CLI = path.join(import.meta.dir, 'cli.js');
 const FIXTURE = path.join(import.meta.dir, '..', '__fixtures__', 'compile-app');
 const MEDIA = new Uint8Array(Array.from({ length: 64 * 1024 }, (_, i) => i % 251));
 // Bun's AOT compiler is experimental and builds only for the host platform; skip it with MOCHI_TEST_AOT=0.
-const AOT = process.env.MOCHI_TEST_AOT !== '0';
+const MODES: CompileMode[] = process.env.MOCHI_TEST_AOT === '0' ? ['bytecode'] : ['bytecode', 'aot'];
+const MOCHI_KEY = 'q7Lj8rTUxwvQhQXo1mJ7J2JcU9qZqf6x5m0zHq3x3oA';
 
 let workDir: string;
 let app: string;
+const binaries = new Map<CompileMode, string>();
 
-beforeAll(() => {
+beforeAll(async () => {
   workDir = mkdtempSync(path.join(PKG_ROOT, '.mochi-compile-it-'));
   app = path.join(workDir, 'app');
   cpSync(FIXTURE, app, { recursive: true });
   writeFileSync(path.join(app, 'public', 'media.bin'), MEDIA);
   // Embedded as an asset, which must not publish it.
   writeFileSync(path.join(app, 'public', '.env'), 'SECRET=1\n');
-});
+  for (const mode of MODES) {
+    binaries.set(mode, await compileApp(app, mode, path.join(workDir, `server-${mode}${process.platform === 'win32' ? '.exe' : ''}`)));
+  }
+}, 240_000);
 
 afterAll(() => {
   rmSync(workDir, { recursive: true, force: true });
 });
-
-async function compileApp(flags: string[], outfile: string): Promise<void> {
-  const proc = Bun.spawn([process.execPath, CLI, 'build', '--compile', '--outfile', outfile, ...flags], {
-    cwd: app,
-    stdout: 'pipe',
-    stderr: 'pipe',
-    env: { ...process.env, NODE_ENV: 'production' },
-  });
-  const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  if (code !== 0) {
-    throw new Error(`build --compile ${flags.join(' ')} exited ${code}:\n${stdout}\n${stderr}`);
-  }
-}
 
 interface Running {
   base: string;
@@ -60,7 +65,7 @@ async function boot(binary: string): Promise<Running> {
     stdout: 'pipe',
     stderr: 'pipe',
     // A binary is production whatever NODE_ENV says, and this entry doesn't pin `development`.
-    env: { PATH: process.env.PATH ?? '', PORT: '0', NODE_ENV: 'development', MOCHI_KEY: 'q7Lj8rTUxwvQhQXo1mJ7J2JcU9qZqf6x5m0zHq3x3oA' },
+    env: { PATH: process.env.PATH ?? '', PORT: '0', NODE_ENV: 'development', MOCHI_KEY },
   });
   const reader = proc.stdout.getReader();
   let out = '';
@@ -87,17 +92,15 @@ async function stop(running: Running): Promise<void> {
   rmSync(running.dir, { recursive: true, force: true });
 }
 
-function exerciseBinary(mode: string, flags: string[]): void {
+function exerciseBinary(mode: CompileMode): void {
   describe(`a ${mode} binary booted from an empty directory`, () => {
     let running: Running;
     let home: string;
 
     beforeAll(async () => {
-      const outfile = path.join(workDir, `server-${mode}${process.platform === 'win32' ? '.exe' : ''}`);
-      await compileApp(flags, outfile);
-      running = await boot(outfile);
+      running = await boot(binaries.get(mode)!);
       home = await (await fetch(`${running.base}/`)).text();
-    }, 120_000);
+    }, 30_000);
 
     afterAll(async () => {
       await stop(running);
@@ -222,7 +225,101 @@ function exerciseBinary(mode: string, flags: string[]): void {
   });
 }
 
-exerciseBinary('bytecode', []);
-if (AOT) {
-  exerciseBinary('aot', ['--aot']);
+for (const mode of MODES) {
+  exerciseBinary(mode);
 }
+
+const FORM = { origin: ORIGIN, 'content-type': 'application/x-www-form-urlencoded' };
+const PARITY_REQUESTS: ParityRequest[] = [
+  { path: '/', follow: true },
+  { path: '/meta/' },
+  { path: '/meta' },
+  { path: '/missing-page/' },
+  { path: '/robots.txt', revalidate: true },
+  { path: '/CNAME', revalidate: true },
+  { path: '/media.bin', revalidate: true },
+  { path: '/media.bin', name: '/media.bin range', headers: { range: 'bytes=1000-1999' } },
+  { path: '/media.bin', name: '/media.bin unsatisfiable range', headers: { range: 'bytes=999999-' } },
+  { path: '/.env' },
+  { path: '/mail' },
+  { path: '/meta-mail' },
+  { path: '/migrated' },
+  { path: '/worker-note' },
+  { path: '/meta-worker' },
+  { path: '/note-text' },
+  { path: '/note-file', revalidate: true },
+  { path: '/note-file-joined' },
+  { path: '/app-path-joins' },
+  { path: '/env' },
+  { path: '/health' },
+  { path: '/form/' },
+  { path: '/form/', name: 'form action', method: 'POST', headers: FORM, body: 'name=Ada' },
+  { path: '/form/', name: 'failing form action', method: 'POST', headers: FORM, body: 'name=' },
+  { path: '/form/?/go', name: 'redirecting form action', method: 'POST', headers: FORM, body: '' },
+  { path: '/form/', name: 'cross-origin form post', method: 'POST', headers: { ...FORM, origin: 'http://evil.example' }, body: 'name=x' },
+  { path: '/teapot' },
+  { path: '/moved' },
+  { path: '/sse' },
+  { path: '/ws', websocket: { send: ['ping'], frames: 2 } },
+];
+
+const PROBED = [
+  '/robots.txt revalidated',
+  '/media.bin range',
+  '/media.bin unsatisfiable range',
+  '/meta',
+  'form action',
+  'failing form action',
+  'redirecting form action',
+  'cross-origin form post',
+  '/teapot',
+  '/moved',
+  '/missing-page/',
+  '/ws',
+];
+
+describe('parity: the binary answers like `mochi-framework build` + the entry', () => {
+  const env = { MOCHI_KEY };
+  let production: Exchange[];
+
+  beforeAll(async () => {
+    writeFileSync(path.join(app, '.env'), 'FIXTURE_DOTENV=yes\n');
+    await buildApp(app);
+    production = await captureWith(startProduction(app, 'src/index.ts', { env }), PARITY_REQUESTS);
+  }, 120_000);
+
+  test('the requests reach what they mean to exercise', () => {
+    const status = Object.fromEntries(production.filter((e) => PROBED.includes(e.key)).map((e) => [e.key, e.status]));
+    expect(status).toEqual({
+      '/robots.txt revalidated': 304,
+      '/media.bin range': 206,
+      '/media.bin unsatisfiable range': 416,
+      '/meta': 301,
+      'form action': 200,
+      'failing form action': 400,
+      'redirecting form action': 303,
+      'cross-origin form post': 403,
+      '/teapot': 418,
+      '/moved': 307,
+      '/missing-page/': 404,
+      '/ws': 101,
+    });
+    expect(production.find((e) => e.key === '/ws')!.body).toBe('["hello","echo:ping"]');
+    expect(production.find((e) => e.key === '/sse')!.body).toContain('data: two');
+    const followed = production.filter((e) => e.key.startsWith('/ → ')).map((e) => e.key.split('/')[3]);
+    expect(new Set(followed)).toEqual(new Set(['client', 'css', 'import-css', 'fonts', 'asset', 'island']));
+  });
+
+  for (const mode of MODES) {
+    test(`${mode}`, async () => {
+      const binary = await captureWith(startBinary(binaries.get(mode)!, { env, app, beside: ['.env'] }), PARITY_REQUESTS);
+      expect(compareExchanges(production, binary)).toEqual([
+        ...['/robots.txt', '/robots.txt revalidated'].map(embeddedValidator),
+        ...['/CNAME', '/CNAME revalidated', '/media.bin', '/media.bin revalidated', '/media.bin range', '/media.bin unsatisfiable range'].flatMap((key) => [
+          embeddedValidator(key),
+          untypedDisposition(key),
+        ]),
+      ]);
+    }, 60_000);
+  }
+});

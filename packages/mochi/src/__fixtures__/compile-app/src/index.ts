@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
-import { Mochi, appPath } from 'mochi-framework';
+import { Mochi, MochiHttpError, appPath, fail, redirect, success } from 'mochi-framework';
 import noteText from './content/note.txt' with { type: 'text' };
 
 let lastHtml = '';
@@ -24,6 +24,8 @@ const server = await Mochi.serve({
   htmlShell: path.join(import.meta.dir, 'shell.html'),
   publicDir: path.join(import.meta.dir, '..', 'public'),
   trailingSlash: 'always',
+  // Form actions trust the Host header, so a test can post from whatever port the server got.
+  proxy: { hostHeader: 'host' },
   logger: { enabled: false },
   email: {
     from: 'a@example.com',
@@ -57,6 +59,32 @@ const server = await Mochi.serve({
     }),
     '/migrated': Mochi.api(() => Response.json(new Database('.db/app.sqlite', { readonly: true }).query('SELECT name FROM notes').all())),
     '/worker-note': Mochi.api(() => workerNote(new Worker('./src/worker.ts'))),
+    '/form/': Mochi.page('./src/Form.svelte', {
+      actions: {
+        default: ({ formData }) => {
+          const name = String(formData.get('name') ?? '');
+          return name ? success({ greeting: `Hello ${name}` }) : fail(400, { error: 'name required' });
+        },
+        go: () => redirect(303, '/meta/'),
+      },
+    }),
+    '/teapot': Mochi.api(() => {
+      throw new MochiHttpError(418, 'short and stout');
+    }),
+    '/moved': Mochi.api(() => Response.redirect('/form/', 307)),
+    '/ws': Mochi.ws({
+      open(ws) {
+        ws.send('hello');
+      },
+      message(ws, message) {
+        ws.send(`echo:${String(message)}`);
+      },
+    }),
+    '/sse': Mochi.sse((stream) => {
+      stream.send('one');
+      stream.send('two');
+      stream.close();
+    }),
   },
 });
 
