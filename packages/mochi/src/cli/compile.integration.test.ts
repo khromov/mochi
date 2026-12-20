@@ -101,6 +101,7 @@ function exerciseBinary(mode: string, flags: string[]): void {
 
     test('renders the page, including files read through appPath()', () => {
       expect(home).toContain('Compiled home');
+      expect(home).toContain('<title>compile fixture</title>');
       expect(home).toContain('<p id="note">Embedded note</p>');
       expect(home).toContain('<p id="posts">a.md,b.md</p>');
       expect(home).toContain('<p id="post-count">2 posts</p>');

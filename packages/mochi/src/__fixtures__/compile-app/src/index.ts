@@ -1,11 +1,14 @@
 import { Database } from 'bun:sqlite';
 import { readdirSync } from 'node:fs';
+import path from 'node:path';
 import { Mochi, appPath } from 'mochi-framework';
 
 let lastHtml = '';
 const server = await Mochi.serve({
   port: Number(process.env.PORT ?? 0),
-  htmlShell: './src/shell.html',
+  // Anchored on import.meta.dir, which points somewhere else inside a binary.
+  htmlShell: path.join(import.meta.dir, 'shell.html'),
+  publicDir: path.join(import.meta.dir, '..', 'public'),
   trailingSlash: 'always',
   logger: { enabled: false },
   email: { from: 'a@example.com', transport: { type: 'custom', send: async (m) => { lastHtml = String(m.html); return {}; } } },

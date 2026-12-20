@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { parse as parseRange } from 'range-parser';
 import { pinGlobal } from '../utils/globalState';
+import { logger } from '../utils/log';
 import type { MochiManifest } from '../types';
 import type { SsrModule } from './registryCore';
 import { EMBEDDED_APP } from './embeddedApp';
@@ -56,6 +57,12 @@ function toKey(relPath: string): string {
   return key;
 }
 
+/** The `htmlShell` file the binary embeds, whatever path the running entry spells it with; `null` outside a binary. */
+export function embeddedShellPath(): string | null {
+  const app = (state.app ??= EMBEDDED_APP);
+  return app?.shell ? appPath(app.shell) : null;
+}
+
 /** The build-time ETag of an embedded app file, for conditional requests Bun doesn't answer for embedded files. */
 export function embeddedEtag(filePath: string): string | undefined {
   state.app ??= EMBEDDED_APP;
@@ -72,15 +79,19 @@ export function isEmbeddedFile(filePath: string): boolean {
   return state.embedded.has(filePath);
 }
 
-/** URL path → embedded file for the `publicDir` the build embedded, or `null` when the build left it on disk. */
+/**
+ * URL path → embedded file for the `publicDir` the build embedded, or `null` when the build left it on disk. The build
+ * read the same `Mochi.serve()` call, so its directory wins over the runtime spelling, which an absolute path built
+ * from `import.meta.dir` changes inside a binary.
+ */
 export function embeddedPublicFiles(publicDir: string): Map<string, string> | null {
   const app = (state.app ??= EMBEDDED_APP);
   if (!app || app.publicDir === null) {
     return null;
   }
-  const dir = toKey(publicDir);
-  if (dir !== app.publicDir) {
-    throw new Error(`Mochi.serve({ publicDir: ${JSON.stringify(publicDir)} }) differs from the "${app.publicDir}" this binary embedded. Rebuild with the same publicDir.`);
+  const dir = app.publicDir;
+  if (!path.isAbsolute(publicDir) && toKey(publicDir) !== dir) {
+    logger.warn(`Mochi.serve({ publicDir: ${JSON.stringify(publicDir)} }) differs from the "${dir}" this binary embedded; serving the embedded one.`);
   }
   const files = new Map<string, string>();
   for (const [rel, embedded] of Object.entries(app.files)) {

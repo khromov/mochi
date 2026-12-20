@@ -8,7 +8,7 @@ import { formatCompileErrors } from './compiler/compileErrors';
 import { MINIFIER_ENV_VAR, resolveJsMinifier } from './compiler/jsMinifierOption';
 import { resolveOutDir } from './compiler/resolveOutDir';
 import { loadCompiler, loadDevWatcher, loadInlineScriptBuilder, loadSvelteConfigModule } from './runtime/compilerLoader';
-import { getStandaloneBuild, appPath } from './runtime/standalone';
+import { getStandaloneBuild, appPath, embeddedShellPath } from './runtime/standalone';
 import { buildClientStatsRoutes, CLIENT_STATS_COMPONENT } from './dev/clientStatsRoutes';
 import { buildEmailViewerRoutes, EMAIL_VIEWER_COMPONENT } from './dev/emailViewerRoutes';
 import {
@@ -586,7 +586,7 @@ export class Mochi {
     const publicDir = options.publicDir ?? './public';
     // Only a file-based shell can be watched/re-read; an inline-string shell
     // has no source file, and the built-in default is bundled, not a runtime file.
-    const shellPath = options.htmlShell?.endsWith('.html') ? appPath(options.htmlShell) : undefined;
+    const shellPath = options.htmlShell?.endsWith('.html') ? (embeddedShellPath() ?? appPath(options.htmlShell)) : undefined;
     const watchPaths = Array.from(new Set(['src', 'public', ...(shellPath ? [shellPath] : []), ...(options.additionalWatchPaths ?? [])]));
 
     const emitError = (kind: MochiErrorKind, requestId: string, req: Request, url: URL, status: number, err: unknown, actionName?: string): void => {

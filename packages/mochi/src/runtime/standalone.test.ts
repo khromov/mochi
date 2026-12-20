@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import path from 'node:path';
-import { appPath, embeddedEtag, embeddedFileResponse, embeddedPublicFiles, isEmbeddedFile, registerStandaloneBuild, runHealthcheck, setEmbeddedApp, type StandaloneBuild } from './standalone';
+import { appPath, embeddedEtag, embeddedFileResponse, embeddedPublicFiles, embeddedShellPath, isEmbeddedFile, registerStandaloneBuild, runHealthcheck, setEmbeddedApp, type StandaloneBuild } from './standalone';
 
 const BYTES = new Uint8Array(Array.from({ length: 100 }, (_, i) => i));
 const file = new Blob([BYTES], { type: 'application/octet-stream' });
@@ -15,9 +15,11 @@ const APP = {
     'public/img/logo.png': '/$bunfs/root/public/img/logo.png',
     'src/content/posts/a.md': '/$bunfs/root/src/content/posts/a.md',
     'src/licenses/LICENSE': '/$bunfs/root/src/licenses/LICENSE.',
+    'src/shell.html': '/$bunfs/root/src/shell.html',
   },
   etags: { '/$bunfs/root/public/robots.txt': '"abc"' },
   publicDir: 'public' as string | null,
+  shell: 'src/shell.html' as string | null,
 };
 
 function build(): StandaloneBuild {
@@ -130,7 +132,13 @@ describe('embedded build lookups', () => {
         ['/img/logo.png', '/$bunfs/root/public/img/logo.png'],
       ]),
     );
-    expect(() => embeddedPublicFiles('static')).toThrow('differs from the "public" this binary embedded');
+    expect(embeddedPublicFiles('/$bunfs/root/src/../public')?.size).toBe(2);
+  });
+
+  test('embeddedShellPath finds the shell however the entry spells it', () => {
+    expect(embeddedShellPath()).toBeNull();
+    setEmbeddedApp(APP);
+    expect(embeddedShellPath()).toBe('/$bunfs/root/src/shell.html');
   });
 
   test('a build that left publicDir on disk embeds no public table', () => {
