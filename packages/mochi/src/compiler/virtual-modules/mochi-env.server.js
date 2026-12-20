@@ -67,10 +67,10 @@ export { MochiCache } from "__MOCHI_CACHE__";
 export { requestCache, requestMemo, getRequestCache } from "__MOCHI_REQUEST_CACHE__";
 // Resolves files a compiled binary embeds; shares its table with the server runtime through a pinned global.
 export { appPath } from "__MOCHI_STANDALONE__";
-// Cache storage adapters — server-only (FileStorage/SqliteStorage/PostgresStorage touch fs/db).
+// Cache storage adapters — server-only (FileStorage/SqlStorage touch fs/db).
 // isBlobRef/readBlobRef resolve the lazy blob references a
 // FileStorage-backed cache returns for binary fields.
-export { MemoryStorage, FileStorage, SqliteStorage, PostgresStorage, isBlobRef, readBlobRef } from "__MOCHI_CACHE_STORAGE__";
+export { MemoryStorage, FileStorage, SqlStorage, isBlobRef, readBlobRef } from "__MOCHI_CACHE_STORAGE__";
 // Image helpers. Server-only (signing needs the secret key); re-exported
 // so .svelte files can `import { getImageUrl } from 'mochi-framework'`.
 export { getImageUrl, getImageAttrs, getImage, getImagePlaceholder, imagePlaceholder, cachedImageDimensions, warmImagePlaceholder, invalidateImage } from "__MOCHI_IMAGE_API__";

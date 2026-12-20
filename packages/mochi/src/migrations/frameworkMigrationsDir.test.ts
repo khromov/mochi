@@ -1,12 +1,16 @@
-// startup.ts reads framework migrations from these folders on disk, which a compiled binary doesn't carry. They are empty
-// today; an internal migration has to ship as a `with { type: 'text' }` import instead, as cache/migrations/index.ts does.
+// Nothing reads these folders at runtime, and a compiled binary doesn't carry them: a framework migration ships only
+// through its `with { type: 'text' }` import in internal.ts, so a file added here without one would never be applied.
 import { expect, test } from 'bun:test';
-import { readdirSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
+import { INTERNAL_MIGRATIONS } from './internal';
 
-test('no framework migration is read from a directory', () => {
-  for (const dialect of ['sqlite', 'postgres']) {
+test('every framework migration file is imported into the internal set', () => {
+  for (const dialect of ['sqlite', 'postgres'] as const) {
     const dir = path.join(import.meta.dir, dialect);
-    expect(readdirSync(dir).filter((name) => name.endsWith('.sql'))).toEqual([]);
+    const files = readdirSync(dir)
+      .filter((name) => name.endsWith('.sql'))
+      .sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+    expect(INTERNAL_MIGRATIONS[dialect]).toEqual(files.map((filename) => ({ filename, contents: readFileSync(path.join(dir, filename), 'utf8') })));
   }
 });

@@ -50,9 +50,9 @@ Migrations live in `migrations/sqlite/` or `migrations/postgres/` at the project
 - Mochi keeps track of the migrations that have already run and never reapplies them.
 - Startup migrations run once per boot — in development, restart the dev server after adding a new `.sql` file.
 
-Two tables appear in your database: `mochi_migrations` records your applied migrations, and `mochi_migrations_internal` records framework-internal ones, applied before yours. Leave both to Mochi.
+Two tracking tables appear in your database: `mochi_migrations` records your applied migrations, and `mochi_migrations_internal` records Mochi's own, applied before yours. Leave both to Mochi. The internal set creates the tables Mochi's features use, `mochi_cache` for the [`SqlStorage` cache storage](/docs/cache/#sql-storage) and `mochi_captcha_nonces` for [captcha](/docs/captcha/#replay-protection), whether or not the app uses them.
 
-A framework feature that needs tables of its own is not part of this run. It creates them the first time it is used, in the database it was pointed at, and tracks them in a table of its own — for example `mochi_migrations_cache` for the [SQLite and Postgres cache storage](/docs/cache/#sqlite-and-postgres-storage).
+A feature pointed at a database other than `storage` (a cache storage with its own `storage`, or `captcha.storage`) applies the same internal set to that database, with the same runner, before its first use.
 
 <Callout type="warning">
 
@@ -60,7 +60,7 @@ A framework feature that needs tables of its own is not part of this run. It cre
 
 </Callout>
 
-Framework-internal migrations never block a boot. When an older `mochi-framework` starts against a database that a newer release has already migrated (a rollback, or a rolling deploy with mixed versions), it logs a warning such as `Database mochi migration is at version 3 … but you are booting an older version`, applies none of its own, and starts. A feature's own tables are treated the same way the first time the feature is used. Some features might not work correctly until every instance runs the newer release.
+Framework-internal migrations never block a boot. When an older `mochi-framework` starts against a database that a newer release has already migrated (a rollback, or a rolling deploy with mixed versions), it logs a warning such as `Database mochi migration is at version 3 … but you are booting an older version`, applies none of its own, and starts. Some features might not work correctly until every instance runs the newer release.
 
 A `-- migrate:no-transaction` comment in a file runs it outside a transaction on either database, for statements that refuse to run inside one (`CREATE INDEX CONCURRENTLY`, `VACUUM`). Write such a file idempotently (`IF NOT EXISTS`) — a crash mid-run, or a racing second process on SQLite, can execute it twice. Explicit `BEGIN`, `COMMIT`, or `ROLLBACK` statements in a file without `-- migrate:no-transaction` are rejected as an error (`SAVEPOINT` and `ROLLBACK TO` are fine).
 
@@ -74,7 +74,7 @@ Concurrent runners are safe: Postgres replicas serialize on a session-level advi
 
 <Callout type="info">
 
-**Use a direct or session-mode Postgres URL.** Session-level advisory locks (`pg_advisory_lock`) require one backend session for the whole migration run, so `storage.url` must not point at a transaction-mode connection pooler (such as PgBouncer in transaction mode). Behind one, a run can hang or leave the lock held. This applies to your migrations only: `PostgresStorage` applies its own schema in a single transaction and may use the pooled URL.
+**Use a direct or session-mode Postgres URL.** Session-level advisory locks (`pg_advisory_lock`) require one backend session for the whole migration run, so `storage.url` must not point at a transaction-mode connection pooler (such as PgBouncer in transaction mode). Behind one, a run can hang or leave the lock held. A database that is already up to date is only read, without the lock, so a feature may be given a pooled URL to a database that `storage` migrated.
 
 </Callout>
 

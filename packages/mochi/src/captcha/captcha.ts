@@ -112,9 +112,9 @@ export async function verifyCaptcha(formData: FormData, options?: { consume?: bo
     return reject('bad-pow', { bits, ageMs });
   }
 
-  // Tracks the acceptance bound rather than `maxAgeMs`: a token accepted inside the drift pad would otherwise carry an
-  // already-past expiry, and both stores prune on `expiresAt < now`, sweeping the nonce back out so the token replays.
-  const expiresAt = iat + limitMs;
+  // How long the nonce is kept: the acceptance bound plus the drift allowance once more. Stores prune on their own
+  // clock, so without the margin an instance running ahead would forget a nonce another instance still accepts.
+  const expiresAt = iat + limitMs + resolved.driftAllowanceMs;
   if (options?.consume !== false && !(await store.consume(nonce, expiresAt))) {
     return reject('replay', { bits, ageMs });
   }

@@ -23,8 +23,8 @@ describe('SQL cache storage bundled into a chunk', () => {
     const probe = path.join(root, 'probe.ts');
     writeFileSync(
       probe,
-      `import { SqliteStorage } from ${JSON.stringify(toPosixPath(path.join(import.meta.dir, 'cache-storage.ts')))};
-const storage = new SqliteStorage({ path: process.argv[2], purgeInterval: 0 });
+      `import { SqlStorage } from ${JSON.stringify(toPosixPath(path.join(import.meta.dir, 'cache-storage.ts')))};
+const storage = new SqlStorage({ storage: { type: 'sqlite', path: process.argv[2] }, purgeInterval: 0 });
 try {
   await storage.setItem('k', { value: 1, createdAt: 1 });
   process.stdout.write('OK ' + JSON.stringify(await storage.getItem('k')));
@@ -41,7 +41,7 @@ await storage.dispose();
 
     const chunk = path.join(outdir, 'page.server.js');
     const source = await Bun.file(chunk).text();
-    expect(source).toContain('CREATE TABLE mochi_cache');
+    expect(source).toContain('CREATE TABLE IF NOT EXISTS mochi_cache');
     expect(source).toContain('written_at bigint');
     expect(source).not.toContain('resolveSync');
 

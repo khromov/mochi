@@ -26,8 +26,8 @@ export { MochiCache } from './cache/cache';
 export type { MochiCacheOptions, CacheResult, CacheStatus, Storage, SweepOptions, SweepResult } from './cache/cache';
 export { requestCache, requestMemo, getRequestCache } from './runtime/requestCache';
 export type { MochiRequestCache, RequestMemoOptions } from './runtime/requestCache';
-export { MemoryStorage, FileStorage, SqliteStorage, PostgresStorage, isBlobRef, readBlobRef } from './cache/cache-storage';
-export type { FileStorageOptions, MemoryStorageOptions, SqliteStorageOptions, PostgresStorageOptions, BlobRef } from './cache/cache-storage';
+export { MemoryStorage, FileStorage, SqlStorage, isBlobRef, readBlobRef } from './cache/cache-storage';
+export type { FileStorageOptions, MemoryStorageOptions, SqlStorageOptions, BlobRef } from './cache/cache-storage';
 export { getImageUrl, getImageAttrs, getImage, getImagePlaceholder, imagePlaceholder, warmImagePlaceholder, invalidateImage } from './image/imageApi';
 export type { ResolvedImage, ImageAttrs } from './image/imageApi';
 export { reloadDeferredIsland, reloadDeferredIslandAll } from './islands/deferInvalidation';
@@ -143,7 +143,7 @@ export type { MochiCronJob, MochiCronHandler, MochiCronRun, MochiCronOptions, Mo
 export { runMigrations } from './migrations/runner';
 export { loadMigrationFiles } from './migrations/loadMigrationFiles';
 export type { RunMigrationsOptions, AppliedMigration } from './migrations/runner';
-export type { MochiMigrationFile } from './migrations/loadMigrationFiles';
+export type { MochiMigrationFile, MochiMigrationSource } from './migrations/loadMigrationFiles';
 export type { MochiStorage, MochiSqliteStorage, MochiPostgresStorage } from './migrations/storage';
 export { json, error, apiError, MochiHttpError } from './utils';
 export { trailingSlashIt } from './runtime/trailingSlash';
@@ -152,7 +152,7 @@ export { isHydratable } from './islands/isHydratable';
 export { moduleRef } from './moduleRef';
 
 export { mintCaptcha, verifyCaptcha, consumeCaptcha, solveCaptcha } from './captcha/captcha';
-export { MemoryNonceStore, SqliteNonceStore } from './captcha/nonceStore';
+export { MemoryNonceStore, SqlNonceStore } from './captcha/nonceStore';
 export { DEFAULT_CAPTCHA_BITS, DEFAULT_CAPTCHA_MIN_AGE_MS, DEFAULT_CAPTCHA_DRIFT_ALLOWANCE_MS } from './captcha/config';
 export type { MintedCaptcha } from './captcha/captcha';
 export type { MochiCaptchaOptions, CaptchaResult, CaptchaFailureReason, NonceStore } from './captcha/types';
