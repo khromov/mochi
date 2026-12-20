@@ -100,6 +100,7 @@ import {
   CRON_JITTER_MS,
 } from './queue';
 import { pinGlobal } from './utils/globalState';
+import { canonicalizeCwd } from './utils/canonicalCwd';
 import { excludedFeatureError } from './utils/excludedFeature';
 import { isValidStorage } from './migrations/storage';
 import { runStartupMigrations } from './migrations/startup';
@@ -436,6 +437,8 @@ export class Mochi {
   }
 
   static async serve(options: MochiServeOptions): Promise<Server<undefined>> {
+    // Before anything resolves against the cwd: `bun src/index.ts` from `c:\github\…` never passes through the CLI.
+    canonicalizeCwd();
     // Reject before initMochiConfig pins the process singleton, so a bad `bun` passthrough fails fast without wedging it.
     if (options.bun && typeof options.bun === 'object') {
       for (const key of FRAMEWORK_OWNED_BUN_KEYS) {

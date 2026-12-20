@@ -1,5 +1,5 @@
-// Windows keeps a cwd typed as `c:\…` (VS Code's terminal opens that way) while Bun and `import.meta` report `C:\…`,
-// which failed `mochi-framework build` with "Svelte SSR build produced no output for …DefaultError.svelte".
+// Windows keeps a cwd typed as `c:\github\…` while Bun and `import.meta` report `C:\GitHub\…`, which failed `mochi-framework
+// build` ("Svelte SSR build produced no output for …DefaultError.svelte") and loaded a second Svelte under `Mochi.serve()`.
 import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -36,8 +36,8 @@ const COUNTER = `<script>
 </style>
 `;
 
-// Bypasses the CLI, which canonicalises its cwd, so only the registry's own path comparisons stand between the lowercase
-// cwd and the framework's `C:\…` error page, its BackLink island, and their CSS.
+// Bypasses the CLI, so `Mochi.serve()` has to move to the real cwd itself before the framework's `C:\…` error page, its
+// BackLink island and the user's islands compile against it.
 const SERVE_CHECK = `import { Mochi } from 'mochi-framework';
 
 const server = await Mochi.serve({ port: 0, development: true, debugBar: false, liveReload: false, routes: { '/': Mochi.page('./src/Page.svelte') } });
@@ -58,8 +58,8 @@ afterAll(() => {
   }
 });
 
-/** Writes the app under the package (its SSR modules resolve `node_modules` from there) and returns its root with a lowercase drive letter. */
-function lowercaseDriveApp(): string {
+/** Writes the app under the package (its SSR modules resolve `node_modules` from there) and returns its root typed in lowercase. */
+function lowercaseCwdApp(): string {
   const root = realpathSync.native(mkdtempSync(path.join(PKG_ROOT, '.mochi-lowercase-drive-')));
   roots.push(root);
   mkdirSync(path.join(root, 'src'));
@@ -67,7 +67,7 @@ function lowercaseDriveApp(): string {
   writeFileSync(path.join(root, 'src', 'Page.svelte'), PAGE);
   writeFileSync(path.join(root, 'src', 'Counter.svelte'), COUNTER);
   writeFileSync(path.join(root, 'svelte.config.js'), 'export default {};\n');
-  const lowered = root[0]!.toLowerCase() + root.slice(1);
+  const lowered = root.toLowerCase();
   expect(lowered).not.toBe(root);
   return lowered;
 }
@@ -78,9 +78,9 @@ async function run(cmd: string[], cwd: string): Promise<{ exitCode: number; stdo
   return { exitCode, stdout, stderr };
 }
 
-describe.skipIf(process.platform !== 'win32')('a lowercase drive letter in the working directory (Windows)', () => {
+describe.skipIf(process.platform !== 'win32')('a working directory typed in lowercase (Windows)', () => {
   test('mochi-framework build succeeds and attributes the framework error page its island and CSS', async () => {
-    const cwd = lowercaseDriveApp();
+    const cwd = lowercaseCwdApp();
     const result = await run([process.execPath, CLI, 'build'], cwd);
     expect(result.exitCode, result.stderr || result.stdout).toBe(0);
 
@@ -94,7 +94,7 @@ describe.skipIf(process.platform !== 'win32')('a lowercase drive letter in the w
   }, 180_000);
 
   test('Mochi.serve() in development renders the framework error page and user islands without the CLI', async () => {
-    const cwd = lowercaseDriveApp();
+    const cwd = lowercaseCwdApp();
     writeFileSync(path.join(cwd, 'check.js'), SERVE_CHECK);
     const result = await run([process.execPath, 'check.js'], cwd);
     expect(result.exitCode, result.stderr || result.stdout).toBe(0);
@@ -106,7 +106,7 @@ describe.skipIf(process.platform !== 'win32')('a lowercase drive letter in the w
       missing,
     } = JSON.parse(line!.slice('RESULT '.length)) as { cwd: string; home: { status: number; html: string }; missing: { status: number; html: string } };
 
-    expect(childCwd.startsWith(cwd.slice(0, 2))).toBe(true);
+    expect(childCwd).toBe(realpathSync.native(cwd));
     expect(missing.status).toBe(404);
     expect(missing.html).toContain('/_mochi/css/DefaultError-');
     expect(missing.html).toContain('component-url="/_mochi/client/_hydrate-BackLink');
@@ -114,5 +114,8 @@ describe.skipIf(process.platform !== 'win32')('a lowercase drive letter in the w
     expect(home.status).toBe(200);
     expect(home.html).toContain('component-url="/_mochi/client/_hydrate-Counter');
     expect(home.html).toContain('/_mochi/css/Counter-');
+    // A second copy of Svelte, loaded through the cwd as typed, still emits the island wrapper but fails its SSR.
+    expect(home.html).toMatch(/<button[^>]*>0<\/button>/);
+    expect(result.stdout + result.stderr).not.toContain('Island SSR error');
   }, 180_000);
 });
