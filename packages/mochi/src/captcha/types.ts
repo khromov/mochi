@@ -1,3 +1,5 @@
+import type { MochiStorage } from '../migrations/storage';
+
 export interface NonceStore {
   /** Atomically record the nonce; false if it was already seen (and not expired). */
   consume(nonce: string, expiresAt: number): boolean | Promise<boolean>;
@@ -16,10 +18,12 @@ export interface MochiCaptchaOptions {
   minAgeMs?: number;
   /** Reject tokens older than this. Default: 900_000 (15 minutes). */
   maxAgeMs?: number;
-  /** Replay store for one-time nonces. `'memory'` is per-process, so a multi-instance deploy wants `'sqlite'` or your own store. Default: `'memory'`. */
-  store?: 'memory' | 'sqlite' | NonceStore;
-  /** SQLite file when `store: 'sqlite'`. Default: `.mochi/captcha-nonces.sqlite`. */
-  storePath?: string;
+  /**
+   * Where spent nonces are kept, so a solved captcha cannot be replayed. Default: the `Mochi.serve({ storage })`
+   * database when there is one, otherwise `'memory'`. Pass a `{ type, path | url }` database to use another one,
+   * `'memory'` to keep them in this process only, or your own `NonceStore`.
+   */
+  storage?: MochiStorage | 'memory' | NonceStore;
 }
 
 export interface ResolvedCaptchaOptions {
@@ -30,8 +34,8 @@ export interface ResolvedCaptchaOptions {
   driftAllowanceMs: number;
   /** Active solve time the widget spends before giving up. Filter-only — see `captcha:solveBudgetMs`; per-widget it's the `solveBudgetMs` prop. */
   solveBudgetMs: number;
-  store: 'memory' | 'sqlite' | NonceStore;
-  storePath: string;
+  /** As configured; `undefined` defers to the app's `storage`. */
+  storage: MochiStorage | 'memory' | NonceStore | undefined;
 }
 
 /**

@@ -3,7 +3,8 @@ import { toPosixPath } from '../utils';
 import { logger } from '../utils/log';
 import { dialectFor } from './dialects';
 import { describeMismatch, historyMismatch, type AppliedHistoryRow } from './historyMismatch';
-import { loadMigrationFiles } from './loadMigrationFiles';
+import { loadMigrationFiles, parseMigrationSources } from './loadMigrationFiles';
+import type { MochiMigrationSource } from './loadMigrationFiles';
 import { isValidStorage } from './storage';
 import type { MochiStorage } from './storage';
 
@@ -11,8 +12,14 @@ const TABLE_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export interface RunMigrationsOptions {
   storage: MochiStorage;
-  /** Directory of `.sql` files for the storage's database type. */
+  /** Directory of `.sql` files for the storage's database type. With `sources` it only names the set in messages. */
   dir: string;
+  /** Migrations already in memory, used in place of the files in `dir`. */
+  sources?: MochiMigrationSource[];
+  /** Closes the run's connection when aborted, which rejects the run, rolls back an open migration and frees the lock. */
+  signal?: AbortSignal;
+  /** SQLite only: how long a statement may wait for another process's write lock. Default 30s, which suits a boot but not a request. */
+  sqliteBusyTimeoutMs?: number;
   /** Tracking table name (default `'mochi_migrations'`). */
   table?: string;
   /** Log prefix distinguishing runs, e.g. `'app'` or `'mochi'`. */
@@ -30,6 +37,10 @@ export interface AppliedMigration {
   label?: string;
 }
 
+async function warnSkipped(mismatch: NonNullable<ReturnType<typeof historyMismatch>>, label: string): Promise<void> {
+  logger.warn(`${await describeMismatch(mismatch, label)} Some features might not work correctly. Skipping ${label}migrations for this database.`);
+}
+
 /**
  * Apply any pending migrations from `opts.dir` to the database behind `opts.storage`. Forward-only: applied
  * migrations must remain an unchanged prefix of the files on disk (verified by hash). Returns the migrations
@@ -43,15 +54,35 @@ export async function runMigrations(opts: RunMigrationsOptions): Promise<Applied
   if (!TABLE_NAME_PATTERN.test(table)) {
     throw new Error(`runMigrations({ table }): "${table}" is not a valid table name.`);
   }
-  const files = await loadMigrationFiles(opts.dir);
+  const files = opts.sources ? parseMigrationSources(opts.dir, opts.sources) : await loadMigrationFiles(opts.dir);
   if (files.length === 0) {
     return [];
   }
 
   const label = opts.label ? `${opts.label} ` : '';
   const dialect = dialectFor(opts.storage);
-  const sql = await dialect.open(opts.storage);
+  const sql = await dialect.open(opts.storage, { sqliteBusyTimeoutMs: opts.sqliteBusyTimeoutMs });
+  const abort = (): void => void sql.close({ timeout: 0 }).catch(() => {});
+  opts.signal?.addEventListener('abort', abort, { once: true });
   try {
+    if (opts.signal?.aborted) {
+      throw new Error(`${label}migrations were aborted before they started.`);
+    }
+    // A database that is already up to date is only read: no lock and no DDL, so a warm boot needs no CREATE privilege
+    // and works through a transaction-mode pooler, where the session lock below cannot be relied on.
+    const existing = await dialect.existingTable(sql, table);
+    if (existing) {
+      const recorded = (await sql.unsafe(`SELECT id, name, hash FROM ${existing} ORDER BY id`)) as AppliedHistoryRow[];
+      const mismatch = historyMismatch(recorded, files);
+      if (!mismatch && recorded.length === files.length) {
+        logger.debug(`${label}migrations up to date (${files.length} applied)`);
+        return [];
+      }
+      if (mismatch && opts.tolerateHistoryMismatch) {
+        await warnSkipped(mismatch, label);
+        return [];
+      }
+    }
     const unlock = await dialect.lock?.(sql);
     try {
       const qualifiedTable = await dialect.ensureTable(sql, table);
@@ -60,7 +91,7 @@ export async function runMigrations(opts: RunMigrationsOptions): Promise<Applied
       if (opts.tolerateHistoryMismatch) {
         const mismatch = historyMismatch(applied, files);
         if (mismatch) {
-          logger.warn(`${await describeMismatch(mismatch, label)} Some features might not work correctly. Skipping ${label}migrations for this database.`);
+          await warnSkipped(mismatch, label);
           return [];
         }
       }
@@ -145,6 +176,7 @@ export async function runMigrations(opts: RunMigrationsOptions): Promise<Applied
       await unlock?.().catch((err) => logger.debug(`${label}migration unlock failed:`, err));
     }
   } finally {
+    opts.signal?.removeEventListener('abort', abort);
     await sql.close().catch((err) => logger.debug(`${label}migration connection close failed:`, err));
   }
 }

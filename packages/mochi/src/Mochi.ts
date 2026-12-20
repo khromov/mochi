@@ -139,7 +139,7 @@ import { createProtectionRuntime } from './protection/gate';
 import { resolveProtectionOptions, PROTECTION_SHELL_COMPONENT } from './protection/config';
 import { mintClearanceToken } from './protection/clearance';
 import { verifyCaptcha } from './captcha/captcha';
-import { getCaptchaRuntime } from './captcha/config';
+import { closeCaptchaRuntime, getCaptchaRuntime } from './captcha/config';
 
 const DEFAULT_HTML_SHELL = await Bun.file(new URL('./templates/default-shell.html', import.meta.url)).text();
 
@@ -2397,6 +2397,10 @@ async function runShutdown(signal?: NodeJS.Signals): Promise<void> {
   // Caught so a rejection can't escape the signal handler before its process.exit(0) or skip the clearing below.
   await server.stop(true).catch((err: unknown) => {
     logger.warn(`Forced stop failed: ${err instanceof Error ? err.message : err}`);
+  });
+  // After the last request, which may still verify a captcha and would otherwise open a store nothing closes.
+  await closeCaptchaRuntime().catch((err: unknown) => {
+    logger.warn(`Closing the captcha nonce store failed: ${err instanceof Error ? err.message : err}`);
   });
   // Cleared so a later stop() takes the no-server path instead of re-firing the hook against a dead server.
   shutdownState.server = null;

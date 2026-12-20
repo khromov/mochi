@@ -647,5 +647,5 @@ export class FileStorage implements Storage {
   }
 }
 
-export { SqliteStorage, PostgresStorage } from './sql-storage';
-export type { SqliteStorageOptions, PostgresStorageOptions } from './sql-storage';
+export { SqlStorage } from './sql-storage';
+export type { SqlStorageOptions } from './sql-storage';

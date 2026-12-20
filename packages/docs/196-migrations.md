@@ -56,6 +56,17 @@ One block per version: every breaking change, who it affects, and what to do abo
 - `redirect()` now fails with `500` in every mode, `{ external: true }` included, when the location has a control character, does not parse as a URL, or uses a script-capable scheme (`javascript:`, `data:`, `vbscript:`, `blob:`, `filesystem:`, `file:`, `view-source:`). Redirect to a page URL instead.
 - `verifyCaptcha()` now refuses a token minted below the configured `captcha.bits`. Where a form mints with `mintCaptcha({ bits: n })` below it, verify with `verifyCaptcha(formData, { minBits: n })`. Raising `captcha.bits` now also refuses tokens already in flight, so a visitor with an open form reloads once.
 
+## Captcha
+
+### Nonce storage
+
+    captcha: { store: 'sqlite', storePath: '.db/nonces.sqlite' }          ← now throws
+    captcha: { storage: { type: 'sqlite', path: '.db/nonces.sqlite' } }
+
+- `captcha.store` and `captcha.storePath` are gone, and Mochi throws the first time captcha is used while either is set. Replace `store: 'sqlite'` with `storage: { type: 'sqlite', path }` (the old default path was `.mochi/captcha-nonces.sqlite`), `store: 'memory'` with `storage: 'memory'`, and a custom store object with `storage: yourStore`.
+- Spent nonces now live in a `mochi_captcha_nonces` table, so a nonce file from an earlier version is not read: a token spent just before the upgrade can be replayed until it expires (`maxAgeMs`, 15 minutes by default). No action needed; upgrade at a quiet moment if that window matters.
+- `SqliteNonceStore` is no longer exported. Set `captcha.storage` instead of constructing a store, or use `new SqlNonceStore({ type: 'sqlite', path })`, whose `consume()` returns a promise.
+
 ## Cookies
 
 ### Deleting a cookie set with per-call options
@@ -79,6 +90,11 @@ One block per version: every breaking change, who it affects, and what to do abo
 - An authenticated SMTP send on a non-`secure` connection now fails when the server does not offer STARTTLS, instead of sending the credentials in plaintext. Set `requireTLS: false` only for a trusted relay without TLS.
 - The SMTP transport no longer reads files or fetches URLs named in a message (`path` or `href` on attachments, `html`, `text`, `alternatives`), so such a send rejects. Pass the bytes as `content`.
 - `@font-face` rules are stripped from emails rendered from a Svelte `component`, with a warning; `html` strings are untouched. Use web-safe fonts in email templates.
+
+## Cache
+
+- `MemoryStorage` and `FileStorage` now throw when constructed with a `maxAge` that is not a positive number (`0`, a negative number, `NaN`, a string) or a `purgeInterval` that is not a finite number, and `FileStorage` also with a `purgeOnInit` that is not a boolean. They used to accept these, and a negative `maxAge` swept entries as soon as they were written. Pass `maxAge: Infinity` for entries that never age out, and correct any other value.
+- On `FileStorage`, a `Date` or any other value with a `toJSON` method inside a cached value is now stored as `JSON.stringify` stores it, so a `Date` reads back as an ISO string instead of `{}`. Review code that reads such a field from a cache hit.
 
 ## Rate limiting
 
