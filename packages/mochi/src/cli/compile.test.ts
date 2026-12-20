@@ -182,7 +182,7 @@ describe('compilePlugin', () => {
     ['--aot', null],
   ])('%s: warns once about a module outside the project that reads its own location', async (_mode, binaryRoot) => {
     write('shared/located.ts', "export const page = Bun.file(new URL('./page.html', import.meta.url));");
-    write('shared/plain.ts', 'export const plain = 1;');
+    write('shared/plain.ts', '// Not a read beside import.meta.url.\nexport const plain = 1;');
     write('framework/src/runtime.ts', 'export const frameworkDir = import.meta.dir;');
     write('app/node_modules/dep/package.json', JSON.stringify({ name: 'dep', type: 'module', main: 'index.js' }));
     write('app/node_modules/dep/index.js', 'export const depDir = import.meta.dirname;');

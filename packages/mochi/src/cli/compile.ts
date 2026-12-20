@@ -242,11 +242,16 @@ async function relocateImportMeta(file: string, loader: Loader, rel: string, roo
   return { contents: new Bun.Transpiler({ loader: loader as 'ts' | 'js', target: 'bun', define }).transformSync(source), loader: 'js' };
 }
 
+function transpiled(source: string, loader: Loader): string {
+  return new Bun.Transpiler({ loader: loader === 'ts' || loader === 'tsx' || loader === 'jsx' ? loader : 'js', target: 'bun' }).transformSync(source);
+}
+
 const LOCATION_READS = ['import.meta.url', 'import.meta.dir', 'import.meta.path', 'import.meta.filename'];
 
-async function warnIfLocatesItself(file: string): Promise<void> {
+async function warnIfLocatesItself(file: string, loader: Loader): Promise<void> {
   const source = await Bun.file(file).text();
-  if (LOCATION_READS.some((read) => source.includes(read))) {
+  // Confirmed on the transpiled source, so a comment that mentions `import.meta.url` doesn't warn.
+  if (LOCATION_READS.some((read) => source.includes(read)) && LOCATION_READS.some((read) => transpiled(source, loader).includes(read))) {
     logger.warn(
       `compile: ${relForDisplay(file)} is outside the project and reads its own location from import.meta, but the binary can't find files next to it. Import such a file instead (with { type: 'text' } or with { type: 'file' }), or move the module into the project.`,
     );
@@ -277,7 +282,7 @@ export function compilePlugin(input: {
     // The framework reads `import.meta` knowing it may run inside a binary.
     if (!checked.has(file) && !toPosixPath(file).split('/').includes('node_modules') && !isInside(input.frameworkSrc, file)) {
       checked.add(file);
-      await warnIfLocatesItself(file);
+      await warnIfLocatesItself(file, loader);
     }
     return undefined;
   };
