@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, rmSync, statSync } from 'node:fs';
 import { styleText } from 'node:util';
 import type { MochiManifest } from '../types';
 import { scanPublicDir } from '../runtime/publicDir';
@@ -319,6 +319,12 @@ export async function compile(options: MochiCompileOptions): Promise<MochiCompil
   }
   for (const log of result.logs) {
     logger.warn(describeLog(log));
+  }
+  // The binary embeds its source map; the copies Bun also writes beside it, one per chunk, would only pile up.
+  for (const output of result.outputs) {
+    if (output.kind === 'sourcemap') {
+      rmSync(output.path, { force: true });
+    }
   }
   const bytes = Bun.file(outfile).size;
   const mode = aot ? 'ahead-of-time' : bytecode ? 'bytecode' : 'JavaScript';
