@@ -150,6 +150,11 @@ function exerciseBinary(mode: string, flags: string[]): void {
       expect(res.headers.get('content-type')).toContain('text/html');
     });
 
+    test('renders a Svelte email template with its CSS inlined', async () => {
+      const { html } = (await (await fetch(`${running.base}/mail`)).json()) as { html: string };
+      expect(html).toContain('style="color: green;"');
+    });
+
     test('applies the embedded migrations at boot', async () => {
       expect(await (await fetch(`${running.base}/migrated`)).json()).toEqual([{ name: 'migrated' }]);
     });

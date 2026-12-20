@@ -1,9 +1,8 @@
-// eslint-disable-next-line @typescript-eslint/triple-slash-reference
-/// <reference path="../css-inline-wasm.d.ts" />
 import type { RegistryCore } from '../runtime/registryCore';
 import { stripFontFaces } from '../compiler/cssFontAssets';
 import { relForDisplay } from '../utils';
 import { logger } from '../utils/log';
+import { cssInlineWasmPath } from './cssInlineWasm';
 
 /**
  * Render a Svelte component to a standalone HTML email body through the registry's stateless `renderStatic` path,
@@ -58,9 +57,7 @@ function loadCssInline(): Promise<typeof import('@css-inline/css-inline-wasm')> 
   if (!cssInlinePromise) {
     cssInlinePromise = (async () => {
       const mod = await import('@css-inline/css-inline-wasm');
-      // A literal file import, not `import.meta.resolve()`, so a compiled binary embeds the module.
-      const { default: wasmPath } = await import('@css-inline/css-inline-wasm/index_bg.wasm', { with: { type: 'file' } });
-      const wasmBytes = await Bun.file(wasmPath).arrayBuffer();
+      const wasmBytes = await Bun.file(await cssInlineWasmPath()).arrayBuffer();
       // wasm-bindgen deprecated the positional `initWasm(bytes)` form the shipped `.d.ts` still types, in favour of
       // this object form; the cast is needed because the object form isn't in those types.
       await mod.initWasm({ module_or_path: wasmBytes } as unknown as Parameters<typeof mod.initWasm>[0]);
