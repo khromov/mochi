@@ -256,7 +256,7 @@ export async function compile(options: MochiCompileOptions): Promise<MochiCompil
     naming: { asset: '[dir]/[name].[ext]' },
     define: {
       'process.env.NODE_ENV': '"production"',
-      'process.env.MOCHI_STANDALONE': '"1"',
+      MOCHI_STANDALONE: 'true',
       ...featureDefines(options.exclude ?? []),
     },
     compile: {

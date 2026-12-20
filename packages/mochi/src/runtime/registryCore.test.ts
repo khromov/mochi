@@ -46,11 +46,11 @@ describe('RegistryCore', () => {
 
   test('a compiled binary reports a miss instead of compiling', async () => {
     const registry = new RegistryCore({ development: false, outDir: path.join(root, '.mochi-miss') });
-    process.env.MOCHI_STANDALONE = '1';
+    (globalThis as { MOCHI_STANDALONE?: true }).MOCHI_STANDALONE = true;
     try {
       await expect(registry.compile('./src/Late.svelte')).rejects.toThrow("is not in this binary's prebuilt manifest");
     } finally {
-      delete process.env.MOCHI_STANDALONE;
+      delete (globalThis as { MOCHI_STANDALONE?: true }).MOCHI_STANDALONE;
     }
     expect(registry).not.toBeInstanceOf(ComponentRegistry);
   });

@@ -26,6 +26,9 @@ import type { FontSubsetGroup } from '../compiler/fontImportAttributes';
 import type { CodepointRange } from '../compiler/cssAst';
 import type { StandaloneBuild } from './standalone';
 
+// Compile-time defines from `mochi-framework build --compile` (see runtime/compilerLoader.ts); undeclared everywhere else.
+declare const MOCHI_STANDALONE: true | undefined;
+
 /** A subsetted `@font-face`, as the dev-mode browser check needs it: which family, and which codepoints it can render. */
 export interface FontSubsetFace {
   family: string;
@@ -323,7 +326,7 @@ export class RegistryCore {
     if (missing.length === 0) {
       return;
     }
-    if (process.env.MOCHI_STANDALONE !== '1') {
+    if (typeof MOCHI_STANDALONE === 'undefined') {
       const { ComponentRegistry } = await import('../compiler/ComponentRegistry');
       // In place, so every closure that captured this registry sees the compiler; the subclass declares no fields of its own.
       Object.setPrototypeOf(this, ComponentRegistry.prototype);
@@ -859,7 +862,7 @@ export class RegistryCore {
       file: resolveManifestPath,
       ssrPath: resolveManifestPath,
       ssrModule: async (p) => {
-        if (process.env.MOCHI_STANDALONE !== '1') {
+        if (typeof MOCHI_STANDALONE === 'undefined') {
           return import(Bun.pathToFileURL(resolveManifestPath(p)).href);
         }
         throw new Error(`Cannot import ${p} from disk in a compiled binary.`);

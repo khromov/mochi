@@ -131,7 +131,7 @@ describe('compile features', () => {
     expect(() => parseCompileFeatures(['mail'], 'test')).toThrow('Unknown feature "mail"');
   });
 
-  test('each feature becomes a process.env define', () => {
-    expect(featureDefines(['queues', 'email'])).toEqual({ 'process.env.MOCHI_EXCLUDE_QUEUES': '"1"', 'process.env.MOCHI_EXCLUDE_EMAIL': '"1"' });
+  test('each feature becomes a global define', () => {
+    expect(featureDefines(['queues', 'email'])).toEqual({ MOCHI_EXCLUDE_QUEUES: 'true', MOCHI_EXCLUDE_EMAIL: 'true' });
   });
 });

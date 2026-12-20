@@ -17,6 +17,9 @@ import { logger } from './utils/log';
 import { excludedFeatureError } from './utils/excludedFeature';
 import type { MochiCronJob, MochiCronRun } from './cron';
 
+// Compile-time defines from `mochi-framework build --compile` (see runtime/compilerLoader.ts); undeclared everywhere else.
+declare const MOCHI_EXCLUDE_QUEUES: true | undefined;
+
 /**
  * Where queue jobs live: `'memory'` (SQLite `:memory:`, lost on restart), a SQLite file, a Postgres database, or a
  * caller-owned embedded PGlite instance (Mochi never closes it).
@@ -484,7 +487,7 @@ interface ConstructBossOptions {
 
 /** bun-boss loads on the first queue or cron start, and `--exclude queues` drops it from a compiled binary. */
 function loadBunBoss(): Promise<typeof import('bun-boss')> {
-  if (process.env.MOCHI_EXCLUDE_QUEUES !== '1') {
+  if (typeof MOCHI_EXCLUDE_QUEUES === 'undefined') {
     return import('bun-boss');
   }
   return Promise.reject(excludedFeatureError('queues', 'A queue, worker or cron job'));

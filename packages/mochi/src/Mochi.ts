@@ -144,6 +144,11 @@ import { getCaptchaRuntime } from './captcha/config';
 import defaultShellText from './templates/default-shell.html' with { type: 'text' };
 import mochiPackage from '../package.json' with { type: 'json' };
 
+// Compile-time defines from `mochi-framework build --compile` (see runtime/compilerLoader.ts); undeclared everywhere else.
+declare const MOCHI_STANDALONE: true | undefined;
+declare const MOCHI_EXCLUDE_EMAIL: true | undefined;
+declare const MOCHI_EXCLUDE_QUEUES: true | undefined;
+
 // Imported as text so the bundler inlines it: a compiled binary has no framework files on disk to read.
 const DEFAULT_HTML_SHELL = defaultShellText as unknown as string;
 
@@ -322,7 +327,7 @@ export class Mochi {
    */
   static async email(message: MochiEmailMessage): Promise<MochiEmailResult> {
     // Loaded on first send, so `--exclude email` drops nodemailer and the CSS inliner from a compiled binary.
-    if (process.env.MOCHI_EXCLUDE_EMAIL !== '1') {
+    if (typeof MOCHI_EXCLUDE_EMAIL === 'undefined') {
       const mailer = await import('./email/mailer');
       return mailer.sendEmail(message);
     }
@@ -514,10 +519,10 @@ export class Mochi {
       }
       cronNames.add(job.name);
     }
-    if (process.env.MOCHI_EXCLUDE_EMAIL === '1' && options.email !== undefined) {
+    if (typeof MOCHI_EXCLUDE_EMAIL !== 'undefined' && options.email !== undefined) {
       throw excludedFeatureError('email', 'Mochi.serve({ email })');
     }
-    if (process.env.MOCHI_EXCLUDE_QUEUES === '1' && (declaredQueues.length > 0 || declaredCron.length > 0)) {
+    if (typeof MOCHI_EXCLUDE_QUEUES !== 'undefined' && (declaredQueues.length > 0 || declaredCron.length > 0)) {
       throw excludedFeatureError('queues', 'Mochi.serve({ queues, cron })');
     }
     // Independent of queueStorage: cron always runs on its own bun-boss instance, defaulting to in-process memory.
@@ -2170,7 +2175,7 @@ export class Mochi {
       ...bunOptions,
       ...(bunPassthrough as Record<string, unknown> | undefined),
       // A literal `false` lets `bun compile --trim` drop the bundler Bun's development server would need.
-      ...(process.env.MOCHI_STANDALONE === '1' ? { development: false } : {}),
+      ...(typeof MOCHI_STANDALONE !== 'undefined' ? { development: false } : {}),
       routes: bunRoutes,
       fetch: composedFetch,
       ...(websocketOption ? { websocket: websocketOption } : {}),
