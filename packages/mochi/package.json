@@ -49,6 +49,11 @@
       "bun": "./src/cli/build.ts",
       "default": "./src/cli/build.ts"
     },
+    "./parity": {
+      "types": "./src/cli/parity.ts",
+      "bun": "./src/cli/parity.ts",
+      "default": "./src/cli/parity.ts"
+    },
     "./components": {
       "types": "./src/components/index.ts",
       "svelte": "./src/components/index.ts",

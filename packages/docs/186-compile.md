@@ -68,3 +68,24 @@ A compiled binary has no Svelte compiler, so it serves only what `build --compil
 </Callout>
 
 For a container, see the [distroless template](/docs/docker/#distroless-image-from-a-compiled-binary).
+
+### Testing the binary against the server
+
+`checkParity()` from `mochi-framework/parity` builds a copy of your app twice: once with `mochi-framework build`, and once as a binary. It starts the server and then the binary from an empty directory, sends both the same requests, and lists every answer that differs. It compares the status, `Content-Type`, `Cache-Control`, `Content-Disposition`, `Location`, `Content-Range`, the validator and the body. The server's origin, `signed-props` and `nonce` are masked first, because they change on every request.
+
+```ts
+// file: src/parity.test.ts
+import { expect, test } from 'bun:test';
+import { checkParity, embeddedValidator } from 'mochi-framework/parity';
+
+test('the binary answers like the server', async () => {
+  const { differences } = await checkParity({
+    app: '.',
+    modes: ['bytecode'],
+    requests: [{ path: '/', follow: true }, { path: '/robots.txt' }],
+  });
+  expect(differences.bytecode).toEqual([embeddedValidator('/robots.txt')]);
+}, 300_000);
+```
+
+`follow` also fetches the scripts, stylesheets, images and server islands that the page loads. A public file on disk has a `Last-Modified` validator. The same file embedded in the binary has a build-time `ETag` instead, so `embeddedValidator()` names that expected difference. The binary also sends `Content-Disposition: inline` with a public file that has no extension: use `untypedDisposition()` for that one.
