@@ -4,6 +4,7 @@ import { logger } from '../utils/log';
 import { runMigrations } from './runner';
 import type { AppliedMigration } from './runner';
 import { storageKey } from './storage';
+import { appPath } from '../runtime/standalone';
 import type { MochiStorage } from './storage';
 
 // Resolves to this directory both in the repo and in the published package (src/ ships verbatim).
@@ -11,10 +12,10 @@ const FRAMEWORK_MIGRATIONS_DIR = path.dirname(Bun.fileURLToPath(import.meta.url)
 
 /**
  * Resolved from the current working directory (the project root at launch) rather than the entry's
- * `import.meta.dir`, which dev HMR relocates into `.mochi/dev/…`.
+ * `import.meta.dir`, which dev HMR relocates into `.mochi/dev/…`; a compiled binary reads the copy it embeds.
  */
 function userMigrationsDir(dbType: 'sqlite' | 'postgres'): string {
-  return path.resolve(process.cwd(), 'migrations', dbType);
+  return appPath(path.join('migrations', dbType));
 }
 
 // Keyed per database so Mochi.serve() and Mochi.worker() on the same storage share one run per process.

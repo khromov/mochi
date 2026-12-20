@@ -219,7 +219,11 @@ export async function compile(options: MochiCompileOptions): Promise<MochiCompil
       appFiles.add(path.posix.join(publicDir, urlPath.slice(1)));
     }
   }
-  const declared = options.htmlShell?.endsWith('.html') ? [options.htmlShell, ...(options.assets ?? [])] : (options.assets ?? []);
+  const declared = options.htmlShell?.endsWith('.html') ? [options.htmlShell, ...(options.assets ?? [])] : [...(options.assets ?? [])];
+  // `storage` migrations are read from here at boot, so a binary that left them out would skip them silently.
+  if (existsSync(path.join(projectRoot, 'migrations'))) {
+    declared.push('migrations');
+  }
   for (const file of await expandAssets(declared, projectRoot)) {
     appFiles.add(file);
   }

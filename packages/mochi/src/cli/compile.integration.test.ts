@@ -150,6 +150,10 @@ function exerciseBinary(mode: string, flags: string[]): void {
       expect(res.headers.get('content-type')).toContain('text/html');
     });
 
+    test('applies the embedded migrations at boot', async () => {
+      expect(await (await fetch(`${running.base}/migrated`)).json()).toEqual([{ name: 'migrated' }]);
+    });
+
     test('a Worker entry point reads embedded files through appPath()', async () => {
       expect(await (await fetch(`${running.base}/worker-note`)).json()).toEqual({ note: 'Embedded note' });
     });

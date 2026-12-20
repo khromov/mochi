@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite';
 import { readdirSync } from 'node:fs';
 import { Mochi, appPath } from 'mochi-framework';
 
@@ -6,6 +7,7 @@ const server = await Mochi.serve({
   htmlShell: './src/shell.html',
   trailingSlash: 'always',
   logger: { enabled: false },
+  storage: { type: 'sqlite', path: '.db/app.sqlite' },
   build: { compile: { assets: ['src/content'], entrypoints: ['src/worker.ts'] } },
   routes: {
     '/': Mochi.page('./src/Home.svelte', {
@@ -15,6 +17,7 @@ const server = await Mochi.serve({
       }),
     }),
     '/health': Mochi.api(() => Response.json({ ok: true })),
+    '/migrated': Mochi.api(() => Response.json(new Database('.db/app.sqlite', { readonly: true }).query('SELECT name FROM notes').all())),
     '/worker-note': Mochi.api(
       () =>
         new Promise<Response>((resolve) => {
