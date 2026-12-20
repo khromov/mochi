@@ -18,12 +18,15 @@ import {
   startProduction,
   untypedDisposition,
 } from './parity';
+import { compareVersions } from './checkEnvironment';
+import { MIN_COMPILE_BUN_VERSION } from './compileFeatures';
 
 const PKG_ROOT = path.join(import.meta.dir, '..', '..');
 const FIXTURE = path.join(import.meta.dir, '..', '__fixtures__', 'compile-app');
 const MEDIA = new Uint8Array(Array.from({ length: 64 * 1024 }, (_, i) => i % 251));
 // Bun's AOT compiler is experimental and builds only for the host platform; skip it with MOCHI_TEST_AOT=0.
 const MODES: CompileMode[] = process.env.MOCHI_TEST_AOT === '0' ? ['bytecode'] : ['bytecode', 'aot'];
+const SUPPORTED = compareVersions(Bun.version, MIN_COMPILE_BUN_VERSION);
 const MOCHI_KEY = 'q7Lj8rTUxwvQhQXo1mJ7J2JcU9qZqf6x5m0zHq3x3oA';
 
 let workDir: string;
@@ -31,6 +34,9 @@ let app: string;
 const binaries = new Map<CompileMode, string>();
 
 beforeAll(async () => {
+  if (!SUPPORTED) {
+    return;
+  }
   workDir = mkdtempSync(path.join(PKG_ROOT, '.mochi-compile-it-'));
   app = path.join(workDir, 'app');
   cpSync(FIXTURE, app, { recursive: true });
@@ -43,7 +49,9 @@ beforeAll(async () => {
 }, 240_000);
 
 afterAll(() => {
-  rmSync(workDir, { recursive: true, force: true, maxRetries: 5 });
+  if (workDir) {
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 5 });
+  }
 });
 
 interface Running {
@@ -94,7 +102,7 @@ async function stop(running: Running): Promise<void> {
 }
 
 function exerciseBinary(mode: CompileMode): void {
-  describe(`a ${mode} binary booted from an empty directory`, () => {
+  describe.skipIf(!SUPPORTED)(`a ${mode} binary booted from an empty directory`, () => {
     let running: Running;
     let home: string;
 
@@ -300,7 +308,7 @@ const PROBED = [
   '/ws',
 ];
 
-describe('parity: the binary answers like `mochi-framework build` + the entry', () => {
+describe.skipIf(!SUPPORTED)('parity: the binary answers like `mochi-framework build` + the entry', () => {
   const env = { MOCHI_KEY };
   let production: Exchange[];
 
