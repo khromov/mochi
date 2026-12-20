@@ -8,8 +8,9 @@ import path from 'node:path';
 import { parse } from 'svelte/compiler';
 import { buildServerOnlyStubModule, scanServerOnlyExports, type ScanResult } from './serverOnlyScan';
 import { relForDisplay, resolveArgsPath } from '../utils/index';
+import { SSR_ONLY_COMPONENT_NAMESPACE } from './bundleInputPaths';
 
-export const SSR_ONLY_COMPONENT_NAMESPACE = 'mochi-ssr-only-component';
+export { SSR_ONLY_COMPONENT_NAMESPACE };
 
 // A `<script module>` block's named exports survive into the compiled component module, so the stub must mirror them
 // or Bun fails the whole build on the missing name. A parse failure falls back to the default-only shape — the SSR

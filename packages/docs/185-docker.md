@@ -6,6 +6,7 @@ description: 'A minimal production Dockerfile template for deploying Mochi apps 
 
 <script>
   import Callout from './_components/Callout.svelte';
+  import VersionNote from './_components/VersionNote.svelte';
 </script>
 
 ## Building a Dockerfile
@@ -66,5 +67,37 @@ every static file will 404.
 <Callout type="info">
 
 `bun run start` runs your `start` script (typically `bun src/index.ts`). The port your app listens on is the one passed to `Mochi.serve({ port })`. Match it with `EXPOSE` and `-p`.
+
+</Callout>
+
+### Distroless image from a compiled binary
+
+<VersionNote since="0.10.0" message="build --compile ships in 0.10.0." />
+
+[Compiled](/docs/compile/), the app needs no Bun, `node_modules` or source in the final image, so it runs on a distroless base with no shell:
+
+```dockerfile
+# file: Dockerfile
+FROM oven/bun:1.5 AS build
+WORKDIR /app
+COPY . .
+RUN bun install --frozen-lockfile
+RUN bunx mochi-framework build --compile --outfile /out/server && mkdir -p /out/app
+
+FROM gcr.io/distroless/base-nossl-debian13
+COPY --from=build --chown=1000:1000 /out/app /app
+COPY --from=build /out/server /usr/local/bin/server
+WORKDIR /app
+USER 1000:1000
+EXPOSE 3333
+HEALTHCHECK CMD ["/usr/local/bin/server", "healthcheck"]
+CMD ["/usr/local/bin/server"]
+```
+
+The image's only writable directory is the empty `/app` working directory, where Mochi keeps its image cache and any SQLite files. The `healthcheck` subcommand requests `/health` on `$PORT`, falling back to the port the entry passed to `Mochi.serve()` at build time.
+
+<Callout type="info">
+
+The binary is built for the build stage's platform. For another architecture, pass `--target bun-linux-arm64` (ahead-of-time compilation can't cross-compile), or build on that platform.
 
 </Callout>

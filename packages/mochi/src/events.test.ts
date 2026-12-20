@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import type { MochiEmitter, MochiCaptchaVerifyEvent } from './events';
 import { hasSubscribers, mochiEvents } from './events';
+import { peekGlobal } from './utils/globalState';
 
-const globalSlot = () => (globalThis as unknown as Record<string, unknown>).__mochi_events__ as MochiEmitter;
+const globalSlot = () => peekGlobal<MochiEmitter>('__mochi_events__')!;
 
 describe('mochiEvents', () => {
   test('is pinned on globalThis under __mochi_events__', () => {

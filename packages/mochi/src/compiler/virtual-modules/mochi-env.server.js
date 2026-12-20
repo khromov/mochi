@@ -1,14 +1,15 @@
 export const isServer = true; export const isBrowser = false; export const DEV = __MOCHI_DEV__; export const isDev = __MOCHI_DEV__;
 // Always false in components: they are compiled but never executed during a build, so a compiled component only ever runs while serving.
 export const isBuilding = false;
+import { peekGlobal as __mochi_peek_global__, pinGlobal as __mochi_pin_global__ } from "__MOCHI_GLOBAL_STATE__";
 export function getRequestContext() {
-  const ctx = globalThis.__mochi_request_context__?.getStore();
+  const ctx = __mochi_peek_global__("__mochi_request_context__")?.getStore();
   if (!ctx) throw new Error("getRequestContext() called outside of a request.");
   return ctx;
 }
 // Mirrors runtime/csp.ts: the fetch fallback (unmatched-route 404) carries its nonce outside any request context.
 export function getCspNonce() {
-  return globalThis.__mochi_request_context__?.getStore()?.cspNonce ?? globalThis.__mochi_csp_nonce__?.getStore();
+  return __mochi_peek_global__("__mochi_request_context__")?.getStore()?.cspNonce ?? __mochi_peek_global__("__mochi_csp_nonce__")?.getStore();
 }
 function __mochiCtxProxy(key) {
   return new Proxy({}, {
@@ -58,13 +59,14 @@ export { isHydratable } from "__MOCHI_IS_HYDRATABLE__";
 // `events.ts` so the bundled copy and the real server runtime share
 // one emitter instance.
 import __mochi_mitt__ from "__MOCHI_MITT__";
-if (!globalThis.__mochi_events__) globalThis.__mochi_events__ = __mochi_mitt__();
-export const mochiEvents = globalThis.__mochi_events__;
+export const mochiEvents = __mochi_pin_global__("__mochi_events__", () => __mochi_mitt__());
 // Server-side cache class. Re-exported through the virtual module so .svelte
 // files can `import { MochiCache } from 'mochi-framework'` directly.
 export { MochiCache } from "__MOCHI_CACHE__";
 // Request-scoped cache. Server-only (it hangs off the request context).
 export { requestCache, requestMemo, getRequestCache } from "__MOCHI_REQUEST_CACHE__";
+// Resolves files a compiled binary embeds; shares its table with the server runtime through a pinned global.
+export { appPath } from "__MOCHI_STANDALONE__";
 // Cache storage adapters — server-only (FileStorage/SqlStorage touch fs/db).
 // isBlobRef/readBlobRef resolve the lazy blob references a
 // FileStorage-backed cache returns for binary fields.

@@ -50,5 +50,5 @@ export function getLocalImageAsset(url: string): LocalImageAssetInfo | undefined
  * nothing and reads nothing; misses, missing files, and caching all follow {@link serveDiskAsset}'s shared policy.
  */
 export function createLocalAssetHandler(development: boolean): (req: Request) => Promise<Response> {
-  return (req: Request): Promise<Response> => serveDiskAsset(getLocalImageAsset(new URL(req.url).pathname), development);
+  return (req: Request): Promise<Response> => serveDiskAsset(req, getLocalImageAsset(new URL(req.url).pathname), development);
 }

@@ -1,4 +1,4 @@
-import { prerenderEvaluation, createModuleRef } from './compiler/prerenderSerialize';
+import { prerenderEvaluation, createModuleRef } from './compiler/moduleRefMarker';
 
 /**
  * Mark a module to import rather than a value to serialize.

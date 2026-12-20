@@ -69,10 +69,10 @@ describe('email SMTP transport type leak (consumer view)', () => {
 
   it('would fail if the nodemailer import used a literal specifier (guard self-check)', async () => {
     // Prove the fixture actually reproduces the leak, so the assertion above is meaningful and not
-    // vacuously green. A literal import('nodemailer') in this same isolated project must trip TS7016.
+    // vacuously green. A literal import('nodemailer') in this same isolated project must trip TS7016, which `require` avoids.
     const withLiteral = TRANSPORTS_SRC.replace(
-      /const nodemailerSpecifier = 'nodemailer';\s*\n\s*nodemailer = \(await import\(nodemailerSpecifier\)\)/,
-      "nodemailer = (await import('nodemailer'))",
+      "nodemailer = require('nodemailer') as NodemailerModule;",
+      "nodemailer = (await import('nodemailer')) as unknown as NodemailerModule;",
     );
     expect(withLiteral).toContain("await import('nodemailer')");
     const output = await typecheckIsolated(withLiteral);

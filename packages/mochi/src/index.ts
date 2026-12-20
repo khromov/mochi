@@ -8,10 +8,10 @@
 // eslint-disable-next-line @typescript-eslint/triple-slash-reference
 /// <reference path="./mochi-framework.d.ts" />
 export { Mochi } from './Mochi';
-export { build } from './cli/build';
+export { build, runTests } from './cli/lazyEntries';
 export type { MochiBuildOptions } from './cli/build';
-export { runTests } from './cli/testing';
 export type { RunTestsOptions } from './cli/testing';
+export { appPath } from './runtime/standalone';
 export type { MochiSvelteConfig } from './compiler/svelteConfig';
 export type { MochiSvelteCompiler, SvelteCompilerBackend, SvelteCompileOutput } from './compiler/svelteCompilerBackend';
 export type { MochiJsMinifier } from './compiler/jsMinifier';
@@ -61,7 +61,7 @@ export { escapeHtmlAttr } from './utils/htmlEscape';
 export { isBuilding } from './utils/buildFlag';
 export { isDev, isServer, isBrowser } from './utils/env';
 export { mochiEvents, hasSubscribers } from './events';
-export type { MochiCompileError } from './compiler/ComponentRegistry';
+export type { MochiCompileError } from './compiler/compileErrors';
 export type {
   MochiEmitter,
   MochiEventMap,

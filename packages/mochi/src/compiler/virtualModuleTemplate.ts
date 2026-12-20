@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { toPosixPath } from '../utils';
 
@@ -11,9 +12,16 @@ const SRC_DIR = path.join(FRAMEWORK_DIR, '..');
 // template files (real syntax highlighting, no per-line backticks). Their
 // build-time dynamic values — the `development` flag and the resolved import
 // paths — are written as `__MOCHI_*__` placeholder tokens that `fill()` swaps
-// in. Read once at load, mirroring the default-shell.html asset in Mochi.ts.
-const SERVER_TEMPLATE = await Bun.file(new URL('./virtual-modules/mochi-env.server.js', import.meta.url)).text();
-const CLIENT_TEMPLATE = await Bun.file(new URL('./virtual-modules/mochi-env.client.js', import.meta.url)).text();
+// in. Read on first use rather than at import, so loading this module touches no file.
+const templates = new Map<string, string>();
+function readTemplate(name: string): string {
+  let text = templates.get(name);
+  if (text === undefined) {
+    text = readFileSync(path.join(FRAMEWORK_DIR, 'virtual-modules', name), 'utf8');
+    templates.set(name, text);
+  }
+  return text;
+}
 
 function fill(template: string, tokens: Record<string, string>): string {
   let out = template;
@@ -28,7 +36,7 @@ function frameworkFile(...segments: string[]): string {
 }
 
 export function renderMochiEnvServer(development: boolean): string {
-  return fill(SERVER_TEMPLATE, {
+  return fill(readTemplate('mochi-env.server.js'), {
     __MOCHI_DEV__: String(development),
     __MOCHI_LOG__: frameworkFile('utils/log.ts'),
     __MOCHI_GLOBAL_STATE__: frameworkFile('utils/globalState.ts'),
@@ -41,6 +49,7 @@ export function renderMochiEnvServer(development: boolean): string {
     __MOCHI_MITT__: toPosixPath(Bun.resolveSync('mitt', FRAMEWORK_DIR)),
     __MOCHI_CACHE__: frameworkFile('cache/cache.ts'),
     __MOCHI_REQUEST_CACHE__: frameworkFile('runtime/requestCache.ts'),
+    __MOCHI_STANDALONE__: frameworkFile('runtime/standalone.ts'),
     __MOCHI_CACHE_STORAGE__: frameworkFile('cache/cache-storage.ts'),
     __MOCHI_IMAGE_API__: frameworkFile('image/imageApi.ts'),
     __MOCHI_DEFER_API__: frameworkFile('islands/deferInvalidation.ts'),
@@ -54,7 +63,7 @@ export function renderMochiEnvServer(development: boolean): string {
 }
 
 export function renderMochiEnvClient(development: boolean, cookiesClientPath: string, enhanceClientPath: string): string {
-  return fill(CLIENT_TEMPLATE, {
+  return fill(readTemplate('mochi-env.client.js'), {
     __MOCHI_DEV__: String(development),
     __MOCHI_COOKIES_CLIENT__: cookiesClientPath,
     __MOCHI_LOG__: frameworkFile('utils/log.ts'),

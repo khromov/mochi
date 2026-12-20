@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { pinGlobal } from '../utils/globalState';
 import { requestContext } from './requestContext';
@@ -18,7 +19,7 @@ export function getCspNonce(): string | undefined {
 
 /** 128 random bits, base64-encoded — the form `script-src 'nonce-…'` expects. */
 export function generateCspNonce(): string {
-  return Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString('base64');
+  return randomBytes(16).toString('base64');
 }
 
 export function nonceAttr(nonce: string | undefined): string {

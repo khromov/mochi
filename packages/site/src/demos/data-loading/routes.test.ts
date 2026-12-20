@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import type { Server } from 'bun';
-import { Mochi } from 'mochi-framework';
+import { Mochi, pinGlobal } from 'mochi-framework';
 import { routes } from './routes';
 
 const POKEAPI = 'https://pokeapi.co/api/v2/pokemon';
@@ -29,7 +29,7 @@ function pokemonJson(name: string) {
 }
 
 function storedPokemonKeys(): string[] {
-  const registry = (globalThis as unknown as { __mochi_pressure_registry__?: { responders: Set<WeakRef<{ keys?(): string[] }>> } }).__mochi_pressure_registry__;
+  const registry = pinGlobal<{ responders: Set<WeakRef<{ keys?(): string[] }>> } | undefined>('__mochi_pressure_registry__', () => undefined);
   return [...(registry?.responders ?? [])].flatMap((ref) => ref.deref()?.keys?.() ?? []).filter((key) => key.startsWith('pokemon:') && key !== 'pokemon:list:151');
 }
 

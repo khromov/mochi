@@ -1,7 +1,6 @@
 // The isolation boundary around bun-boss: the only module importing `bun-boss`, and the only one whose rewrite a
 // backend swap would need.
-import { BunBoss, fromBunSqlite, fromPglite, queueOptionDefaults } from 'bun-boss';
-import type { JobInsert, JobResult, JobWithMetadata, PGliteLike, SendOptions, UpdateQueueOptions, WorkOptions, Warning } from 'bun-boss';
+import type { BunBoss, JobInsert, JobResult, JobWithMetadata, PGliteLike, SendOptions, UpdateQueueOptions, WorkOptions, Warning } from 'bun-boss';
 import { SQL } from 'bun';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
@@ -15,7 +14,11 @@ import { applyFilter } from './extensions';
 import { startupMilestoneReached } from './lifecycle';
 import { mochiEvents } from './events';
 import { logger } from './utils/log';
+import { excludedFeatureError } from './utils/excludedFeature';
 import type { MochiCronJob, MochiCronRun } from './cron';
+
+// Compile-time defines from `mochi-framework build --compile` (see runtime/compilerLoader.ts); undeclared everywhere else.
+declare const MOCHI_EXCLUDE_QUEUES: true | undefined;
 
 /**
  * Where queue jobs live: `'memory'` (SQLite `:memory:`, lost on restart), a SQLite file, a Postgres database, or a
@@ -280,20 +283,21 @@ function describeStorage(storage: MochiQueueStorage | null): string {
   return 'pglite' in storage ? '{ pglite: … }' : '{ postgres: … }';
 }
 
-export const DEFAULT_EXPIRE_IN_SECONDS = queueOptionDefaults.expireInSeconds as number;
-
 // The Mochi-managed subset of bun-boss's stored option defaults: declared code is authoritative and an undeclared
-// option means "the default", so these are what it must read back as.
-const QUEUE_OPTION_DEFAULTS = {
-  retryLimit: queueOptionDefaults.retryLimit,
-  retryDelay: queueOptionDefaults.retryDelay,
-  retryBackoff: queueOptionDefaults.retryBackoff,
-  retryDelayMax: queueOptionDefaults.retryDelayMax,
-  expireInSeconds: queueOptionDefaults.expireInSeconds,
-  retentionSeconds: queueOptionDefaults.retentionSeconds,
-  deleteAfterSeconds: queueOptionDefaults.deleteAfterSeconds,
-  deadLetter: queueOptionDefaults.deadLetter,
-};
+// option means "the default", so these are what it must read back as. Copied rather than imported so that loading this
+// module doesn't load bun-boss; `queue.test.ts` checks them against `queueOptionDefaults`.
+export const QUEUE_OPTION_DEFAULTS = {
+  retryLimit: 2,
+  retryDelay: 0,
+  retryBackoff: false,
+  retryDelayMax: null,
+  expireInSeconds: 900,
+  retentionSeconds: 1_209_600,
+  deleteAfterSeconds: 604_800,
+  deadLetter: null,
+} as const;
+
+export const DEFAULT_EXPIRE_IN_SECONDS: number = QUEUE_OPTION_DEFAULTS.expireInSeconds;
 type ManagedQueueField = keyof typeof QUEUE_OPTION_DEFAULTS;
 type ManagedQueueValue = number | boolean | string | null;
 
@@ -481,8 +485,17 @@ interface ConstructBossOptions {
   cronWorkerIntervalSeconds?: number;
 }
 
+/** bun-boss loads on the first queue or cron start, and `--exclude queues` drops it from a compiled binary. */
+function loadBunBoss(): Promise<typeof import('bun-boss')> {
+  if (typeof MOCHI_EXCLUDE_QUEUES === 'undefined') {
+    return import('bun-boss');
+  }
+  return Promise.reject(excludedFeatureError('queues', 'A queue, worker or cron job'));
+}
+
 /** Construct (but do not start) a BunBoss for a storage, plus the SQL handle it owns for sqlite/memory. */
-function constructBoss(storage: MochiQueueStorage, opts: ConstructBossOptions): { boss: BunBoss; ownedSql: SQL | null } {
+async function constructBoss(storage: MochiQueueStorage, opts: ConstructBossOptions): Promise<{ boss: BunBoss; ownedSql: SQL | null }> {
+  const { BunBoss, fromBunSqlite, fromPglite } = await loadBunBoss();
   const extra = {
     schedule: opts.schedule,
     ...(opts.enableSpies ? { __test__enableSpies: true } : {}),
@@ -519,7 +532,7 @@ function attachBossLogging(boss: BunBoss, label: string): void {
 
 async function bootQueueRuntime(storage: MochiQueueStorage, kind: 'serve' | 'standalone', enableSpies: boolean): Promise<void> {
   // Queues never schedule; durable cron always runs on its own bun-boss instance (see startCronRuntime).
-  const { boss, ownedSql } = constructBoss(storage, { schema: 'mochi_queue', schedule: false, enableSpies });
+  const { boss, ownedSql } = await constructBoss(storage, { schema: 'mochi_queue', schedule: false, enableSpies });
   // Registered before start() so the failure path in Mochi.serve (closeAllQueueResources) closes it too.
   registry.ownedSql = ownedSql;
   attachBossLogging(boss, 'queue');
@@ -943,7 +956,7 @@ export async function startCronRuntime(jobs: MochiCronJob[], opts: StartCronOpti
   if (opts.jitterMs > 0) {
     await Bun.sleep(Math.floor(Math.random() * opts.jitterMs));
   }
-  const { boss, ownedSql } = constructBoss(opts.cronStorage, {
+  const { boss, ownedSql } = await constructBoss(opts.cronStorage, {
     schema: CRON_SCHEMA,
     schedule: true,
     enableSpies: opts.enableSpies ?? false,

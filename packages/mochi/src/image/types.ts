@@ -108,7 +108,7 @@ export interface MochiImageOptions {
   enabled?: boolean;
   /** Named transform sizes, referenced from `<Image size>`, `getImageUrl(src, name)`, and `getImage(src, name)`. Validated at startup. */
   sizes?: Record<string, ImageSize>;
-  /** Disk cache directory. Must NOT be under `publicDir`. Default: `./.mochi/image-cache`. Ignored when `storage` is set. */
+  /** Disk cache directory. Must NOT be under `publicDir`. Default: `./.mochi/image-cache`. Ignored when `storage` is set. Created on the first cached image; when it can't be created, images are served uncached. */
   cacheDir?: string;
   /** Override the default `FileStorage(cacheDir)` backend, e.g. `new MemoryStorage({ maxAge })`. See the "Custom cache storage" docs section for trade-offs. */
   storage?: Storage;

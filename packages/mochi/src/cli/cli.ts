@@ -1,8 +1,10 @@
 #!/usr/bin/env bun
 import { parseArgs } from 'node:util';
 import path from 'node:path';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { build } from './build';
+import { compile, expandAssets } from './compile';
+import { assertExcludedFeaturesUnused, parseCompileFeatures, validateBuildFlags, type MochiCompileFeature } from './compileFeatures';
 import { closeAllQueueResources } from '../queue';
 import { extractServeOptions } from './extractServeOptions';
 import { resolveJsMinifier } from '../compiler/jsMinifier';
@@ -63,6 +65,22 @@ Options for "build":
                            \`minifier\`. \`oxc\` (experimental) needs the
                            optional \`oxc-minify\` package. Default: bun
   --dev                    Build with development: true.
+  --compile                After the build, compile the app into one executable
+                           that embeds the build, public/ and the entry's
+                           \`build.compile.assets\`, and boots from an empty
+                           directory. \`<binary> healthcheck [path|url]\` probes
+                           a running server (default /health on $PORT).
+  --outfile <path>         Executable path. Default: <out-dir>/server (server.exe for Windows targets)
+  --target <target>        Cross-compile, e.g. bun-linux-arm64. Default: this machine.
+  --aot                    Compile to machine code ahead of time (experimental).
+  --no-bytecode            Embed JavaScript instead of bytecode (ignored with --aot).
+  --no-trim                Keep the Bun APIs the app never calls.
+  --no-sourcemap           Leave out the embedded source map.
+  --asset <path>           Embed a project file or directory for appPath(); repeatable.
+                           Adds to the entry's \`build.compile.assets\`.
+  --exclude <features>     Leave features out of the binary, comma-separated:
+                           queues (also covers cron), email. Adds to the
+                           entry's \`build.compile.exclude\`.
 
 The build reads its config straight from the entry's \`Mochi.serve()\` call, so
 the prebuilt manifest stays single-sourced with the runtime.
@@ -141,7 +159,24 @@ async function runGenerateKey(force: boolean) {
   }
 }
 
+// Windows keeps the cwd as typed (a lowercase `c:\`, a `subst` drive) while Bun resolves modules to the real path, which
+// splits one file into two module identities: a missed metafile lookup, or a second bundled copy of Svelte.
+function canonicalizeCwd(): void {
+  if (process.platform !== 'win32') {
+    return;
+  }
+  try {
+    const canonical = realpathSync.native(process.cwd());
+    if (canonical !== process.cwd()) {
+      process.chdir(canonical);
+    }
+  } catch {
+    // An unresolvable cwd leaves the build running from the path as typed.
+  }
+}
+
 async function main() {
+  canonicalizeCwd();
   const { values, positionals } = parseArgs({
     args: Bun.argv.slice(2),
     allowPositionals: true,
@@ -156,7 +191,17 @@ async function main() {
       dev: { type: 'boolean' },
       force: { type: 'boolean', short: 'f' },
       validate: { type: 'boolean' },
+      compile: { type: 'boolean' },
+      outfile: { type: 'string' },
+      target: { type: 'string' },
+      aot: { type: 'boolean' },
+      bytecode: { type: 'boolean' },
+      trim: { type: 'boolean' },
+      sourcemap: { type: 'boolean' },
+      asset: { type: 'string', multiple: true },
+      exclude: { type: 'string', multiple: true },
     },
+    allowNegative: true,
   });
 
   if (values.help) {
@@ -223,8 +268,19 @@ async function main() {
       process.exit(1);
     }
   };
+  const exitWithError = async (err: unknown): Promise<never> => {
+    process.stderr.write(`[mochi] ${err instanceof Error ? err.message : String(err)}\n`);
+    await closeAllQueueResources();
+    process.exit(1);
+  };
   // Run once before the entry is read so a typo in the flag or env var fails fast.
   resolveMinifierOrExit();
+  let flagExclude: MochiCompileFeature[] = [];
+  try {
+    flagExclude = validateBuildFlags(values);
+  } catch (err) {
+    await exitWithError(err);
+  }
 
   const entryPath = path.resolve(process.cwd(), values.entry ?? './src/index.ts');
   let serveOptions: Awaited<ReturnType<typeof extractServeOptions>> = null;
@@ -241,6 +297,20 @@ async function main() {
   if (!routes || typeof routes !== 'object') {
     process.stderr.write(`[mochi] No \`routes\` found. Ensure ${entryPath} calls Mochi.serve({ routes }).\n`);
     process.exit(1);
+  }
+
+  const compileConfig = serveOptions?.build?.compile;
+  const assets = [...(compileConfig?.assets ?? []), ...(values.asset ?? [])];
+  let exclude: MochiCompileFeature[] = [];
+  if (values.compile) {
+    try {
+      exclude = parseCompileFeatures([...(compileConfig?.exclude ?? []), ...flagExclude], 'build.compile.exclude');
+      assertExcludedFeaturesUnused(exclude, serveOptions);
+      await expandAssets(compileConfig?.assets ?? [], process.cwd());
+      await expandAssets(values.asset ?? [], process.cwd(), '--asset');
+    } catch (err) {
+      await exitWithError(err);
+    }
   }
 
   await build({
@@ -261,6 +331,29 @@ async function main() {
     publicDir: values['public-dir'] ?? serveOptions?.publicDir,
     assetPrefix: values['asset-prefix'],
   });
+
+  if (values.compile) {
+    try {
+      await compile({
+        entry: entryPath,
+        outDir: values['out-dir'] ?? './.mochi',
+        outfile: values.outfile,
+        target: values.target,
+        aot: values.aot,
+        bytecode: values.bytecode,
+        trim: values.trim,
+        sourcemap: values.sourcemap,
+        publicDir: compileConfig?.embedPublic === false ? null : (values['public-dir'] ?? serveOptions?.publicDir ?? './public'),
+        htmlShell: serveOptions?.htmlShell,
+        assets,
+        entrypoints: compileConfig?.entrypoints,
+        exclude,
+        port: typeof serveOptions?.port === 'number' ? serveOptions.port : undefined,
+      });
+    } catch (err) {
+      await exitWithError(err);
+    }
+  }
 
   // Extracting serve options imports the user's entry for real; if anything started the queue runtime, its
   // maintenance timers keep the event loop alive and hang this one-shot build. Drain and exit.

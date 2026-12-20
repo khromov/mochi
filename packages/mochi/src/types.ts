@@ -351,7 +351,7 @@ export interface MochiManifestComponent {
 
 export interface MochiManifest {
   /**
-   * Schema version of the on-disk build output; the runtime loads only the exact version it writes (currently 4)
+   * Schema version of the on-disk build output; the runtime loads only the exact version it writes (currently 5)
    * and throws on anything else, so build and serve must use the same `mochi-framework` version.
    *
    * Every manifest path is relative, in one of three families:
@@ -859,6 +859,20 @@ export interface MochiFontOptions {
 export interface MochiBuildReportOptions {
   /** Print the emitted-resources list, one row per local image import (with dimensions) and per font extracted from imported CSS, with size on disk. The summary line keeps its counts either way. Default: enabled. */
   resources?: boolean;
+  /** What `mochi-framework build --compile` embeds in, and leaves out of, the executable. */
+  compile?: MochiCompileConfig;
+}
+
+/** Object form of `MochiBuildReportOptions['compile']`. See that field for semantics. */
+export interface MochiCompileConfig {
+  /** Project-relative files or directories the app reads at runtime through `appPath()`, such as markdown content. */
+  assets?: string[];
+  /** Extra project-relative code entry points, such as a `Worker` script the app starts with `new Worker('./src/…')`. */
+  entrypoints?: string[];
+  /** Embed `publicDir`. `false` leaves it on disk, served from the working directory as without a binary. Default: `true`. */
+  embedPublic?: boolean;
+  /** Framework features to leave out of the binary; configuring one of them then fails at boot. See `--exclude`. */
+  exclude?: import('./cli/compileFeatures').MochiCompileFeature[];
 }
 
 /** Object form of `MochiServeOptions['barrelWarnings']`. See that field for semantics. */
