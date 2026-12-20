@@ -191,6 +191,9 @@ function exerciseBinary(mode: string, flags: string[]): void {
       const res = await fetch(`${running.base}/note-file`);
       expect(res.status).toBe(200);
       expect(await res.text()).toBe('Embedded note\n');
+      // As from disk, Mochi.file sends no validator and ignores Range.
+      expect(res.headers.get('etag')).toBeNull();
+      expect((await fetch(`${running.base}/note-file`, { headers: { Range: 'bytes=0-3' } })).status).toBe(200);
     });
 
     test('Mochi.file serves an embedded file through a path joined onto appPath()', async () => {

@@ -8,7 +8,7 @@ import { formatCompileErrors } from './compiler/compileErrors';
 import { MINIFIER_ENV_VAR, resolveJsMinifier } from './compiler/jsMinifierOption';
 import { resolveOutDir } from './compiler/resolveOutDir';
 import { loadCompiler, loadDevWatcher, loadInlineScriptBuilder, loadSvelteConfigModule } from './runtime/compilerLoader';
-import { getStandaloneBuild, appPath, embeddedAppKey, embeddedEtag, embeddedFileResponse, embeddedShellPath, sourcePath } from './runtime/standalone';
+import { getStandaloneBuild, appPath, embeddedAppKey, embeddedShellPath, sourcePath } from './runtime/standalone';
 import { buildClientStatsRoutes, CLIENT_STATS_COMPONENT } from './dev/clientStatsRoutes';
 import { buildEmailViewerRoutes, EMAIL_VIEWER_COMPONENT } from './dev/emailViewerRoutes';
 import {
@@ -1618,8 +1618,13 @@ export class Mochi {
                   emitError('file', requestId, req, url, 404, new Error(`Refusing to serve embedded path: ${filePath}`));
                   return finish(new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }));
                 }
-                const etag = embeddedEtag(embeddedPath);
-                return finish(embeddedFileResponse(req, Bun.file(appPath(embeddedKey)), { 'Content-Type': Bun.file(embeddedKey).type, ...(etag ? { ETag: etag } : {}) }));
+                const file = Bun.file(appPath(embeddedKey));
+                const type = Bun.file(embeddedKey).type;
+                if (req.method === 'HEAD') {
+                  return finish(new Response(null, { status: 200, headers: { 'Content-Type': type, 'Content-Length': String(file.size) } }));
+                }
+                // No validators or ranges, as from disk; `inline` stops Bun naming an untyped download after the embedded file.
+                return finish(new Response(file, { headers: { 'Content-Type': type, ...(type === 'application/octet-stream' ? { 'Content-Disposition': 'inline' } : {}) } }));
               }
               const resolvedPath = sourcePath(filePath);
               let realPath: string;
