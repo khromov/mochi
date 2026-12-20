@@ -1990,7 +1990,12 @@ export class ComponentRegistry extends RegistryCore {
         (manifest as unknown as Record<string, Record<string, unknown>>)[key] = sortedByKey(table as Record<string, unknown>);
       }
     }
-    manifest.stats?.outputs.sort((a, b) => b.size - a.size || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    const bySize = (a: { size: number }, b: { size: number }, nameA: string, nameB: string) => b.size - a.size || (nameA < nameB ? -1 : nameA > nameB ? 1 : 0);
+    if (manifest.stats) {
+      // Copied, not sorted in place: the outputs are the live objects the debug bar reads.
+      const outputs = manifest.stats.outputs.map((o) => ({ ...o, inputs: o.inputs.toSorted((a, b) => bySize(a, b, a.path, b.path)), imports: o.imports.toSorted() }));
+      manifest.stats = { ...manifest.stats, outputs: outputs.sort((a, b) => bySize(a, b, a.name, b.name)) };
+    }
     return manifest;
   }
 }
