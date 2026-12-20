@@ -2,8 +2,20 @@ import { Database } from 'bun:sqlite';
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
 import { Mochi, appPath } from 'mochi-framework';
+import noteText from './content/note.txt' with { type: 'text' };
 
 let lastHtml = '';
+const homeProps = async () => ({
+  note: (await Bun.file(appPath('src/content/note.txt')).text()).trim(),
+  posts: readdirSync(appPath('src/content/posts')).sort(),
+});
+const workerNote = (worker: Worker) =>
+  new Promise<Response>((resolve) => {
+    worker.onmessage = (event: MessageEvent<string>) => {
+      worker.terminate();
+      resolve(Response.json({ note: event.data }));
+    };
+  });
 const server = await Mochi.serve({
   port: Number(process.env.PORT ?? 0),
   // Anchored on import.meta.dir, which points somewhere else inside a binary.
@@ -22,30 +34,25 @@ const server = await Mochi.serve({
     },
   },
   storage: { type: 'sqlite', path: '.db/app.sqlite' },
-  build: { compile: { assets: ['src/content'], entrypoints: ['src/worker.ts'] } },
+  build: { compile: { assets: ['src/content', 'src/worker.ts', 'public/.env'], entrypoints: ['src/worker.ts'] } },
   routes: {
-    '/': Mochi.page('./src/Home.svelte', {
-      serverProps: async () => ({
-        note: (await Bun.file(appPath('src/content/note.txt')).text()).trim(),
-        posts: readdirSync(appPath('src/content/posts')).sort(),
-      }),
+    '/': Mochi.page('./src/Home.svelte', { serverProps: homeProps }),
+    '/meta/': Mochi.page(path.join(import.meta.dir, 'Home.svelte'), { serverProps: homeProps }),
+    '/meta-mail': Mochi.api(async () => {
+      await Mochi.email({ to: 'b@example.com', subject: 's', component: path.join(import.meta.dir, 'emails', 'Hello.svelte') });
+      return Response.json({ html: lastHtml });
     }),
+    '/meta-worker': Mochi.api(() => workerNote(new Worker(new URL('./worker.ts', import.meta.url).href))),
+    '/note-text': Mochi.api(() => Response.json({ noteText })),
+    '/note-file': Mochi.file(appPath('src/content/note.txt')),
+    '/env': Mochi.api(() => Response.json({ fromDotenv: process.env.FIXTURE_DOTENV ?? null })),
     '/health': Mochi.api(() => Response.json({ ok: true })),
     '/mail': Mochi.api(async () => {
       await Mochi.email({ to: 'b@example.com', subject: 's', component: './src/emails/Hello.svelte' });
       return Response.json({ html: lastHtml });
     }),
     '/migrated': Mochi.api(() => Response.json(new Database('.db/app.sqlite', { readonly: true }).query('SELECT name FROM notes').all())),
-    '/worker-note': Mochi.api(
-      () =>
-        new Promise<Response>((resolve) => {
-          const worker = new Worker('./src/worker.ts');
-          worker.onmessage = (event: MessageEvent<string>) => {
-            worker.terminate();
-            resolve(Response.json({ note: event.data }));
-          };
-        }),
-    ),
+    '/worker-note': Mochi.api(() => workerNote(new Worker('./src/worker.ts'))),
   },
 });
 

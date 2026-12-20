@@ -119,6 +119,7 @@
         "deepmerge": "^4.3.1",
         "devalue": "^5.9.4",
         "diff": "^9.0.0",
+        "fresh": "^3.0.0",
         "html-entities": "^2.6.0",
         "ipaddr.js": "2.4.0",
         "magic-string": "^1.4.5",
@@ -1087,6 +1088,8 @@
     "fontverter": ["fontverter@2.0.0", "", { "dependencies": { "wawoff2": "^2.0.0", "woff2sfnt-sfnt2woff": "^1.0.0" } }, "sha512-DFVX5hvXuhi1Jven1tbpebYTCT9XYnvx6/Z+HFUPb7ZRMCW+pj2clU9VMhoTPgWKPhAs7JJDSk3CW1jNUvKCZQ=="],
 
     "for-each": ["for-each@0.3.5", "", { "dependencies": { "is-callable": "^1.2.7" } }, "sha512-dKx12eRCVIzqCxFGplyFKJMPvLEWgmNtUrpTiJIR5u97zEhRG8ySrtboPHZXx7daLxQVrl643cTzbab2tkQjxg=="],
+
+    "fresh": ["fresh@3.0.0", "", {}, "sha512-fy/52mIkHdrocRiOmCKplEWYp3BMt0wW1vNtJPkdX/MNaAIlnD3wqG5z+/pLU5EsUdn2i0HXjjdb0mkGGElK0Q=="],
 
     "fs-extra": ["fs-extra@4.0.3", "", { "dependencies": { "graceful-fs": "^4.1.2", "jsonfile": "^4.0.0", "universalify": "^0.1.0" } }, "sha512-q6rbdDd1o2mAnQreO7YADIxf/Whx4AHBiRf6d+/cVT8h44ss+lHgxf1FemcqDnQt9X3ct4McHr+JMGlYSsK7Cg=="],
 

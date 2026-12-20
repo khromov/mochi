@@ -24,7 +24,7 @@ import type { LocalImageAsset } from '../image/types';
 import { parseJsMinifier, resolveJsMinifier, type MochiJsMinifier } from '../compiler/jsMinifierOption';
 import type { FontSubsetGroup } from '../compiler/fontImportAttributes';
 import type { CodepointRange } from '../compiler/cssAst';
-import type { StandaloneBuild } from './standalone';
+import { sourcePath, type StandaloneBuild } from './standalone';
 
 // Compile-time defines from `mochi-framework build --compile` (see runtime/compilerLoader.ts); undeclared everywhere else.
 declare const MOCHI_STANDALONE: true | undefined;
@@ -289,7 +289,7 @@ export class RegistryCore {
 
   /** Asset URL of a component's compiled scoped CSS, by resolved path (none if it has no styles). */
   getComponentCssUrl(componentPath: string): string | undefined {
-    return this.cssFileUrls.get(path.resolve(componentPath));
+    return this.cssFileUrls.get(sourcePath(componentPath));
   }
 
   /** Emitted assets for locally-imported images, keyed by served URL. */
@@ -307,14 +307,14 @@ export class RegistryCore {
   }
 
   evict(componentPath: string): void {
-    const key = path.resolve(componentPath);
+    const key = sourcePath(componentPath);
     this.compiledComponents.delete(key);
     this.entryDeps.delete(key);
     this.entryImportedCss.delete(key);
   }
 
   isCompiled(componentPath: string): boolean {
-    return this.compiledComponents.has(path.resolve(componentPath));
+    return this.compiledComponents.has(sourcePath(componentPath));
   }
 
   /**
@@ -322,7 +322,7 @@ export class RegistryCore {
    * restored from a manifest loads it only on a miss — and a compiled binary, which leaves it out, can only fail.
    */
   async compileAll(filenames: string[], opts: { force?: boolean; deferClientBundle?: boolean } = {}): Promise<void> {
-    const missing = opts.force ? filenames : filenames.filter((f) => !this.compiledComponents.has(path.resolve(f)));
+    const missing = opts.force ? filenames : filenames.filter((f) => !this.compiledComponents.has(sourcePath(f)));
     if (missing.length === 0) {
       return;
     }
@@ -333,7 +333,7 @@ export class RegistryCore {
       return this.compileAll(filenames, opts);
     }
     throw new Error(
-      `${missing.map((f) => relForDisplay(path.resolve(f))).join(', ')} ${missing.length === 1 ? 'is' : 'are'} not in this binary's prebuilt manifest, and a compiled binary carries no compiler. ` +
+      `${missing.map((f) => relForDisplay(sourcePath(f))).join(', ')} ${missing.length === 1 ? 'is' : 'are'} not in this binary's prebuilt manifest, and a compiled binary has no Svelte compiler. ` +
         `Render ${missing.length === 1 ? 'it' : 'them'} from a route, or move an email template into src/emails/, so \`mochi-framework build\` compiles ${missing.length === 1 ? 'it' : 'them'}.`,
     );
   }
@@ -345,7 +345,7 @@ export class RegistryCore {
    */
   async renderStatic(filename: string, props?: Record<string, unknown>): Promise<StaticRenderResult> {
     await this.compile(filename);
-    const key = path.resolve(filename);
+    const key = sourcePath(filename);
     const entry = this.compiledComponents.get(key);
     if (!entry) {
       throw new Error(`renderStatic: failed to compile ${filename}`);
@@ -425,7 +425,7 @@ export class RegistryCore {
     opts?: { stripMarkers?: boolean; idPrefix?: string; exportName?: string; context?: Map<unknown, unknown> },
   ): Promise<RenderResult> {
     await this.compile(filename);
-    const entryKey = path.resolve(filename);
+    const entryKey = sourcePath(filename);
     const { module: mod, cssComponents, hydratables, hydratablesByName, hydratablesByPath, islandPaths } = this.compiledComponents.get(entryKey)!;
 
     const development = this.development;

@@ -1,4 +1,4 @@
-import mochiPackage from '../../package.json' with { type: 'json' };
+import { version as mochiVersion } from '../../package.json' with { type: 'json' };
 
 export interface AppliedHistoryRow {
   id: number;
@@ -26,7 +26,7 @@ export function historyMismatch(applied: AppliedHistoryRow[], files: KnownMigrat
 }
 
 export async function describeMismatch(mismatch: HistoryMismatch, label: string): Promise<string> {
-  const booting = `mochi-framework ${mochiPackage.version}`;
+  const booting = `mochi-framework ${mochiVersion}`;
   if (mismatch.kind === 'ahead') {
     return `Database ${label}migration is at version ${mismatch.latest.id} ("${mismatch.latest.name}") but you are booting an older version (${booting}, which knows ${label}migrations up to ${mismatch.known}).`;
   }

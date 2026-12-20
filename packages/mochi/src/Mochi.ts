@@ -8,7 +8,7 @@ import { formatCompileErrors } from './compiler/compileErrors';
 import { MINIFIER_ENV_VAR, resolveJsMinifier } from './compiler/jsMinifierOption';
 import { resolveOutDir } from './compiler/resolveOutDir';
 import { loadCompiler, loadDevWatcher, loadInlineScriptBuilder, loadSvelteConfigModule } from './runtime/compilerLoader';
-import { getStandaloneBuild, appPath, embeddedShellPath } from './runtime/standalone';
+import { getStandaloneBuild, appPath, embeddedAppKey, embeddedEtag, embeddedFileResponse, embeddedShellPath, sourcePath } from './runtime/standalone';
 import { buildClientStatsRoutes, CLIENT_STATS_COMPONENT } from './dev/clientStatsRoutes';
 import { buildEmailViewerRoutes, EMAIL_VIEWER_COMPONENT } from './dev/emailViewerRoutes';
 import {
@@ -142,7 +142,7 @@ import { verifyCaptcha } from './captcha/captcha';
 import { getCaptchaRuntime } from './captcha/config';
 
 import defaultShellText from './templates/default-shell.html' with { type: 'text' };
-import mochiPackage from '../package.json' with { type: 'json' };
+import { version as mochiVersion } from '../package.json' with { type: 'json' };
 
 // Compile-time defines from `mochi-framework build --compile` (see runtime/compilerLoader.ts); undeclared everywhere else.
 declare const MOCHI_STANDALONE: true | undefined;
@@ -535,13 +535,12 @@ export class Mochi {
     const staticDirMounts = options.staticDirs ? resolveStaticDirs(options.staticDirs, normalizeAssetPrefix(options.assetPrefix)) : [];
 
     const { svelteVersion } = await checkEnvironment();
-    const mochiVersion = mochiPackage.version;
 
     // Same value `isDev` seeded from, so top-level reads — which already ran — agree by construction.
     const development = options.development ?? SEEDED_IS_DEV;
     const standalone = getStandaloneBuild();
     if (standalone && development) {
-      throw new Error('Mochi.serve(): development mode compiles components on the fly, and a compiled binary carries no compiler. Run the app with `bun` for development.');
+      throw new Error('Mochi.serve(): development mode compiles components on the fly, and a compiled binary has no Svelte compiler. Run the app with `bun` for development.');
     }
     // Published before initExtensions so an extension's `mochi:init` hook reads the resolved mode rather than the env
     // seed, and before setLogLevel so a configured `logger.level` can't swallow the env-mismatch warning.
@@ -1612,7 +1611,17 @@ export class Mochi {
               // Route params are URL-decoded and may contain `../`, so the resolved path is confined to the app root.
               // `realpath` resolves symlinks first, closing the in-root-symlink-points-out escape, and proves the file
               // exists (ENOENT → 404); containment goes through `path.relative`, which handles separators and canonical casing.
-              const resolvedPath = path.resolve(filePath);
+              const embeddedPath = path.resolve(filePath);
+              const embeddedKey = embeddedAppKey(embeddedPath);
+              if (embeddedKey !== null) {
+                if (embeddedKey.startsWith('../') || isExcludedDotPath(embeddedKey)) {
+                  emitError('file', requestId, req, url, 404, new Error(`Refusing to serve embedded path: ${filePath}`));
+                  return finish(new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }));
+                }
+                const etag = embeddedEtag(embeddedPath);
+                return finish(embeddedFileResponse(req, Bun.file(embeddedPath), { 'Content-Type': Bun.file(embeddedKey).type, ...(etag ? { ETag: etag } : {}) }));
+              }
+              const resolvedPath = sourcePath(filePath);
               let realPath: string;
               try {
                 realPath = await realpath(resolvedPath);

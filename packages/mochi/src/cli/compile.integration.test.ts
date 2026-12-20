@@ -20,6 +20,8 @@ beforeAll(() => {
   app = path.join(workDir, 'app');
   cpSync(FIXTURE, app, { recursive: true });
   writeFileSync(path.join(app, 'public', 'media.bin'), MEDIA);
+  // Embedded as an asset, which must not publish it.
+  writeFileSync(path.join(app, 'public', '.env'), 'SECRET=1\n');
 });
 
 afterAll(() => {
@@ -51,12 +53,14 @@ async function boot(binary: string): Promise<Running> {
   const copy = path.join(dir, path.basename(binary));
   copyFileSync(binary, copy);
   chmodSync(copy, 0o755);
+  writeFileSync(path.join(dir, '.env'), 'FIXTURE_DOTENV=yes\n');
   const proc = Bun.spawn([copy], {
     cwd: dir,
     stdin: 'ignore',
     stdout: 'pipe',
     stderr: 'pipe',
-    env: { PATH: process.env.PATH ?? '', PORT: '0', MOCHI_KEY: 'q7Lj8rTUxwvQhQXo1mJ7J2JcU9qZqf6x5m0zHq3x3oA' },
+    // A binary is production whatever NODE_ENV says, and this entry doesn't pin `development`.
+    env: { PATH: process.env.PATH ?? '', PORT: '0', NODE_ENV: 'development', MOCHI_KEY: 'q7Lj8rTUxwvQhQXo1mJ7J2JcU9qZqf6x5m0zHq3x3oA' },
   });
   const reader = proc.stdout.getReader();
   let out = '';
@@ -168,6 +172,33 @@ function exerciseBinary(mode: string, flags: string[]): void {
 
     test('a Worker entry point reads embedded files through appPath()', async () => {
       expect(await (await fetch(`${running.base}/worker-note`)).json()).toEqual({ note: 'Embedded note' });
+    });
+
+    test('resolves a page, an email and a Worker URL built from import.meta', async () => {
+      const page = await fetch(`${running.base}/meta/`);
+      expect(page.status).toBe(200);
+      expect(await page.text()).toContain('<p id="note">Embedded note</p>');
+      const { html } = (await (await fetch(`${running.base}/meta-mail`)).json()) as { html: string };
+      expect(html).toContain('style="color: green;"');
+      expect(await (await fetch(`${running.base}/meta-worker`)).json()).toEqual({ note: 'Embedded note' });
+    });
+
+    test('a text import of an embedded file reads its content', async () => {
+      expect(await (await fetch(`${running.base}/note-text`)).json()).toEqual({ noteText: 'Embedded note\n' });
+    });
+
+    test('Mochi.file serves an embedded file through appPath()', async () => {
+      const res = await fetch(`${running.base}/note-file`);
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe('Embedded note\n');
+    });
+
+    test('does not publish a dotfile under publicDir that is embedded as an asset', async () => {
+      expect((await fetch(`${running.base}/.env`)).status).toBe(404);
+    });
+
+    test('reads the .env beside the binary', async () => {
+      expect(await (await fetch(`${running.base}/env`)).json()).toEqual({ fromDotenv: 'yes' });
     });
 
     test('the healthcheck subcommand reports the running server', async () => {

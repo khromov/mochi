@@ -6,7 +6,7 @@ import { logger } from '../utils/log';
 import { applyFilter } from '../extensions';
 import { addSecurityHeaders } from './security';
 import type { BunRouteValue } from '../types';
-import { embeddedEtag, embeddedFileResponse, embeddedPublicFiles, isEmbeddedFile } from './standalone';
+import { embeddedEtag, embeddedFileResponse, embeddedPublicFiles, isEmbeddedFile, sourcePath } from './standalone';
 
 // `.well-known` is the IETF-standard discovery path (RFC 8615) used for
 // `security.txt`, ACME HTTP-01 challenges, etc., so it is served even though
@@ -69,7 +69,7 @@ export async function scanPublicDir(dir: string): Promise<Map<string, string>> {
  * `development` survives as filter context for extensions to branch on.
  */
 export async function resolvePublicFiles(opts: { publicDir: string; development: boolean }): Promise<Map<string, string>> {
-  const source = embeddedPublicFiles(opts.publicDir) ?? (await scanPublicDir(opts.publicDir));
+  const source = embeddedPublicFiles(opts.publicDir) ?? (await scanPublicDir(sourcePath(opts.publicDir)));
   return applyFilter('publicDir:scan', source, { publicDir: opts.publicDir, development: opts.development });
 }
 
@@ -97,9 +97,6 @@ export function registerPublicRoutes(
       logger.warn(`Public file "${relForDisplay(diskPath)}" skipped: URL "${urlPath}" is already registered as a route.`);
       continue;
     }
-    // A guarded file becomes a handler route: static BunFile values can't run the check. The file re-checks existence so
-    // a deletion 404s instead of surfacing Bun.file's lazy ENOENT as a 500.
-    // An unguarded file stays static: a `Response` wrapping the `BunFile` keeps Bun's Range and conditional-GET handling.
     if (isEmbeddedFile(diskPath)) {
       const file = Bun.file(diskPath);
       // Typed by the public URL: an embedded file without an extension is stored with a trailing dot, which Bun can't type.
@@ -111,6 +108,8 @@ export function registerPublicRoutes(
         : (req: Request): Response => embeddedFileResponse(req, file, headers);
       continue;
     }
+    // A guarded file needs a handler to run the check, and re-checks existence so a deletion 404s rather than 500s; an
+    // unguarded one stays a static `BunFile`, which keeps Bun's Range and conditional-GET handling.
     routes[routeKey] = guard
       ? async (req: Request, server: Server<undefined>): Promise<Response> => {
           const res = await guard(req, server, async () => {

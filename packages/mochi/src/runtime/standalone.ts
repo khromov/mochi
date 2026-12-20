@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { allowsRange, fresh } from 'fresh';
 import { parse as parseRange } from 'range-parser';
 import { pinGlobal } from '../utils/globalState';
 import { logger } from '../utils/log';
@@ -25,11 +26,18 @@ export interface StandaloneBuild {
 type EmbeddedApp = NonNullable<typeof EMBEDDED_APP>;
 
 // Not `build`: `bun compile` can't rule out this object being `Bun`, and a `.build` read on it keeps the bundler.
-const state = pinGlobal<{ current: StandaloneBuild | null; app: EmbeddedApp | null; dirs: Set<string> | null; embedded: Set<string> | null }>('__mochi_standalone_build__', () => ({
+const state = pinGlobal<{
+  current: StandaloneBuild | null;
+  app: EmbeddedApp | null;
+  dirs: Set<string> | null;
+  embedded: Set<string> | null;
+  keys: Map<string, string> | null;
+}>('__mochi_standalone_build__', () => ({
   current: null,
   app: EMBEDDED_APP,
   dirs: null,
   embedded: null,
+  keys: null,
 }));
 
 export function registerStandaloneBuild(build: StandaloneBuild | null): void {
@@ -42,6 +50,7 @@ export function setEmbeddedApp(app: EmbeddedApp | null): void {
   state.app = app;
   state.dirs = null;
   state.embedded = null;
+  state.keys = null;
 }
 
 /** The embedded build when this process is a binary from `mochi-framework build --compile`, else `null`. */
@@ -79,27 +88,41 @@ export function isEmbeddedFile(filePath: string): boolean {
   return state.embedded.has(filePath);
 }
 
-/**
- * URL path → embedded file for the `publicDir` the build embedded, or `null` when the build left it on disk. The build
- * read the same `Mochi.serve()` call, so its directory wins over the runtime spelling, which an absolute path built
- * from `import.meta.dir` changes inside a binary.
- */
+/** URL path → embedded file for the `publicDir` the build embedded, or `null` when the build left it on disk. */
 export function embeddedPublicFiles(publicDir: string): Map<string, string> | null {
   const app = (state.app ??= EMBEDDED_APP);
-  if (!app || app.publicDir === null) {
+  if (!app?.public || app.publicDir === null) {
     return null;
   }
-  const dir = app.publicDir;
-  if (!path.isAbsolute(publicDir) && toKey(publicDir) !== dir) {
-    logger.warn(`Mochi.serve({ publicDir: ${JSON.stringify(publicDir)} }) differs from the "${dir}" this binary embedded; serving the embedded one.`);
+  if (!path.isAbsolute(publicDir) && toKey(publicDir) !== app.publicDir) {
+    logger.warn(`Mochi.serve({ publicDir: ${JSON.stringify(publicDir)} }) differs from the "${app.publicDir}" this binary embedded; serving the embedded one.`);
   }
-  const files = new Map<string, string>();
-  for (const [rel, embedded] of Object.entries(app.files)) {
-    if (rel.startsWith(`${dir}/`)) {
-      files.set(rel.slice(dir.length), embedded);
-    }
+  return new Map(Object.entries(app.public).map(([urlPath, rel]) => [urlPath, app.files[rel]!]));
+}
+
+/** The folder Bun mounts the project under inside a compiled binary, as `import.meta.dir` reports it. */
+export function binaryRoot(windows: boolean): string {
+  return windows ? 'B:\\~BUN\\root' : '/$bunfs/root';
+}
+
+/**
+ * Resolve a source path the app passes in, such as a component built from `import.meta.dir`. Inside a binary a path
+ * under the embedded project resolves against the working directory, where the manifest and on-disk files are keyed.
+ */
+export function sourcePath(p: string): string {
+  const abs = path.resolve(p);
+  const root = binaryRoot(process.platform === 'win32');
+  return state.current && abs.startsWith(root + path.sep) ? path.resolve(path.relative(root, abs)) : abs;
+}
+
+/** The project-relative path of a file the binary embeds for the app, or `null` for any other path. */
+export function embeddedAppKey(filePath: string): string | null {
+  const app = (state.app ??= EMBEDDED_APP);
+  if (!app) {
+    return null;
   }
-  return files;
+  state.keys ??= new Map(Object.entries(app.files).map(([rel, embedded]) => [embedded, rel]));
+  return state.keys.get(filePath) ?? null;
 }
 
 /**
@@ -145,28 +168,22 @@ function embeddedDirs(files: Readonly<Record<string, string>>): Set<string> {
   return dirs;
 }
 
-/**
- * A `Response` for a file embedded in the binary. Bun answers Range and conditional requests for files on disk, but
- * serves embedded ones whole, which breaks media seeking (Safari refuses to play a video it can't range-request). This
- * answers a single byte range, and an `If-None-Match` or `If-Range` against the `ETag` in `headers`; anything else
- * gets the whole file, as RFC 9110 allows.
- */
+/** A `Response` for an embedded file, which Bun serves whole: this adds single-range and conditional requests. */
 export function embeddedFileResponse(req: Request, file: Blob, headers: Record<string, string>): Response {
   const size = file.size;
-  const etag = headers['ETag'];
   const base: Record<string, string> = { ...headers, 'Accept-Ranges': 'bytes' };
   // Bun names an octet-stream download after the embedded file, which for a file without an extension ends in a dot.
   if (base['Content-Type'] === 'application/octet-stream' && !('Content-Disposition' in base)) {
     base['Content-Disposition'] = 'inline';
   }
   const readable = req.method === 'GET' || req.method === 'HEAD';
-  const ifNoneMatch = req.headers.get('If-None-Match');
-  if (readable && etag && (ifNoneMatch === etag || ifNoneMatch === `W/${etag}` || ifNoneMatch === '*')) {
+  const conditions = { 'if-none-match': req.headers.get('If-None-Match'), 'if-range': req.headers.get('If-Range') };
+  const validators = { getHeader: (name: string) => (name === 'etag' ? headers['ETag'] : undefined) };
+  if (readable && fresh(conditions, validators)) {
     return new Response(null, { status: 304, headers: base });
   }
   const header = readable ? req.headers.get('Range') : null;
-  const ifRange = req.headers.get('If-Range');
-  if (!header || (ifRange !== null && ifRange !== etag)) {
+  if (!header || !allowsRange(conditions, validators)) {
     return new Response(file, { headers: base });
   }
   const parsed = parseRange(size, header);
@@ -181,23 +198,19 @@ export function embeddedFileResponse(req: Request, file: Blob, headers: Record<s
 }
 
 /**
- * Exit code for `<binary> healthcheck [path|url]`: 0 when the server answers 2xx. Distroless images have no shell,
- * `wget` or `curl`, so the binary probes itself. A path is tried on every port the server may have taken — the ones Bun
- * reads from the environment and the one the entry passed at build time — since the entry decides which wins.
+ * Exit code for `<binary> healthcheck [path|url]`: 0 when the server answers 2xx, since distroless images have no
+ * `curl`. A path is tried over HTTP and HTTPS on every port the server may have taken, as the entry decides which wins.
  */
 export async function runHealthcheck(target: string | undefined, buildPort: number | undefined): Promise<number> {
+  const ports = [...new Set([process.env.PORT, process.env.BUN_PORT, process.env.NODE_PORT, buildPort === undefined ? undefined : String(buildPort)].filter(Boolean))];
   const urls =
     target && URL.canParse(target)
       ? [target]
-      : [...new Set([process.env.PORT, process.env.BUN_PORT, process.env.NODE_PORT, buildPort === undefined ? undefined : String(buildPort)].filter(Boolean))].map(
-          (port) => `http://127.0.0.1:${port}${target ?? '/health'}`,
-        );
-  if (urls.length === 0) {
-    urls.push(`http://127.0.0.1:3000${target ?? '/health'}`);
-  }
+      : (ports.length > 0 ? ports : ['3000']).flatMap((port) => ['http', 'https'].map((scheme) => `${scheme}://127.0.0.1:${port}${target ?? '/health'}`));
   for (const url of urls) {
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(5_000), redirect: 'manual' });
+      // The server's certificate names its public host, never 127.0.0.1.
+      const res = await fetch(url, { signal: AbortSignal.timeout(5_000), redirect: 'manual', tls: { rejectUnauthorized: false } });
       if (res.status >= 200 && res.status < 300) {
         return 0;
       }
@@ -210,6 +223,8 @@ export async function runHealthcheck(target: string | undefined, buildPort: numb
 
 /** Entry point of a compiled binary: registers the embedded build, then runs the healthcheck or boots the app. */
 export async function runStandalone(build: StandaloneBuild, loadApp: () => Promise<unknown>): Promise<void> {
+  // The build folds only literal `process.env.NODE_ENV` reads, so code that reads the env object must see it too.
+  Object.assign(process.env, { NODE_ENV: 'production' });
   registerStandaloneBuild(build);
   if (process.argv[2] === 'healthcheck') {
     process.exit(await runHealthcheck(process.argv[3], build.port));

@@ -6,6 +6,8 @@ import {
   embeddedFileResponse,
   embeddedPublicFiles,
   embeddedShellPath,
+  embeddedAppKey,
+  sourcePath,
   isEmbeddedFile,
   registerStandaloneBuild,
   runHealthcheck,
@@ -23,6 +25,7 @@ function get(headers: Record<string, string> = {}, method = 'GET'): Request {
 const APP = {
   files: {
     'public/robots.txt': '/$bunfs/root/public/robots.txt',
+    'public/.env': '/$bunfs/root/public/.env',
     'public/img/logo.png': '/$bunfs/root/public/img/logo.png',
     'src/content/posts/a.md': '/$bunfs/root/src/content/posts/a.md',
     'src/licenses/LICENSE': '/$bunfs/root/src/licenses/LICENSE.',
@@ -30,6 +33,7 @@ const APP = {
   },
   etags: { '/$bunfs/root/public/robots.txt': '"abc"' },
   publicDir: 'public' as string | null,
+  public: { '/robots.txt': 'public/robots.txt', '/img/logo.png': 'public/img/logo.png' } as Record<string, string> | null,
   shell: 'src/shell.html' as string | null,
 };
 
@@ -83,6 +87,7 @@ describe('embeddedFileResponse', () => {
     expect(embeddedFileResponse(get({ 'If-None-Match': 'W/"v1"' }), file, headers).status).toBe(304);
     expect(embeddedFileResponse(get({ 'If-None-Match': '"v0"' }), file, headers).status).toBe(200);
     expect(embeddedFileResponse(get({ 'If-None-Match': '"v1"' }), file, {}).status).toBe(200);
+    expect(embeddedFileResponse(get({ 'If-None-Match': '"v0", W/"v1"' }), file, headers).status).toBe(304);
   });
 
   test('If-Range with the current ETag keeps the range', () => {
@@ -144,6 +149,20 @@ describe('embedded build lookups', () => {
       ]),
     );
     expect(embeddedPublicFiles('/$bunfs/root/src/../public')?.size).toBe(2);
+  });
+
+  test('embeddedAppKey names the app file behind an embedded path', () => {
+    setEmbeddedApp(APP);
+    expect(embeddedAppKey('/$bunfs/root/public/.env')).toBe('public/.env');
+    expect(embeddedAppKey('/$bunfs/root/.mochi/fonts/a.woff2')).toBeNull();
+  });
+
+  test('sourcePath re-roots a path under the binary at the working directory, in a binary only', () => {
+    const fromImportMeta = path.join(process.platform === 'win32' ? 'B:\\~BUN\\root' : '/$bunfs/root', 'src', 'Home.svelte');
+    expect(sourcePath(fromImportMeta)).toBe(path.resolve(fromImportMeta));
+    registerStandaloneBuild(build());
+    expect(sourcePath(fromImportMeta)).toBe(path.resolve('src', 'Home.svelte'));
+    expect(sourcePath('src/Home.svelte')).toBe(path.resolve('src', 'Home.svelte'));
   });
 
   test('embeddedShellPath finds the shell however the entry spells it', () => {

@@ -118,6 +118,7 @@
     "deepmerge": "^4.3.1",
     "devalue": "^5.9.4",
     "diff": "^9.0.0",
+    "fresh": "^3.0.0",
     "html-entities": "^2.6.0",
     "ipaddr.js": "2.4.0",
     "magic-string": "^1.4.5",
