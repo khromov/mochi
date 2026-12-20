@@ -788,7 +788,7 @@ export function startDevWatcher(deps: DevWatcherDeps): Promise<void> {
     });
 
   // Watch svelte.config.js separately so edits during dev pick up without a restart.
-  const svelteConfigPath = path.resolve('svelte.config.js');
+  const svelteConfigPath = registry.options.svelteConfigPath ?? path.resolve('svelte.config.js');
   const reloadSvelteConfig = debounce(() => {
     reloadChain = reloadChain.then(async () => {
       resetPrerenderEvaluationCache();
@@ -797,7 +797,7 @@ export function startDevWatcher(deps: DevWatcherDeps): Promise<void> {
       const start = performance.now();
       let summary: { pages: Set<string>; clientBundleCount: number } = { pages: new Set(), clientBundleCount: 0 };
       try {
-        compiler.svelteConfig = await loadSvelteConfig(undefined, { reload: true, tempDir: outDir });
+        compiler.svelteConfig = await loadSvelteConfig(svelteConfigPath, { reload: true, tempDir: outDir });
         // A config reload can change compiler options, markdown/mdsvex config, or user preprocessors, but only the
         // first is in the cache fingerprint — so an explicit reset keeps the rest from serving old-config output.
         compiler.compileCache.reset();
