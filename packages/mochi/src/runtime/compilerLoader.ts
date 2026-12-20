@@ -1,10 +1,5 @@
-/**
- * Lazy doors into the compile-time half of the framework. `mochi-framework build --compile` defines the global
- * `MOCHI_STANDALONE` as `true`, so each guarded `import()` below is dead code the bundler drops, and the binary carries
- * no Svelte compiler, `Bun.build`, dev watcher or font subsetter. The guard has to sit in the function that holds the
- * `import()`, since Bun folds a define only at the site that reads it. Outside a binary the identifier is undeclared,
- * which `typeof` reads safely, so no environment variable can switch these paths off by accident.
- */
+// `build --compile` defines `MOCHI_STANDALONE`, which drops each guarded `import()` below from the binary; the guard sits
+// in the function holding the `import()` because Bun folds a define only where it is read.
 declare const MOCHI_STANDALONE: true | undefined;
 
 function unavailable(what: string): never {

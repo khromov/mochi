@@ -13,7 +13,7 @@ description: 'Ship a Mochi app as one executable file with mochi-framework build
 
 <VersionNote since="0.10.0" message="build --compile ships in 0.10.0." />
 
-`mochi-framework build --compile` builds your app, then compiles it into one executable. The file embeds the build, `public/`, `migrations/` and a file-based `htmlShell`, carries no Svelte compiler, and starts from an empty directory with no `node_modules`:
+`mochi-framework build --compile` builds your app, then compiles it into one executable. The file embeds the build, `public/`, `migrations/` and a file-based `htmlShell`, carries no Svelte compiler, and starts from an empty directory with no `node_modules`. It needs Bun 1.5 or newer:
 
 ```sh
 bunx mochi-framework build --compile
@@ -37,24 +37,24 @@ await Mochi.serve({
 });
 ```
 
-The binary also answers `healthcheck`: it requests `/health` on `$PORT` (or `BUN_PORT`, `NODE_PORT`, or the port the entry passed at build time) and exits `0` on a 2xx, for images that have no shell or `curl`. Pass a path or a full URL to probe something else, e.g. `./server healthcheck /ready`.
+The binary also answers `healthcheck`: it requests your app's `/health` route over HTTP or HTTPS on `$PORT` (or `BUN_PORT`, `NODE_PORT`, or the port the entry passed at build time) and exits `0` on a 2xx, for images that have no shell or `curl`. Pass a path or a full URL to probe something else, e.g. `./server healthcheck /ready`.
 
-| Flag                   | Default         | Description                                                                                                                           |
-| ---------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `--outfile <path>`     | `.mochi/server` | Where to write the executable.                                                                                                        |
-| `--target <target>`    | this machine    | Cross-compile, e.g. `bun-linux-arm64`.                                                                                                |
-| `--aot`                | off             | Compile to machine code with Bun's experimental ahead-of-time compiler: faster start, less memory. Builds for the host platform only. |
-| `--no-bytecode`        | bytecode on     | Embed JavaScript instead of bytecode.                                                                                                 |
-| `--no-trim`            | trim on         | Keep the Bun APIs the app never calls.                                                                                                |
-| `--no-sourcemap`       | source map on   | Leave out the source map stack traces use.                                                                                            |
-| `--asset <path>`       | —               | Embed another project file or directory; repeatable.                                                                                  |
-| `--exclude <features>` | —               | Leave `queues` (and cron) or `email` out of the binary.                                                                               |
+| Flag                   | Default         | Description                                                                                                |
+| ---------------------- | --------------- | ---------------------------------------------------------------------------------------------------------- |
+| `--outfile <path>`     | `.mochi/server` | Where to write the executable.                                                                             |
+| `--target <target>`    | this machine    | Cross-compile, e.g. `bun-linux-arm64`.                                                                     |
+| `--aot`                | off             | Compile to machine code with Bun's experimental ahead-of-time compiler. Builds for the host platform only. |
+| `--no-bytecode`        | bytecode on     | Embed JavaScript instead of bytecode.                                                                      |
+| `--no-trim`            | trim on         | Keep the Bun APIs the app never calls.                                                                     |
+| `--no-sourcemap`       | source map on   | Leave out the source map, which carries your source code.                                                  |
+| `--asset <path>`       | —               | Embed another project file or directory; repeatable.                                                       |
+| `--exclude <features>` | —               | Leave `queues` (and cron) or `email` out of the binary.                                                    |
 
-`--exclude` drops bun-boss, or nodemailer and the CSS inliner, for a smaller binary. A binary without a feature fails at boot when the app configures it, and `Mochi.email()` or `queue.add()` throw naming the flag.
+`--exclude` drops bun-boss, or nodemailer and the CSS inliner, for a smaller binary. The build refuses to exclude a feature the entry configures, and `Mochi.email()` or `queue.add()` throw naming the flag.
 
 <Callout type="warning">
 
-A compiled binary has no Svelte compiler, so it serves only what `build --compile` built. It refuses to start in development mode, and rendering a component the build didn't reach (an email template outside `src/emails/`, say) throws. `process.env.NODE_ENV` reads `production`. Embedded files are read-only, so keep caches and databases in the working directory, and `staticDirs` are served from disk. An embedded file without an extension is listed with a trailing dot, so open it through `appPath(file)` rather than a directory listing.
+A compiled binary has no Svelte compiler, so it serves only what `build --compile` built. It refuses to start in development mode, and rendering a component the build didn't reach (an email template outside `src/emails/`, say) throws. `process.env.NODE_ENV` reads `production`. Embedded files are read-only, so keep caches and databases in the working directory, and `staticDirs` are served from disk.
 
 </Callout>
 
