@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { existsSync, rmSync, statSync } from 'node:fs';
+import { existsSync, renameSync, rmSync, statSync } from 'node:fs';
 import { styleText } from 'node:util';
 import { code, js } from './jsTemplate';
 import type { BunPlugin, Loader, OnLoadResult } from 'bun';
@@ -310,11 +310,21 @@ function isWindowsTarget(target: string | undefined): boolean {
 
 export function resolveOutfile(outfile: string | undefined, outDir: string, windows: boolean): string {
   const resolved = path.resolve(outfile ?? path.join(outDir, 'server'));
-  if (!windows) {
-    return resolved;
+  return windows && path.extname(resolved).toLowerCase() !== '.exe' ? `${resolved}.exe` : resolved;
+}
+
+/** The path handed to Bun, which appends `.exe` to every Windows outfile not spelled exactly that way (`server.EXE.exe`). */
+export function bunOutfile(outfile: string, windows: boolean): string {
+  return windows ? `${outfile.slice(0, -'.exe'.length)}.exe` : outfile;
+}
+
+/** Where Bun actually wrote the executable, read from its output rather than predicted from its naming rules. */
+function writtenExecutable(result: Bun.BuildOutput, expected: string): string {
+  const written = result.outputs.find((o) => o.kind === 'entry-point')?.path ?? expected;
+  if (!existsSync(written)) {
+    throw new Error(`[mochi:compile] Bun reported success but wrote no executable at ${relForDisplay(written)}.`);
   }
-  // Bun appends `.exe` to any other spelling, `server.EXE` included, and Windows finds the lowercase one either way.
-  return path.extname(resolved).toLowerCase() === '.exe' ? `${resolved.slice(0, -'.exe'.length)}.exe` : `${resolved}.exe`;
+  return written;
 }
 
 interface CompileModes {
@@ -476,14 +486,16 @@ function bunBuildConfig(ctx: CompileContext, entryFile: string, swapped: Record<
   };
 }
 
-function assertCompiled(result: Bun.BuildOutput, aot: boolean, outfile: string, entryFile: string): void {
+function assertCompiled(result: Bun.BuildOutput, aot: boolean, entryFile: string): void {
   // `--aot` only warns about an import it can't resolve, and the binary it builds then dies at boot.
   const unresolved = aot ? result.logs.filter((l) => l.message.includes('Could not resolve')) : [];
   if (result.success && unresolved.length === 0) {
     return;
   }
   if (result.success) {
-    rmSync(outfile, { force: true });
+    for (const output of result.outputs) {
+      rmSync(output.path, { force: true });
+    }
   }
   const logs = result.success ? unresolved : result.logs;
   throw new Error(`[mochi:compile] Bun failed to compile ${relForDisplay(entryFile)}:\n${logs.map((l) => `  ${describeLog(l)}`).join('\n')}`);
@@ -511,15 +523,21 @@ export async function compile(options: MochiCompileOptions): Promise<MochiCompil
   const app = await collectAppFiles(options, projectRoot);
   const ctx: CompileContext = { options, modes, projectRoot, outDir, frameworkSrc: appFrameworkSrc(projectRoot), app };
   const { entryFile, swapped } = await writeGeneratedModules(ctx, manifest);
-  const outfile = resolveOutfile(options.outfile, outDir, isWindowsTarget(options.target));
+  const windows = isWindowsTarget(options.target);
+  const outfile = resolveOutfile(options.outfile, outDir, windows);
   const startedAt = performance.now();
-  const result = await Bun.build(bunBuildConfig(ctx, entryFile, swapped, outfile));
-  assertCompiled(result, modes.aot, outfile, entryFile);
+  const result = await Bun.build(bunBuildConfig(ctx, entryFile, swapped, bunOutfile(outfile, windows)));
+  assertCompiled(result, modes.aot, entryFile);
   for (const log of result.logs) {
     logger.warn(describeLog(log));
   }
   removeSourcemaps(result);
-  const bytes = Bun.file(outfile).size;
+  const written = writtenExecutable(result, bunOutfile(outfile, windows));
+  // Keeps the spelling the user asked for, `Server.EXE`, which a case-sensitive build host would otherwise not.
+  if (written !== outfile) {
+    renameSync(written, outfile);
+  }
+  const bytes = statSync(outfile).size;
   logger.info(
     `compile: ${styleText('bold', relForDisplay(outfile))} ${prettyBytes(bytes)} (${describeModes(modes)}, ${app.files.length} app file(s) embedded) in ${Math.round(performance.now() - startedAt)}ms`,
   );
