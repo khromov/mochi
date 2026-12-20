@@ -76,6 +76,20 @@ describe('RegistryCore', () => {
     }
   });
 
+  test('a manifest miss names the missing component even when the compiler fails to load', async () => {
+    const create = spyOn(RegistryCompiler, 'create').mockImplementation(() => Promise.reject(new Error('compiler load failed')));
+    const warn = spyOn(logger, 'warn');
+    try {
+      const registry = await RegistryCore.fromManifest(manifestPath);
+      await expect(registry.compile('./src/Late.svelte')).rejects.toThrow('compiler load failed');
+      const warned = warn.mock.calls.map(([message]) => String(message)).find((m) => m.includes('missing from the prebuilt manifest'));
+      expect(warned).toContain('src/Late.svelte');
+    } finally {
+      create.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
   test('a compiled binary refuses a miss instead of compiling', async () => {
     const create = spyOn(RegistryCompiler, 'create');
     const registry = await RegistryCore.fromManifest(manifestPath);

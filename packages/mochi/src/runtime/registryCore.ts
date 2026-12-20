@@ -21,6 +21,7 @@ import type { LocalImageAsset } from '../image/types';
 import { parseJsMinifier, resolveJsMinifier, type MochiJsMinifier } from '../compiler/jsMinifierOption';
 import { sourcePath, type StandaloneBuild } from './standalone';
 import { RegistryState } from './registryState';
+import { EMAIL_TEMPLATE_DIR } from '../email/templates';
 import { loadCompiler } from './compilerLoader';
 import type { RegistryCompiler } from '../compiler/RegistryCompiler';
 
@@ -218,6 +219,10 @@ export class RegistryCore {
       return;
     }
     if (typeof MOCHI_STANDALONE === 'undefined') {
+      // Before the compiler loads, so a deploy whose compiler can't load still names what the manifest lacks.
+      if (this.loadedFromManifest && !this.development && !opts.force) {
+        warnManifestMiss([...new Set(missing.map(sourcePath))]);
+      }
       const compiler = await this.compiler();
       return compiler.compileAll(filenames, opts);
     }
@@ -881,6 +886,20 @@ export class RegistryCore {
 
     return this;
   }
+}
+
+// A prebuilt manifest is meant to cover every component the app renders, so a miss costs a cold compile on the request
+// that hit it — and means this deploy needs its Svelte sources and the compiler at runtime.
+function warnManifestMiss(missing: string[]): void {
+  logger.warn(
+    `${missing.length} component(s) are missing from the prebuilt manifest and will be compiled now:\n` +
+      missing.map((f) => `  - ${relForDisplay(f)}`).join('\n') +
+      `\nCommon causes: an email template outside \`${EMAIL_TEMPLATE_DIR}/\` (the build walks that directory, since nothing imports a template from a route — move it there), ` +
+      `or another component rendered outside a route, which the build cannot discover. ` +
+      `Otherwise, \`mochi-framework build\` and the server must run from the same working directory (the project root), and both must use the same mochi-framework version. ` +
+      `Until it's fixed, this build needs its Svelte sources and the compiler at runtime. ` +
+      `If none of the above apply, this is a Mochi bug — please report it with a reproduction.`,
+  );
 }
 
 /** Where a manifest's out-dir-relative artifact paths are read from: the out-dir on disk, or the tables a binary embeds. */

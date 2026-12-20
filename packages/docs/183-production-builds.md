@@ -34,7 +34,7 @@ Five things still anchor a prebuilt app to its project:
 - **Build and serve from the same working directory.** Components are keyed relative to the project root, which both `mochi-framework build` and `Mochi.serve()` take to be the current working directory. Run both from the project root.
 - **Ship your `public/` directory.** Static files are never copied into the build. The runtime scans `publicDir` (default `./public`) at startup in production exactly as in development. A deploy that ships only `.mochi/` and `src/` 404s every static file.
 - **Keep the out-dir in the project tree.** The compiled SSR modules resolve `node_modules` from the out-dir's location.
-- **On-demand server islands need sources.** Islands missing from the manifest are compiled at request time from source paths recorded at build. They compile with the `svelte.config.js`, `svelteCompiler`, `markdown` and `optimize` settings given to `Mochi.serve()`, like the build. Prebuilt islands relocate fine.
+- **On-demand server islands need sources.** Islands missing from the manifest are compiled at request time from source paths recorded at build. They compile with the `svelte.config.js`, `svelteCompiler`, `markdown` and `optimize` settings given to `Mochi.serve()`, like the build, so `svelte.config.js` and anything it imports must be installed in production too. Prebuilt islands relocate fine.
 - **Keep email templates in `src/emails/`.** A `Mochi.email({ component })` template is reachable only at send time, so the build walks that directory to find it. See [Svelte templates](/docs/email/#svelte-templates).
 
 </Callout>
