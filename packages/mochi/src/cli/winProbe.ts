@@ -1,5 +1,6 @@
 // TEMPORARY: Windows-only facts for the PR #460 review; removed before merge.
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const PKG_ROOT = path.join(import.meta.dir, '..', '..');
@@ -52,7 +53,7 @@ import path from 'node:path';
 const early = path.resolve('./src/Page.svelte');
 const earlyCwd = process.cwd();
 const server = await Mochi.serve({ port: 0, development: process.env.PROBE_DEV === '1', debugBar: false, liveReload: false, warmup: false,
-  routes: { '/': Mochi.page('./src/Page.svelte'), '/early': Mochi.page(early) } });
+  routes: { '/': Mochi.page('./src/Page.svelte'), ...(process.env.PROBE_EARLY === '1' ? { '/early': Mochi.page(early) } : {}) } });
 const get = async (p) => {
   try {
     const res = await fetch(new URL(p, server.url));
@@ -66,7 +67,8 @@ server.stop(true);
 process.exit(0);
 `;
 
-export type Variant = 'lower' | 'subst' | 'junction' | 'mapped';
+export type Variant = 'upper' | 'substRepo' | 'junctionRepo';
+const REPO = path.join(PKG_ROOT, '..', '..');
 
 const cleanups: (() => void)[] = [];
 
@@ -90,6 +92,10 @@ function app(): string {
   writeFileSync(path.join(root, 'svelte.config.js'), 'export default {};\n');
   writeFileSync(path.join(root, 'facts.js'), FACTS);
   writeFileSync(path.join(root, 'serve.js'), SERVE);
+  writeFileSync(
+    path.join(root, 'src', 'index.ts'),
+    "import { Mochi } from 'mochi-framework';\n\nawait Mochi.serve({ port: 0, routes: { '/': Mochi.page('./src/Page.svelte') } });\n",
+  );
   return root;
 }
 
@@ -108,26 +114,21 @@ function freeLetter(taken: string): string {
 }
 
 function cwdFor(variant: Variant, root: string, letters: string): { cwd: string; note: string } {
-  if (variant === 'lower') {
-    return { cwd: root.toLowerCase(), note: '' };
+  const rel = path.relative(REPO, root);
+  if (variant === 'upper') {
+    return { cwd: root.toUpperCase(), note: '' };
   }
-  if (variant === 'subst') {
+  if (variant === 'substRepo') {
     const l = freeLetter(letters);
-    const note = sh(['subst', `${l}:`, root]);
+    const note = sh(['subst', `${l}:`, REPO]);
     cleanups.push(() => sh(['subst', `${l}:`, '/D']));
-    return { cwd: `${l}:\\`, note };
+    return { cwd: `${l}:\\${rel}`, note };
   }
-  if (variant === 'junction') {
-    const link = path.join(PKG_ROOT, `.Mochi-Junction-${path.basename(root)}`);
-    symlinkSync(root, link, 'junction');
-    cleanups.push(() => rmSync(link, { force: true, recursive: false }));
-    return { cwd: link, note: '' };
-  }
-  const l = freeLetter(letters);
-  const share = `\\\\localhost\\${root[0]}$`;
-  const note = sh(['net', 'use', `${l}:`, share]);
-  cleanups.push(() => sh(['net', 'use', `${l}:`, '/delete', '/y']));
-  return { cwd: `${l}:${root.slice(2)}`, note };
+  const link = mkdtempSync(path.join(os.tmpdir(), 'mochi-junction-'));
+  rmSync(link, { recursive: true });
+  symlinkSync(REPO, link, 'junction');
+  cleanups.push(() => rmSync(link, { force: true, recursive: false }));
+  return { cwd: path.join(link, rel), note: link };
 }
 
 async function run(cmd: string[], cwd: string, env: Record<string, string>) {
@@ -169,14 +170,16 @@ async function scenario(variant: Variant, keep: boolean, letters: string) {
   const env: Record<string, string> = keep ? { MOCHI_PROBE_KEEP_CWD: '1' } : {};
   const facts = await run([process.execPath, 'facts.js'], cwd, env);
   const dev = await run([process.execPath, 'serve.js'], cwd, { ...env, PROBE_DEV: '1' });
+  const devEarly = await run([process.execPath, 'serve.js'], cwd, { ...env, PROBE_DEV: '1', PROBE_EARLY: '1' });
   const build = await run([process.execPath, CLI, 'build'], cwd, env);
   const prod = await run([process.execPath, 'serve.js'], cwd, env);
-  return { variant, keep, root, cwd, note, facts, dev, build, prod };
+  const prodEarly = await run([process.execPath, 'serve.js'], cwd, { ...env, PROBE_EARLY: '1' });
+  return { variant, keep, root, cwd, note, facts, dev, devEarly, build, prod, prodEarly };
 }
 
 export async function probe(variant: Variant): Promise<void> {
   const extra: Record<string, unknown> = {};
-  if (variant === 'lower') {
+  if (variant === 'upper') {
     const root = app();
     const lower = root.toLowerCase();
     extra.lowerRealpath = realpathSync(lower);
@@ -194,7 +197,7 @@ export async function probe(variant: Variant): Promise<void> {
       extra.longError = String(e);
     }
   }
-  const letters = variant === 'subst' ? ['MN', 'OP'] : ['QR', 'ST'];
+  const letters = ['MN', 'OP'];
   const results = await Promise.all([scenario(variant, true, letters[0]!), scenario(variant, false, letters[1]!)]);
   console.log(`PROBE ${variant} ${JSON.stringify({ extra, results })}`);
 }
