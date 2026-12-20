@@ -325,7 +325,7 @@ export class RegistryCompiler {
    * in dev, where per-file HMR can't safely reuse a one-time whole-program shake, and any failure falls back to
    * unshaken disk reads rather than breaking the build.
    */
-  async prepareShake(appRoot = path.resolve('src')): Promise<void> {
+  async prepareShake(appRoot = path.join(this.core.cwd, 'src')): Promise<void> {
     const opt = this.optimize;
     const enabled = typeof opt === 'object' ? opt.enabled : !!opt;
     if (!enabled || this.development) {
@@ -346,7 +346,7 @@ export class RegistryCompiler {
       if (shaken.size === 0) {
         logger.warn(`svelte-shaker: no .svelte components found under ${appRoot}; nothing to shake`);
       }
-      const cwd = process.cwd();
+      const cwd = this.core.cwd;
       const exclude = typeof opt === 'object' ? (opt.exclude ?? []) : [];
       let excluded = 0;
       if (exclude.length > 0) {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { MochiSvelteShakerOptions } from '../types';
@@ -104,6 +104,29 @@ describe('RegistryCompiler.prepareShake', () => {
     expect(cache.has(app.child)).toBe(false);
     // The scan still covered Parent as a call site, so it remains cached.
     expect(cache.has(app.parent)).toBe(true);
+  });
+
+  test('shakes src/ and matches exclude globs against the cwd the registry was created in', async () => {
+    dir = mkdtempSync(path.join(tmpdir(), 'shake-cwd-'));
+    const app = writeFoldableApp();
+    const src = path.join(dir, 'src');
+    renameSync(app.dir, src);
+    const elsewhere = mkdtempSync(path.join(tmpdir(), 'shake-elsewhere-'));
+    const cwd = process.cwd();
+    let compiler: InstanceType<typeof RegistryCompiler>;
+    try {
+      process.chdir(dir);
+      compiler = makeCompiler({ enabled: true, exclude: ['src/Child.svelte'] });
+      // An embedding host, or a Windows `serve()`, can move the cwd before the first manifest miss shakes.
+      process.chdir(elsewhere);
+      await compiler.prepareShake();
+    } finally {
+      process.chdir(cwd);
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+
+    const cache = shakenSources(compiler);
+    expect([...cache.keys()].map((p) => path.relative(realpathSync(dir), realpathSync(p)))).toEqual([path.join('src', 'Parent.svelte')]);
   });
 
   test('logs a per-component before → after breakdown', async () => {
