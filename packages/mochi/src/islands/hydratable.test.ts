@@ -2,17 +2,17 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from '../compiler/ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 
 const FIXTURE_PAGE = path.join(import.meta.dir, '..', '__fixtures__', 'hydratable', 'Page.svelte');
 
 describe('hydratable round-trip', () => {
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
 
   beforeAll(async () => {
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-hydratable-test-'));
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
     await registry.compile(FIXTURE_PAGE);
   });
 

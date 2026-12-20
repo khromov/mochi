@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from '../compiler/ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { requestContext, type MochiRequestContext } from '../runtime/requestContext';
 import { HYDRATABLE_CONTEXT_KEY } from '../islands/isHydratable';
 
@@ -9,7 +9,7 @@ const COMPONENT_PATH = path.join(import.meta.dir, 'ViewTransitions.server.svelte
 
 describe('ViewTransitions', () => {
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
 
   // The component reads getRequestContext().locals for its once-per-page guard,
   // so every render must run inside a request context — the same ALS the
@@ -24,7 +24,7 @@ describe('ViewTransitions', () => {
     // Must live inside the package so bare `svelte/*` imports in the compiled
     // SSR output resolve against the framework's own node_modules.
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-vt-test-'));
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
     await registry.compile(COMPONENT_PATH);
   });
 

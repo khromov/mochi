@@ -10,7 +10,7 @@ import type { BunPlugin } from 'bun';
 import { relForDisplay, resolveArgsPath } from '../utils/index';
 
 // This file lives in `src/compiler/`, so climb one level for `src/` — same
-// convention as `SRC_DIR` in `ComponentRegistry.ts`.
+// convention as `SRC_DIR` in `RegistryCompiler.ts`.
 const SRC_DIR = path.resolve(import.meta.dir, '..');
 
 const SERVER_ONLY_MODULES = new Map<string, string>([

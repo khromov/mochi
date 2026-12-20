@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { getLocalImageAsset } from '../image/localAssetRegistry';
 
 const GLOBAL_LOCAL_ASSETS_KEY = '__mochi_local_image_assets__';
@@ -17,7 +17,7 @@ describe('local image import through the compiler', () => {
   let fixtureDir: string;
   let outDir: string;
   let pagePath: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
 
   beforeAll(async () => {
     fixtureDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-img-import-fix-'));
@@ -29,7 +29,7 @@ describe('local image import through the compiler', () => {
     pagePath = path.join(fixtureDir, 'Page.svelte');
     writeFileSync(pagePath, PAGE_SRC);
 
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
     await registry.compile(pagePath);
   });
 
@@ -51,7 +51,7 @@ describe('local image import through the compiler', () => {
   });
 
   test('round-trips through toManifest / fromManifest and repopulates the global registry', async () => {
-    const manifest = registry.toManifest();
+    const manifest = (await registry.compiler()).toManifest();
     expect(manifest.localImageAssets).toBeDefined();
     const keys = Object.keys(manifest.localImageAssets!);
     expect(keys.length).toBe(1);
@@ -66,7 +66,7 @@ describe('local image import through the compiler', () => {
     delete (globalThis as unknown as Record<string, unknown>)[GLOBAL_LOCAL_ASSETS_KEY];
     expect(getLocalImageAsset(url!)).toBeUndefined();
 
-    const restored = await ComponentRegistry.fromManifest(manifestPath, false);
+    const restored = await RegistryCore.fromManifest(manifestPath, false);
     const restoredAsset = restored.getLocalImageAssets().get(url!);
     expect(restoredAsset).toBeDefined();
     expect(restoredAsset!.width).toBe(48);

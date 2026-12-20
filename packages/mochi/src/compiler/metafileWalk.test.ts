@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { encodeSourcePath } from './manifestPaths';
 import { requestContext } from '../runtime/requestContext';
 import { MochiCookieJar } from '../runtime/cookies';
@@ -19,11 +19,11 @@ const FIXTURE_DEEP_CSS = path.join(FIXTURE_DIR, 'deep.css');
 
 describe('metafile walk — transitive attribution at depth 2', () => {
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
 
   beforeAll(async () => {
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-metafile-walk-'));
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
     await registry.compile(FIXTURE_PAGE);
   });
 
@@ -31,8 +31,8 @@ describe('metafile walk — transitive attribution at depth 2', () => {
     rmSync(outDir, { recursive: true, force: true });
   });
 
-  test('attributes a side-effect .css import reached two imports deep', () => {
-    const manifest = registry.toManifest();
+  test('attributes a side-effect .css import reached two imports deep', async () => {
+    const manifest = (await registry.compiler()).toManifest();
     const entryCss = manifest.entryImportedCss?.[encodeSourcePath(FIXTURE_PAGE)];
     expect(entryCss).toBeDefined();
     expect(entryCss).toContain(encodeSourcePath(FIXTURE_DEEP_CSS));

@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { requestContext } from '../runtime/requestContext';
 import { MochiCookieJar } from '../runtime/cookies';
 
@@ -13,11 +13,11 @@ const TYPE_SENTINEL = 'type-sentinel-from-server-module-c0ffee';
 
 describe('.server.ts imports', () => {
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
 
   beforeAll(async () => {
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-server-only-test-'));
-    registry = new ComponentRegistry({ development: false, outDir });
+    registry = new RegistryCore({ development: false, outDir });
     await registry.compile(FIXTURE_PAGE);
   });
 

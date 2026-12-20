@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 
 const outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-stats-order-'));
 
@@ -9,8 +9,8 @@ afterAll(() => {
   rmSync(outDir, { recursive: true, force: true });
 });
 
-test('toManifest orders stats outputs and their inputs and imports, without touching the live stats', () => {
-  const registry = new ComponentRegistry({ development: false, outDir });
+test('toManifest orders stats outputs and their inputs and imports, without touching the live stats', async () => {
+  const registry = new RegistryCore({ development: false, outDir });
   const live = {
     outputs: [
       { name: 'b.js', size: 1, inputs: [], imports: [] },
@@ -26,8 +26,8 @@ test('toManifest orders stats outputs and their inputs and imports, without touc
       },
     ],
   };
-  (registry as unknown as { clientStats: typeof live }).clientStats = live;
-  expect(registry.toManifest().stats).toEqual({
+  registry.state.clientStats = live;
+  expect((await registry.compiler()).toManifest().stats).toEqual({
     outputs: [
       {
         name: 'a.js',

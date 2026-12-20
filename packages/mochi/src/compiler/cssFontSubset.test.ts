@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
+import type { RegistryCompiler } from './RegistryCompiler';
 import { parseCss, type CssDocument } from './cssAst';
 import { logger } from '../utils/log';
 import { MochiCookieJar } from '../runtime/cookies';
@@ -34,7 +35,7 @@ function page(body: string, script: string): string {
   return `<script>\n${script}\n<` + `/script>\n\n${body}\n`;
 }
 
-async function render(registry: ComponentRegistry, pagePath: string) {
+async function render(registry: RegistryCore, pagePath: string) {
   const ctx = {
     requestId: 'test',
     request: new Request('http://localhost/'),
@@ -52,10 +53,11 @@ async function render(registry: ComponentRegistry, pagePath: string) {
 describe('CSS imports — font subsetting via import attributes', () => {
   let tmp: string;
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
+  let compiler: RegistryCompiler;
   const pages = { svelte: '', alike: '', script: '', closure: '', plain: '', mixed: '', invalid: '', otherAttributes: '' };
 
-  async function stylesheetUrl(from: ComponentRegistry, pagePath: string): Promise<string> {
+  async function stylesheetUrl(from: RegistryCore, pagePath: string): Promise<string> {
     const url = (await render(from, pagePath)).cssUrls.find((u) => u.includes('/import-css/'));
     expect(url).toBeDefined();
     return url!;
@@ -110,8 +112,9 @@ describe('CSS imports — font subsetting via import attributes', () => {
       `  import './caveat.css' with { subset: 'Hello', weight: '500' };\n  import data from './data.json' with { type: 'json', embed: 'true' };`,
     );
 
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
     await registry.compile(pages.svelte);
+    compiler = await registry.compiler();
   });
 
   afterAll(() => {
@@ -158,7 +161,7 @@ describe('CSS imports — font subsetting via import attributes', () => {
   });
 
   test('an unchanged request does not re-bundle', async () => {
-    const before = registry.toManifest().importedCssUrls!;
+    const before = compiler.toManifest().importedCssUrls!;
     // The URLs are content-hashed and so would survive a re-bundle; the subset log line is what a re-bundle adds.
     const info = spyOn(logger, 'info').mockImplementation(() => {});
     try {
@@ -167,7 +170,7 @@ describe('CSS imports — font subsetting via import attributes', () => {
     } finally {
       info.mockRestore();
     }
-    expect(registry.toManifest().importedCssUrls!).toEqual(before);
+    expect(compiler.toManifest().importedCssUrls!).toEqual(before);
   });
 
   test('editing the attribute in a module that holds nothing but the import recompiles its page', async () => {
@@ -177,7 +180,7 @@ describe('CSS imports — font subsetting via import attributes', () => {
     await registry.compile(host);
     const before = await stylesheetUrl(registry, host);
     writeFileSync(onlyFonts, `import './caveat.css' with { subset: 'After', weight: '500' };\n`);
-    expect((await registry.recompileChanged(onlyFonts)).pages).toEqual(new Set([host]));
+    expect((await compiler.recompileChanged(onlyFonts)).pages).toEqual(new Set([host]));
     expect(await stylesheetUrl(registry, host)).not.toBe(before);
   });
 
@@ -274,8 +277,8 @@ describe('CSS imports — font subsetting via import attributes', () => {
 
   test('after a manifest boot, compiling another page reuses a matching bundle and leaves the built pages their own', async () => {
     const manifestPath = path.join(outDir, 'manifest.json');
-    await Bun.write(manifestPath, JSON.stringify(registry.toManifest()));
-    const restored = await ComponentRegistry.fromManifest(manifestPath, false);
+    await Bun.write(manifestPath, JSON.stringify(compiler.toManifest()));
+    const restored = await RegistryCore.fromManifest(manifestPath, false);
     const built = await stylesheetUrl(restored, pages.svelte);
     const builtCss = restored.getClientFile(built);
 
@@ -295,24 +298,24 @@ describe('CSS imports — font subsetting via import attributes', () => {
     expect(restored.getClientFile(built)).toBe(builtCss!);
 
     // A dev boot from the same manifest can still re-bundle the subset after a .css edit.
-    const dev = await ComponentRegistry.fromManifest(manifestPath, true);
-    await dev.rebundleImportedCss();
+    const dev = await RegistryCore.fromManifest(manifestPath, true);
+    await (await dev.compiler()).rebundleImportedCss();
     expect(dev.getErrors()).toEqual([]);
     expect(dev.getClientFile(await stylesheetUrl(dev, pages.svelte))).toBe(builtCss!);
   });
 
   test('an app that subsets nothing builds no dev glyph check and records no subset state', async () => {
-    const plain = new ComponentRegistry({ development: true, outDir: path.join(tmp, 'out-plain') });
+    const plain = new RegistryCore({ development: true, outDir: path.join(tmp, 'out-plain') });
     await plain.compile(pages.plain);
-    expect(plain.fontSubsetCheckClientJs).toBe('');
-    expect(plain.toManifest().importedCssSubsets).toBeUndefined();
+    expect(plain.state.fontSubsetCheckClientJs).toBe('');
+    expect((await plain.compiler()).toManifest().importedCssSubsets).toBeUndefined();
     expect((await render(plain, pages.plain)).fontSubsetFaces).toBeUndefined();
     await plain.compile(pages.svelte);
-    expect(plain.fontSubsetCheckClientJs).toContain('font subset for');
+    expect(plain.state.fontSubsetCheckClientJs).toContain('font subset for');
   });
 
   test('several variants of one stylesheet bundle in a single batch', async () => {
-    const batch = new ComponentRegistry({ development: false, outDir: path.join(tmp, 'out-batch') });
+    const batch = new RegistryCore({ development: false, outDir: path.join(tmp, 'out-batch') });
     const entries = [pages.svelte, pages.script, pages.plain, pages.alike, pages.otherAttributes];
     await batch.compileAll(entries);
     expect(batch.getErrors()).toEqual([]);

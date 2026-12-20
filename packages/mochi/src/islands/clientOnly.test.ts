@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from '../compiler/ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { requestContext } from '../runtime/requestContext';
 import type { MochiRequestContext } from '../runtime/requestContext';
 import { MochiCookieJar } from '../runtime/cookies';
@@ -24,11 +24,11 @@ function makeCtx(): MochiRequestContext {
 
 describe('mochi:clientOnly rendering', () => {
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
 
   beforeAll(async () => {
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-client-only-'));
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
     await registry.compile(FIXTURE_PAGE);
   });
 
@@ -99,12 +99,12 @@ describe('mochi:clientOnly rendering', () => {
 
 describe('mochi:clientOnly nested inside a hydratable parent', () => {
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
   const NESTED_PAGE = path.join(import.meta.dir, '..', '__fixtures__', 'client-only', 'NestedPage.svelte');
 
   beforeAll(async () => {
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-client-only-nested-'));
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
     await registry.compile(NESTED_PAGE);
   });
 

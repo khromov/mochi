@@ -3,7 +3,7 @@
 // inline in the dev-server origin; HTML/SVG/anything else must download so a
 // malicious attachment can't execute script against the dev origin.
 import { afterEach, expect, test } from 'bun:test';
-import type { ComponentRegistry } from '../compiler/ComponentRegistry';
+import type { RegistryCore } from '../runtime/registryCore';
 import { clearDevOutbox, recordDevEmail } from '../email/devOutbox';
 import type { EmailRuntime } from '../email/config';
 import type { MochiApiConfig } from '../types';
@@ -25,7 +25,7 @@ afterEach(() => {
 });
 
 function attachmentHandler() {
-  const routes = buildEmailViewerRoutes({ assetPrefix: '/_mochi' } as unknown as ComponentRegistry);
+  const routes = buildEmailViewerRoutes({ assetPrefix: '/_mochi' } as unknown as RegistryCore);
   return (routes['/_mochi/email/attachment'] as MochiApiConfig).handler;
 }
 

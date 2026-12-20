@@ -2,22 +2,27 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
+import type { RegistryCompiler } from './RegistryCompiler';
+import type { CompiledComponent } from '../runtime/registryState';
 import { mochiEvents } from '../events';
 import type { HydratableComponent } from './svelteAstPreprocess';
 
-interface RegistryInternals {
-  compiledComponents: Map<
-    string,
-    {
-      module: { default: unknown };
-      cssComponents: Set<string>;
-      hydratables: HydratableComponent[];
-    }
-  >;
-  hydratableComponents: HydratableComponent[];
-  entryDeps: Map<string, Set<string>>;
+interface CompilerInternals {
   clientBundleCallCount: number;
+  buildClientBundle: () => Promise<void>;
+}
+
+function stubEntry(hydratables: HydratableComponent[]): CompiledComponent {
+  return {
+    module: { default: () => '' },
+    cssComponents: new Set(),
+    hydratables,
+    hydratablesByName: new Map(),
+    hydratablesByPath: new Map(),
+    islandPaths: new Set(),
+    ssrPath: '',
+  };
 }
 
 // Per-test seeded dep graph. Tests populate this before compiling, and the
@@ -33,36 +38,35 @@ const PAGE_B = path.resolve('/fake/PageB.svelte');
 
 describe('recompile* batches into one compileAll + one buildClientBundle per cycle', () => {
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
+  let compiler: RegistryCompiler;
   let bundleCalls: number;
   let compileAllCalls: number;
   let lastCompileAllArgs: string[];
 
-  beforeEach(() => {
+  beforeEach(async () => {
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-recompile-test-'));
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
+    compiler = await registry.compiler();
     bundleCalls = 0;
     compileAllCalls = 0;
     lastCompileAllArgs = [];
     seededDeps = new Map();
 
-    const internals = registry as unknown as RegistryInternals;
+    const internals = compiler as unknown as CompilerInternals;
+    const { state } = registry;
 
     // Stub the real Svelte SSR compileAll. Mirrors the contract: filter cached
     // entries unless forced, otherwise populate caches for each filename and
     // call buildClientBundle once if any hydratables were registered. Also
     // copies each entry's seededDeps into entryDeps so recompileChanged() can
     // walk dep graphs.
-    (
-      registry as unknown as {
-        compileAll: (filenames: string[], opts?: { force?: boolean }) => Promise<void>;
-      }
-    ).compileAll = async function (filenames: string[], opts: { force?: boolean } = {}): Promise<void> {
+    compiler.compileAll = async function (filenames: string[], opts: { force?: boolean } = {}): Promise<void> {
       compileAllCalls += 1;
       // Mirror the real compileAll(): every source key is resolved on the way
       // in, so a relative registration and its absolute form are one entry.
       const resolved = [...new Set(filenames.map((f) => path.resolve(f)))];
-      const todo = opts.force ? resolved : resolved.filter((f) => !internals.compiledComponents.has(f));
+      const todo = opts.force ? resolved : resolved.filter((f) => !state.compiledComponents.has(f));
       lastCompileAllArgs = todo;
       if (todo.length === 0) {
         return;
@@ -75,11 +79,7 @@ describe('recompile* batches into one compileAll + one buildClientBundle per cyc
           resolvedPath: filename,
           exportName: 'default',
         };
-        internals.compiledComponents.set(filename, {
-          module: { default: () => '' },
-          cssComponents: new Set(),
-          hydratables: [stub],
-        });
+        state.compiledComponents.set(filename, stubEntry([stub]));
         newHydratables.push(stub);
         const seeded = seededDeps.get(filename);
         // Mirror the real compileAll(): record the entry's own path in its
@@ -88,11 +88,11 @@ describe('recompile* batches into one compileAll + one buildClientBundle per cyc
         // recompileChanged() resolves its query, so resolve here too — otherwise
         // on Windows path.resolve('/fake/x') → 'C:\fake\x' never matches a raw
         // '/fake/x' seed.
-        internals.entryDeps.set(filename, new Set([path.resolve(filename), ...[...(seeded ?? [])].map((d) => path.resolve(d))]));
+        state.entryDeps.set(filename, new Set([path.resolve(filename), ...[...(seeded ?? [])].map((d) => path.resolve(d))]));
       }
-      internals.hydratableComponents.push(...newHydratables);
+      state.hydratableComponents.push(...newHydratables);
       if (newHydratables.length > 0) {
-        await (registry as unknown as { buildClientBundle: () => Promise<void> }).buildClientBundle();
+        await internals.buildClientBundle();
       }
     };
 
@@ -100,7 +100,7 @@ describe('recompile* batches into one compileAll + one buildClientBundle per cyc
     // seeds could never survive a real Bun.build, and the stub doubles as the
     // bundle-call counter. Bumps the counter the real method does and emits
     // the same event subscribers would see.
-    (registry as unknown as { buildClientBundle: () => Promise<void> }).buildClientBundle = async function (): Promise<void> {
+    internals.buildClientBundle = async function (): Promise<void> {
       bundleCalls += 1;
       internals.clientBundleCallCount += 1;
       mochiEvents.emit('client-bundle:complete', { entryCount: 0, outputBytes: 0, durationMs: 0 });
@@ -133,7 +133,7 @@ describe('recompile* batches into one compileAll + one buildClientBundle per cyc
     mochiEvents.on('client-bundle:complete', handler);
 
     try {
-      const summary = await registry.recompileAll();
+      const summary = await compiler.recompileAll();
       expect(summary.pages.size).toBe(2);
       expect(summary.clientBundleCount).toBe(1);
       expect(compileAllCalls).toBe(1); // one batched build, not N
@@ -152,7 +152,7 @@ describe('recompile* batches into one compileAll + one buildClientBundle per cyc
     };
     mochiEvents.on('client-bundle:complete', handler);
     try {
-      const summary = await registry.recompileAll();
+      const summary = await compiler.recompileAll();
       expect(summary.pages.size).toBe(0);
       expect(summary.clientBundleCount).toBe(0);
       expect(compileAllCalls).toBe(0); // nothing to rebuild → skip compileAll entirely
@@ -175,7 +175,7 @@ describe('recompile* batches into one compileAll + one buildClientBundle per cyc
     compileAllCalls = 0;
     lastCompileAllArgs = [];
 
-    const summary = await registry.recompileChanged(SHARED);
+    const summary = await compiler.recompileChanged(SHARED);
 
     expect(summary.pages.size).toBe(1); // only PageA depends on shared.ts
     expect(summary.clientBundleCount).toBe(1);
@@ -192,7 +192,7 @@ describe('recompile* batches into one compileAll + one buildClientBundle per cyc
     bundleCalls = 0;
     compileAllCalls = 0;
 
-    const summary = await registry.recompileChanged('/fake/unrelated.ts');
+    const summary = await compiler.recompileChanged('/fake/unrelated.ts');
 
     expect(summary.pages.size).toBe(0);
     expect(summary.clientBundleCount).toBe(0);
@@ -208,7 +208,7 @@ describe('recompile* batches into one compileAll + one buildClientBundle per cyc
     bundleCalls = 0;
     compileAllCalls = 0;
 
-    const summary = await registry.recompileChanged(PAGE_A);
+    const summary = await compiler.recompileChanged(PAGE_A);
 
     expect(summary.pages.size).toBe(1);
     expect(compileAllCalls).toBe(1);
@@ -229,24 +229,24 @@ describe('recompile* batches into one compileAll + one buildClientBundle per cyc
     seededDeps.set(ABS, new Set([DEP]));
     await registry.compileAll([REL]);
 
-    const internals = registry as unknown as RegistryInternals;
-    const beforeEntry = internals.compiledComponents.get(ABS);
-    const beforeSize = internals.compiledComponents.size;
+    const { state } = registry;
+    const beforeEntry = state.compiledComponents.get(ABS);
+    const beforeSize = state.compiledComponents.size;
     expect(beforeEntry).toBeDefined();
 
-    const summary = await registry.recompileChanged(DEP);
+    const summary = await compiler.recompileChanged(DEP);
 
     // Public contract: pages are absolute (matches __mochi_page_entry).
     expect(summary.pages).toEqual(new Set([ABS]));
 
     // Smoking gun #1: the entry was REPLACED, not left stale.
-    const afterEntry = internals.compiledComponents.get(ABS);
+    const afterEntry = state.compiledComponents.get(ABS);
     expect(afterEntry).toBeDefined();
     expect(afterEntry).not.toBe(beforeEntry);
 
     // Smoking gun #2: the relative registration produced no second entry.
-    expect(internals.compiledComponents.size).toBe(beforeSize);
-    expect(internals.compiledComponents.has(REL)).toBe(false);
+    expect(state.compiledComponents.size).toBe(beforeSize);
+    expect(state.compiledComponents.has(REL)).toBe(false);
   });
 
   // Race-window regression: pre-fix, recompileChanged deleted the cache entry
@@ -259,8 +259,8 @@ describe('recompile* batches into one compileAll + one buildClientBundle per cyc
     seededDeps.set(PAGE_A, new Set());
     await registry.compileAll([PAGE_A]);
 
-    const internals = registry as unknown as RegistryInternals;
-    const beforeEntry = internals.compiledComponents.get(PAGE_A);
+    const { state } = registry;
+    const beforeEntry = state.compiledComponents.get(PAGE_A);
     expect(beforeEntry).toBeDefined();
 
     // Replace the seeded compileAll stub with a gated version so we can
@@ -269,41 +269,33 @@ describe('recompile* batches into one compileAll + one buildClientBundle per cyc
     const gate = new Promise<void>((r) => {
       release = r;
     });
-    (
-      registry as unknown as {
-        compileAll: (filenames: string[], opts?: { force?: boolean }) => Promise<void>;
-      }
-    ).compileAll = async function (filenames: string[], opts: { force?: boolean } = {}): Promise<void> {
-      const todo = opts.force ? filenames : filenames.filter((f) => !internals.compiledComponents.has(f));
+    compiler.compileAll = async function (filenames: string[], opts: { force?: boolean } = {}): Promise<void> {
+      const todo = opts.force ? filenames : filenames.filter((f) => !state.compiledComponents.has(f));
       if (todo.length === 0) {
         return;
       }
       // Yield, hold mid-rebuild, then swap each entry.
       await gate;
       for (const filename of todo) {
-        internals.compiledComponents.set(filename, {
-          module: { default: () => '' },
-          cssComponents: new Set(),
-          hydratables: [],
-        });
+        state.compiledComponents.set(filename, stubEntry([]));
       }
     };
 
-    const rebuild = registry.recompileChanged(PAGE_A);
+    const rebuild = compiler.recompileChanged(PAGE_A);
     // Let recompileChanged enter the gated compileAll call.
     await Promise.resolve();
     await Promise.resolve();
 
     // Pre-fix this would be `undefined` (clearEntry already deleted it).
-    expect(internals.compiledComponents.get(PAGE_A)).toBeDefined();
+    expect(state.compiledComponents.get(PAGE_A)).toBeDefined();
     // And it should still be the original module — not yet swapped.
-    expect(internals.compiledComponents.get(PAGE_A)).toBe(beforeEntry);
+    expect(state.compiledComponents.get(PAGE_A)).toBe(beforeEntry);
 
     release();
     await rebuild;
 
     // Post-rebuild: entry replaced by the new module.
-    const afterEntry = internals.compiledComponents.get(PAGE_A);
+    const afterEntry = state.compiledComponents.get(PAGE_A);
     expect(afterEntry).toBeDefined();
     expect(afterEntry).not.toBe(beforeEntry);
   });
@@ -315,7 +307,8 @@ describe('recompile* batches into one compileAll + one buildClientBundle per cyc
 // trailing client bundle per cycle) stay tied to production behavior.
 describe('recompile* against the real compileAll', () => {
   let dir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
+  let compiler: RegistryCompiler;
   let compileStarts: string[];
   let bundleEvents: number;
   let pageDep: string;
@@ -329,9 +322,10 @@ describe('recompile* against the real compileAll', () => {
     bundleEvents += 1;
   };
 
-  beforeEach(() => {
+  beforeEach(async () => {
     dir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-recompile-real-'));
-    registry = new ComponentRegistry({ development: true, outDir: path.join(dir, '.mochi') });
+    registry = new RegistryCore({ development: true, outDir: path.join(dir, '.mochi') });
+    compiler = await registry.compiler();
     sharedTs = path.join(dir, 'shared.ts');
     pageDep = path.join(dir, 'PageDep.svelte');
     pageSolo = path.join(dir, 'PageSolo.svelte');
@@ -365,13 +359,13 @@ describe('recompile* against the real compileAll', () => {
     compileStarts = [];
     bundleEvents = 0;
 
-    const summary = await registry.recompileChanged(sharedTs);
+    const summary = await compiler.recompileChanged(sharedTs);
     expect(summary.pages).toEqual(new Set([pageDep])); // PageSolo's real dep graph excludes shared.ts
     expect(summary.clientBundleCount).toBe(1);
     expect(compileStarts).toEqual([pageDep]);
     expect(bundleEvents).toBe(1);
 
-    const noop = await registry.recompileChanged(path.join(dir, 'unrelated.ts'));
+    const noop = await compiler.recompileChanged(path.join(dir, 'unrelated.ts'));
     expect(noop.pages.size).toBe(0);
     expect(noop.clientBundleCount).toBe(0);
   });
@@ -386,7 +380,7 @@ describe('recompile* against the real compileAll', () => {
     expect(compileStarts).toEqual([]); // cached under the resolved key → filtered out
 
     // The entry's own resolved path is in its dep set, so entry-as-changed-path rebuilds it.
-    const summary = await registry.recompileChanged(pageSolo);
+    const summary = await compiler.recompileChanged(pageSolo);
     expect(summary.pages).toEqual(new Set([pageSolo]));
     expect(compileStarts).toEqual([pageSolo]);
   });

@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { buildDebugBarBundle } from './buildDebugBarBundle';
 import { buildInlineWebComponent } from './buildInlineWebComponent';
 import { resolveSvelteCompiler } from './svelteCompilerBackend';
@@ -17,7 +17,7 @@ let savedEnv: string | undefined;
 async function clientChunks(minifier: 'bun' | 'oxc'): Promise<[string, string][]> {
   const outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', `.mochi-minifier-structure-${minifier}-`));
   outDirs.push(outDir);
-  const registry = new ComponentRegistry({ development: false, debugBar: false, outDir, minifier });
+  const registry = new RegistryCore({ development: false, debugBar: false, outDir, minifier });
   await registry.compileAll([PAGE]);
   return [...registry.getClientFiles()].filter(([url]) => url.endsWith('.js')).map(([url, code]) => [path.basename(url), code]);
 }

@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { build } from './build';
-import { ComponentRegistry } from '../compiler/ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { Mochi } from '../Mochi';
 import type { MochiManifest } from '../types';
 
@@ -39,7 +39,7 @@ describe.if(linked)('an out-dir reached through a symlink', () => {
   });
 
   test('the registry pins the real path, so every writer and importer agrees on one spelling', () => {
-    expect(new ComponentRegistry({ outDir }).outDir).toBe(path.join(realpathSync(linkDir), 'out'));
+    expect(new RegistryCore({ outDir }).outDir).toBe(path.join(realpathSync(linkDir), 'out'));
   });
 
   describe('building into it', () => {

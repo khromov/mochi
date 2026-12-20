@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './compiler/ComponentRegistry';
+import { RegistryCore } from './runtime/registryCore';
 import { requestContext } from './runtime/requestContext';
 import { MochiCookieJar } from './runtime/cookies';
 
@@ -10,7 +10,7 @@ import { MochiCookieJar } from './runtime/cookies';
 // demos or the suite used `svelte/store` inside an island before this file.
 describe('legacy-mode island sharing a module-level svelte/store with its child', () => {
   let dir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
   let page: string;
 
   const render = () => {
@@ -68,7 +68,7 @@ export const label = derived(selected, ($s) => ($s ? \`picked:\${$s}\` : 'none')
     );
     page = path.join(dir, 'Page.svelte');
     writeFileSync(page, `<script lang="ts">\n  import Root from './Root.svelte';\n</script>\n\n<Root mochi:hydrate items={['a', 'b']} />\n`);
-    registry = new ComponentRegistry({ development: true, outDir: path.join(dir, '.mochi') });
+    registry = new RegistryCore({ development: true, outDir: path.join(dir, '.mochi') });
     await registry.compile(page);
   });
 

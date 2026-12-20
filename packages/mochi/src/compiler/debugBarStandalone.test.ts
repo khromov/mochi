@@ -1,18 +1,18 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 
 const FIXTURE_DIR = path.join(import.meta.dir, '..', '__fixtures__', 'debug-bar-bundles');
 const PAGE_A = path.join(FIXTURE_DIR, 'PageA.svelte');
 
 let outDir: string;
-let registry: ComponentRegistry;
+let registry: RegistryCore;
 
 describe('debug bar standalone bundle', () => {
   beforeAll(async () => {
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-debug-bar-standalone-'));
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
     await registry.compileAll([PAGE_A]);
   });
 
@@ -42,7 +42,8 @@ describe('debug bar standalone bundle', () => {
 
   test('survives a rebuild without rebuilding: same URL, still served', async () => {
     const urlBefore = registry.getDebugBarUrl();
-    await registry.recompileAll();
+    const compiler = await registry.compiler();
+    await compiler.recompileAll();
     expect(registry.getDebugBarUrl()).toBe(urlBefore!);
     expect(registry.getClientFile(urlBefore!)).toBeDefined();
   });
@@ -66,7 +67,7 @@ describe('debug bar disabled', () => {
   });
 
   test('no bundle is built or served', async () => {
-    const disabled = new ComponentRegistry({ development: true, outDir: disabledOutDir, debugBar: false });
+    const disabled = new RegistryCore({ development: true, outDir: disabledOutDir, debugBar: false });
     await disabled.compileAll([PAGE_A]);
     expect(disabled.getDebugBarUrl()).toBeNull();
     const files = [...disabled.getClientFiles().keys()];

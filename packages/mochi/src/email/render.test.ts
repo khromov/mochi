@@ -1,10 +1,10 @@
-// Renders a Svelte email template through the real ComponentRegistry (no
+// Renders a Svelte email template through the real RegistryCore (no
 // Mochi.serve — email rendering never needs a server) and asserts the
 // scoped CSS is inlined into style="" attributes with no client JS or <link>.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from '../compiler/ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { requestContext } from '../runtime/requestContext';
 import type { MochiRequestContext } from '../runtime/requestContext';
 import { MochiCookieJar } from '../runtime/cookies';
@@ -30,11 +30,11 @@ function makeCtx(): MochiRequestContext {
 
 describe('renderEmailComponent', () => {
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
 
   beforeAll(async () => {
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-email-render-'));
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
     await registry.compile(WELCOME);
     await registry.compile(WITH_SCRIPT);
     await registry.compile(USES_REQUEST_CONTEXT);
@@ -98,7 +98,7 @@ describe('renderEmailComponent', () => {
 // font extraction leaves in imported CSS have no origin to resolve against, so the faces go entirely.
 describe('renderEmailComponent — imported fonts', () => {
   let tmp: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
   let emailPath: string;
   const fontBytes = new Uint8Array(9_000);
   for (let i = 0; i < fontBytes.length; i++) {
@@ -119,7 +119,7 @@ describe('renderEmailComponent — imported fonts', () => {
     );
     emailPath = path.join(tmp, 'FontEmail.svelte');
     writeFileSync(emailPath, `<script>\n  import './fonts.css';\n<` + `/script>\n\n<h1>font email</h1>\n`);
-    registry = new ComponentRegistry({ development: true, outDir: path.join(tmp, 'out') });
+    registry = new RegistryCore({ development: true, outDir: path.join(tmp, 'out') });
     await registry.compile(emailPath);
   });
 

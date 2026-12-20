@@ -151,16 +151,14 @@ export class RegistryCore {
    * A compiled binary has none, so there `loadCompiler()` throws.
    */
   compiler(): Promise<RegistryCompiler> {
-    this.#compiler ??= loadCompiler()
-      .then(({ RegistryCompiler }) => RegistryCompiler.create(this))
-      .catch((err: unknown) => {
-        // Forgotten so the next miss retries rather than replaying one failure for the life of the process.
-        this.#compiler = undefined;
-        throw err;
-      });
+    // Async so a binary's synchronous `loadCompiler()` throw reaches callers as a rejection, like any other load failure.
+    this.#compiler ??= (async () => (await loadCompiler()).RegistryCompiler.create(this))().catch((err: unknown) => {
+      // Forgotten so the next miss retries rather than replaying one failure for the life of the process.
+      this.#compiler = undefined;
+      throw err;
+    });
     return this.#compiler;
   }
-
 
   getServerIslandPath(name: string): string | undefined {
     return this.state.serverIslandPaths.get(name);

@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry, formatCompileErrors, type MochiCompileError } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
+import { formatCompileErrors, type MochiCompileError } from './compileErrors';
 import { encodeSourcePath } from './manifestPaths';
 import { requestContext } from '../runtime/requestContext';
 import type { MochiRequestContext } from '../runtime/requestContext';
@@ -24,7 +25,7 @@ function makeCtx(): MochiRequestContext {
 describe('unresolved-island compile errors', () => {
   let fixtureDir: string;
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
   let pagePath: string;
 
   const BROKEN = '<h1>page</h1>\n<Unknown mochi:hydrate />\n';
@@ -32,7 +33,7 @@ describe('unresolved-island compile errors', () => {
   beforeAll(async () => {
     fixtureDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-unresolved-fixture-'));
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-unresolved-'));
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
     pagePath = path.join(fixtureDir, 'Page.svelte');
     writeFileSync(pagePath, BROKEN);
     await registry.compile(pagePath);
@@ -96,11 +97,11 @@ describe('named-export islands', () => {
   const BARREL = path.join(import.meta.dir, '..', '__fixtures__', 'named-island', 'Barrel.svelte');
   const islandKey = `Inner_${Bun.hash(`${encodeSourcePath(BARREL)}#Inner`).toString(36)}`;
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
 
   beforeAll(async () => {
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-named-island-'));
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
     await registry.compile(PAGE);
   });
 

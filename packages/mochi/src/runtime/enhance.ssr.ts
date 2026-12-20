@@ -1,7 +1,7 @@
 // Server-side stubs for the `enhance` Svelte attachment and `deserialize`
 // helper. The real implementations live in `enhance.client.ts` and are
 // substituted in the client bundle by the `mochi-framework` virtual module
-// (see `ComponentRegistry.ts`). Svelte never invokes attachments during SSR,
+// (see `RegistryCompiler.ts`). Svelte never invokes attachments during SSR,
 // so importing these symbols on the server is safe — only calls would throw.
 
 import type { Attachment } from 'svelte/attachments';

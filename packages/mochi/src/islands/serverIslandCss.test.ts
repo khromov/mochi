@@ -5,13 +5,13 @@
 // serverIslandEndpoint.test.ts for that wiring); this file asserts that
 // `cssUrls` actually collects a nested hydratable child's CSS.
 //
-// Driven through ComponentRegistry rather than Mochi.serve: `cssUrls` is
+// Driven through RegistryCore rather than Mochi.serve: `cssUrls` is
 // collected during SSR, so a single registry build exercises the real path
 // without booting a server.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from '../compiler/ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { requestContext } from '../runtime/requestContext';
 import type { MochiRequestContext } from '../runtime/requestContext';
 import { MochiCookieJar } from '../runtime/cookies';
@@ -35,11 +35,11 @@ function makeCtx(): MochiRequestContext {
 
 describe('server island CSS collection', () => {
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
 
   beforeAll(async () => {
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-island-css-'));
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
     await registry.compile(STYLED_SERVER);
     await registry.compile(ECHO);
   });

@@ -6,7 +6,7 @@
  *
  * Floor of 0.18.1: earlier releases strip unknown-namespace attributes, so every `mochi:*` directive vanished from the
  * shaken source — islands silently degraded to plain components (covered by a test in index.test.ts). Other regressions
- * still surface only as a shake abort, which the fallback in mochi-framework's ComponentRegistry swallows: the build
+ * still surface only as a shake abort, which the fallback in mochi-framework's RegistryCompiler swallows: the build
  * succeeds while every component quietly stops being slimmed. Verify a bump with a real `bun run build:site` and check
  * the "slimmed N of M" line. mochi-framework imports this package dynamically, so only production builds load it.
  */

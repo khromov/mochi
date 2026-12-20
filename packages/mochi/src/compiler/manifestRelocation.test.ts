@@ -220,9 +220,9 @@ describe('manifest relocation (build → move → boot)', () => {
     // The manifest and its artifacts always ship together, so `fromManifest()`
     // takes no out-dir argument — there is nothing a caller could desync. A
     // relative manifest path must land in the same place as an absolute one.
-    const { ComponentRegistry } = await import('./ComponentRegistry');
+    const { RegistryCore } = await import('../runtime/registryCore');
     const relativeManifestPath = path.relative(process.cwd(), path.join(outDir, 'manifest.json'));
-    const restored = await ComponentRegistry.fromManifest(relativeManifestPath, false);
+    const restored = await RegistryCore.fromManifest(relativeManifestPath, false);
     expect(restored.outDir).toBe(path.resolve(outDir));
     const [assetUrl] = Object.keys(manifest.localImageAssets!);
     const restoredAsset = restored.getLocalImageAssets().get(assetUrl!);
@@ -239,8 +239,8 @@ describe('manifest relocation (build → move → boot)', () => {
     const otherPath = path.join(outDir, `manifest-v${version}.json`);
     writeFileSync(otherPath, JSON.stringify(other));
 
-    const { ComponentRegistry } = await import('./ComponentRegistry');
-    await expect(ComponentRegistry.fromManifest(otherPath, false)).rejects.toThrow(`is version ${version}, but this mochi-framework runtime reads version 5`);
+    const { RegistryCore } = await import('../runtime/registryCore');
+    await expect(RegistryCore.fromManifest(otherPath, false)).rejects.toThrow(`is version ${version}, but this mochi-framework runtime reads version 5`);
   });
 });
 
@@ -249,17 +249,18 @@ describe('manifest relocation (build → move → boot)', () => {
 // keeps a chdir in between from making every artifact look like it escaped.
 describe('outDir is resolved once, at construction', () => {
   test('a chdir between setup and toManifest() does not escape the out-dir', async () => {
-    const { ComponentRegistry } = await import('./ComponentRegistry');
+    const { RegistryCore } = await import('../runtime/registryCore');
     const root = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-reloc-cwd-'));
     const cwd = process.cwd();
     try {
       mkdirSync(path.join(root, 'sub'), { recursive: true });
       process.chdir(root);
-      const registry = new ComponentRegistry({ development: false, outDir: './.mochi', assetPrefix: '/_mochi' });
-      registry.setServerIslandScript(path.resolve('./.mochi/server-island.js'), '');
+      const registry = new RegistryCore({ development: false, outDir: './.mochi', assetPrefix: '/_mochi' });
+      const compiler = await registry.compiler();
+      compiler.setServerIslandScript(path.resolve('./.mochi/server-island.js'), '');
 
       process.chdir(path.join(root, 'sub'));
-      expect(registry.toManifest().serverIslandScript).toBe('server-island.js');
+      expect(compiler.toManifest().serverIslandScript).toBe('server-island.js');
     } finally {
       process.chdir(cwd);
       rmSync(root, RM_OPTS);

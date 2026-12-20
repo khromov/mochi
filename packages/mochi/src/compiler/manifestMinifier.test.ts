@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import type { MochiManifest } from '../types';
 
 const PAGE_A = path.join(import.meta.dir, '..', '__fixtures__', 'debug-bar-bundles', 'PageA.svelte');
@@ -21,9 +21,9 @@ describe('manifest minifier', () => {
     savedEnv = process.env.MOCHI_MINIFIER;
     delete process.env.MOCHI_MINIFIER;
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-manifest-minifier-'));
-    const registry = new ComponentRegistry({ development: false, debugBar: false, outDir, minifier: 'oxc' });
+    const registry = new RegistryCore({ development: false, debugBar: false, outDir, minifier: 'oxc' });
     await registry.compileAll([PAGE_A]);
-    manifest = registry.toManifest();
+    manifest = (await registry.compiler()).toManifest();
   });
 
   afterAll(() => {
@@ -42,7 +42,7 @@ describe('manifest minifier', () => {
   test("a restored registry keeps the build's minifier over the serve process's own setting", async () => {
     process.env.MOCHI_MINIFIER = 'bun';
     try {
-      const restored = await ComponentRegistry.fromManifest(await writeManifest('manifest.json', manifest), false);
+      const restored = await RegistryCore.fromManifest(await writeManifest('manifest.json', manifest), false);
       expect(restored.minifier).toBe('oxc');
     } finally {
       delete process.env.MOCHI_MINIFIER;
@@ -51,6 +51,6 @@ describe('manifest minifier', () => {
 
   test('an unknown recorded minifier is rejected', async () => {
     const manifestPath = await writeManifest('manifest-bad.json', { ...manifest, minifier: 'terser' as never });
-    await expect(ComponentRegistry.fromManifest(manifestPath, false)).rejects.toThrow('Unknown minifier "terser"');
+    await expect(RegistryCore.fromManifest(manifestPath, false)).rejects.toThrow('Unknown minifier "terser"');
   });
 });

@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { logger } from '../utils/log';
 
 const FIXTURES = path.join(import.meta.dir, '..', '__fixtures__', 'ssr-only-island');
@@ -11,7 +11,7 @@ describe('.server.svelte inside islands', () => {
   const makeRegistry = () => {
     const outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-ssr-only-island-'));
     outDirs.push(outDir);
-    return new ComponentRegistry({ development: false, outDir });
+    return new RegistryCore({ development: false, outDir });
   };
   afterAll(() => {
     for (const dir of outDirs) {

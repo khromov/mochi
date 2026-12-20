@@ -32,15 +32,16 @@ mock.module('./svelteShaker', () => ({
   }),
 }));
 
-const { ComponentRegistry } = await import('./ComponentRegistry');
+const { RegistryCompiler } = await import('./RegistryCompiler');
+const { RegistryCore } = await import('../runtime/registryCore');
 
-/** Read the registry's private slimmed-source cache for assertions. */
-function shakenSources(registry: InstanceType<typeof ComponentRegistry>): Map<string, string> {
-  return (registry as unknown as { shakenSources: Map<string, string> }).shakenSources;
+/** Read the compiler's private slimmed-source cache for assertions. */
+function shakenSources(compiler: InstanceType<typeof RegistryCompiler>): Map<string, string> {
+  return (compiler as unknown as { shakenSources: Map<string, string> }).shakenSources;
 }
 
-function makeRegistry(opt: boolean | MochiSvelteShakerOptions): InstanceType<typeof ComponentRegistry> {
-  return new ComponentRegistry({ development: false, optimize: opt });
+function makeCompiler(opt: boolean | MochiSvelteShakerOptions): InstanceType<typeof RegistryCompiler> {
+  return new RegistryCompiler(new RegistryCore({ development: false, optimize: opt }));
 }
 
 /** A two-component app where `Child`'s `showBadge` prop never varies (foldable). */
@@ -64,7 +65,7 @@ function writeFoldableApp(): { dir: string; child: string; parent: string } {
   return { dir, child, parent };
 }
 
-describe('ComponentRegistry.prepareShake', () => {
+describe('RegistryCompiler.prepareShake', () => {
   let dir: string | undefined;
 
   afterEach(() => {
@@ -77,11 +78,11 @@ describe('ComponentRegistry.prepareShake', () => {
   test('slims a component and caches its source by absolute path', async () => {
     const app = writeFoldableApp();
     dir = app.dir;
-    const registry = makeRegistry(true);
+    const compiler = makeCompiler(true);
 
-    await registry.prepareShake(app.dir);
+    await compiler.prepareShake(app.dir);
 
-    const cache = shakenSources(registry);
+    const cache = shakenSources(compiler);
     // The whole-app scan covers every component, so both are cached...
     expect(cache.has(app.parent)).toBe(true);
     const slimmedChild = cache.get(app.child);
@@ -94,11 +95,11 @@ describe('ComponentRegistry.prepareShake', () => {
   test('exclude leaves the matched component out of the cache (compiles from disk)', async () => {
     const app = writeFoldableApp();
     dir = app.dir;
-    const registry = makeRegistry({ enabled: true, exclude: ['**/Child.svelte'] });
+    const compiler = makeCompiler({ enabled: true, exclude: ['**/Child.svelte'] });
 
-    await registry.prepareShake(app.dir);
+    await compiler.prepareShake(app.dir);
 
-    const cache = shakenSources(registry);
+    const cache = shakenSources(compiler);
     // Excluded → absent from the cache, so the onLoad handler falls back to disk.
     expect(cache.has(app.child)).toBe(false);
     // The scan still covered Parent as a call site, so it remains cached.
@@ -109,9 +110,9 @@ describe('ComponentRegistry.prepareShake', () => {
     const app = writeFoldableApp();
     dir = app.dir;
     const info = spyOn(logger, 'info');
-    const registry = makeRegistry({ enabled: true });
+    const compiler = makeCompiler({ enabled: true });
 
-    await registry.prepareShake(app.dir);
+    await compiler.prepareShake(app.dir);
 
     const lines = info.mock.calls.map((c) => String(c[0]));
     // One of the two scanned components changed, so the count distinguishes changed from scanned.
@@ -123,20 +124,20 @@ describe('ComponentRegistry.prepareShake', () => {
   test('enabled: false skips shaking even when options object is present', async () => {
     const app = writeFoldableApp();
     dir = app.dir;
-    const registry = makeRegistry({ enabled: false });
+    const compiler = makeCompiler({ enabled: false });
 
-    await registry.prepareShake(app.dir);
+    await compiler.prepareShake(app.dir);
 
-    expect(shakenSources(registry).size).toBe(0);
+    expect(shakenSources(compiler).size).toBe(0);
   });
 
   test('warns and stays empty when the source directory is missing', async () => {
     const warn = spyOn(logger, 'warn');
-    const registry = makeRegistry(true);
+    const compiler = makeCompiler(true);
 
-    await registry.prepareShake(path.join(tmpdir(), 'shake-does-not-exist-xyz'));
+    await compiler.prepareShake(path.join(tmpdir(), 'shake-does-not-exist-xyz'));
 
-    expect(shakenSources(registry).size).toBe(0);
+    expect(shakenSources(compiler).size).toBe(0);
     expect(warn.mock.calls.some((c) => String(c[0]).includes('no source directory'))).toBe(true);
     warn.mockRestore();
   });
@@ -144,11 +145,11 @@ describe('ComponentRegistry.prepareShake', () => {
   test('warns when the directory has no .svelte components', async () => {
     dir = mkdtempSync(path.join(tmpdir(), 'shake-reg-empty-'));
     const warn = spyOn(logger, 'warn');
-    const registry = makeRegistry(true);
+    const compiler = makeCompiler(true);
 
-    await registry.prepareShake(dir);
+    await compiler.prepareShake(dir);
 
-    expect(shakenSources(registry).size).toBe(0);
+    expect(shakenSources(compiler).size).toBe(0);
     expect(warn.mock.calls.some((c) => String(c[0]).includes('no .svelte components'))).toBe(true);
     warn.mockRestore();
   });

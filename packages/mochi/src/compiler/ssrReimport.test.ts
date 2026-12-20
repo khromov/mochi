@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { requestContext } from '../runtime/requestContext';
 import { MochiCookieJar } from '../runtime/cookies';
 
@@ -16,7 +16,7 @@ import { MochiCookieJar } from '../runtime/cookies';
 describe('SSR re-import picks up source edits without a restart', () => {
   let dir: string;
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
   let component: string;
 
   const render = (file: string): Promise<string> => {
@@ -37,7 +37,7 @@ describe('SSR re-import picks up source edits without a restart', () => {
   beforeEach(() => {
     dir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-reimport-test-'));
     outDir = path.join(dir, '.mochi');
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
     component = path.join(dir, 'Comp.svelte');
   });
 
@@ -64,7 +64,7 @@ describe('SSR re-import picks up source edits without a restart', () => {
     expect(await render(component)).toContain('ALPHA');
 
     writeFileSync(component, '<div>BRAVO</div>');
-    await registry.recompileChanged(component);
+    await (await registry.compiler()).recompileChanged(component);
 
     const after = await render(component);
     expect(after).toContain('BRAVO');

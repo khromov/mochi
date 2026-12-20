@@ -1,14 +1,14 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { oxcOutputTag, resetOxcMinifyCache, resolveOxcMinify } from './jsMinifier';
 import { logicalName, moduleShape } from '../__fixtures__/minifier-structure/moduleShape';
 
 const FIXTURE_DIR = path.join(import.meta.dir, '..', '__fixtures__', 'debug-bar-bundles');
 const PAGE_A = path.join(FIXTURE_DIR, 'PageA.svelte');
 
-function islandJs(registry: ComponentRegistry): [string, string][] {
+function islandJs(registry: RegistryCore): [string, string][] {
   return [...registry.getClientFiles().entries()].filter(([url]) => url.endsWith('.js') && url !== registry.getDebugBarUrl());
 }
 
@@ -18,8 +18,8 @@ function totalBytes(files: [string, string][]): number {
 
 let bunOutDir: string;
 let oxcOutDir: string;
-let bunRegistry: ComponentRegistry;
-let oxcRegistry: ComponentRegistry;
+let bunRegistry: RegistryCore;
+let oxcRegistry: RegistryCore;
 
 let savedEnv: string | undefined;
 
@@ -32,8 +32,8 @@ describe('minifier option', () => {
     delete process.env.MOCHI_MINIFIER;
     bunOutDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-minifier-bun-'));
     oxcOutDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-minifier-oxc-'));
-    bunRegistry = new ComponentRegistry({ development: false, debugBar: false, outDir: bunOutDir });
-    oxcRegistry = new ComponentRegistry({ development: false, debugBar: false, outDir: oxcOutDir, minifier: 'oxc' });
+    bunRegistry = new RegistryCore({ development: false, debugBar: false, outDir: bunOutDir });
+    oxcRegistry = new RegistryCore({ development: false, debugBar: false, outDir: oxcOutDir, minifier: 'oxc' });
     await bunRegistry.compileAll([PAGE_A]);
     await oxcRegistry.compileAll([PAGE_A]);
   });
@@ -47,13 +47,13 @@ describe('minifier option', () => {
   });
 
   test("defaults to 'bun'", () => {
-    expect(new ComponentRegistry().minifier).toBe('bun');
+    expect(new RegistryCore().minifier).toBe('bun');
     expect(bunRegistry.minifier).toBe('bun');
   });
 
   test('each chunk keeps its imports and exports', () => {
     // Only the logical name survives across modes; shared `chunk-*` files have none, so they compare as a multiset.
-    const shapes = (r: ComponentRegistry) =>
+    const shapes = (r: RegistryCore) =>
       islandJs(r)
         .map(([url, code]) => `${logicalName(url)} ${JSON.stringify(moduleShape(url, code))}`)
         .sort();
@@ -78,7 +78,7 @@ describe('minifier option', () => {
     await resolveOxcMinify(() => Promise.resolve({ module: { minify }, version: '999.0.0' }));
     const outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-minifier-oxc-next-'));
     try {
-      const upgraded = new ComponentRegistry({ development: false, debugBar: false, outDir, minifier: 'oxc' });
+      const upgraded = new RegistryCore({ development: false, debugBar: false, outDir, minifier: 'oxc' });
       await upgraded.compileAll([PAGE_A]);
       const before = new Set(islandJs(oxcRegistry).map(([url]) => url));
       const after = islandJs(upgraded).map(([url]) => url);

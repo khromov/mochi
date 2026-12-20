@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
-import { ComponentRegistry, type ComponentRegistryOptions } from './ComponentRegistry';
+import { RegistryCompiler } from './RegistryCompiler';
+import { RegistryCore, type RegistryOptions } from '../runtime/registryCore';
 import type { BarrelMetafile } from './barrelDetect';
 import { logger } from '../utils/log';
 
@@ -17,12 +18,12 @@ function metafile(bytes = 100 * 1024): BarrelMetafile {
   };
 }
 
-function makeRegistry(opts: ComponentRegistryOptions = {}): ComponentRegistry {
-  return new ComponentRegistry({ development: false, ...opts });
+function makeCompiler(opts: RegistryOptions = {}): RegistryCompiler {
+  return new RegistryCompiler(new RegistryCore({ development: false, ...opts }));
 }
 
-function detect(registry: ComponentRegistry, mf: BarrelMetafile): void {
-  registry['warnOnBarrelImports'](mf);
+function detect(compiler: RegistryCompiler, mf: BarrelMetafile): void {
+  compiler['warnOnBarrelImports'](mf);
 }
 
 const warnSpy = spyOn(logger, 'warn').mockImplementation(() => {});
@@ -33,39 +34,39 @@ afterEach(() => {
 
 describe('warnOnBarrelImports', () => {
   test('a live server logs immediately, once per package, and flush stays a no-op', () => {
-    const registry = makeRegistry();
-    detect(registry, metafile());
-    detect(registry, metafile());
+    const compiler = makeCompiler();
+    detect(compiler, metafile());
+    detect(compiler, metafile());
     expect(warnSpy).toHaveBeenCalledTimes(1);
     expect(String(warnSpy.mock.calls[0]![0])).toContain('somebarrel');
 
     // Nothing was buffered, so the build-only flush must not double-report.
-    registry.flushBarrelWarnings();
+    compiler.flushBarrelWarnings();
     expect(warnSpy).toHaveBeenCalledTimes(1);
   });
 
-  test('a buffering (build-mode) registry stays silent until flush, then emits one grouped summary', () => {
-    const registry = makeRegistry({ bufferBarrelWarnings: true });
-    detect(registry, metafile());
+  test('a buffering (build-mode) compiler stays silent until flush, then emits one grouped summary', () => {
+    const compiler = makeCompiler({ bufferBarrelWarnings: true });
+    detect(compiler, metafile());
     expect(warnSpy).not.toHaveBeenCalled();
 
-    registry.flushBarrelWarnings();
+    compiler.flushBarrelWarnings();
     expect(warnSpy).toHaveBeenCalledTimes(1);
     expect(String(warnSpy.mock.calls[0]![0])).toContain('1 heavy barrel import');
 
-    registry.flushBarrelWarnings();
+    compiler.flushBarrelWarnings();
     expect(warnSpy).toHaveBeenCalledTimes(1);
   });
 
   test('barrelWarnings: false disables detection entirely', () => {
-    const registry = makeRegistry({ barrelWarnings: false });
-    detect(registry, metafile());
+    const compiler = makeCompiler({ barrelWarnings: false });
+    detect(compiler, metafile());
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
   test('an explicit minBytes: 0 is honored instead of falling back to the 50 KB default', () => {
-    const registry = makeRegistry({ barrelWarnings: { minBytes: 0 } });
-    detect(registry, metafile(1024));
+    const compiler = makeCompiler({ barrelWarnings: { minBytes: 0 } });
+    detect(compiler, metafile(1024));
     expect(warnSpy).toHaveBeenCalledTimes(1);
   });
 });

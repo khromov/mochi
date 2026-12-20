@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
+import type { RegistryCompiler } from './RegistryCompiler';
 import { encodeSourcePath } from './manifestPaths';
 
 const FIXTURE_DIR = path.join(import.meta.dir, '..', '__fixtures__', 'css-imports');
@@ -12,12 +13,14 @@ const FIXTURE_BAD_CSS_PAGE = path.join(FIXTURE_DIR, 'BadCssPage.svelte');
 
 describe('CSS imports — happy path', () => {
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
+  let compiler: RegistryCompiler;
 
   beforeAll(async () => {
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-css-import-test-'));
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
     await registry.compile(FIXTURE_PAGE);
+    compiler = await registry.compiler();
   });
 
   afterAll(() => {
@@ -27,14 +30,14 @@ describe('CSS imports — happy path', () => {
   test('strips the CSS import from the SSR JS bundle', () => {
     // SSR outputs are hashed, so resolve the on-disk path via the manifest
     // rather than reconstructing it from the source basename.
-    const ssrModulePath = registry.toManifest().components[encodeSourcePath(FIXTURE_PAGE)]!.ssrModule;
+    const ssrModulePath = compiler.toManifest().components[encodeSourcePath(FIXTURE_PAGE)]!.ssrModule;
     const ssrSource = readFileSync(path.resolve(outDir, ssrModulePath), 'utf8');
     expect(ssrSource).not.toContain('color: red');
     expect(ssrSource).not.toContain('styles.css');
   });
 
   test('records the CSS path in entryImportedCss for the page', () => {
-    const manifest = registry.toManifest();
+    const manifest = compiler.toManifest();
     const entryCss = manifest.entryImportedCss?.[encodeSourcePath(FIXTURE_PAGE)];
     expect(entryCss).toBeDefined();
     expect(entryCss).toContain(encodeSourcePath(FIXTURE_CSS));
@@ -83,12 +86,12 @@ describe('CSS imports — happy path', () => {
   // Also the idempotence check for the source-path codec: a manifest that
   // survives encode → decode → encode unchanged proves the two halves agree.
   test('manifest round-trip preserves importedCssUrls and entryImportedCss', async () => {
-    const manifest = registry.toManifest();
+    const manifest = compiler.toManifest();
     const json = JSON.parse(JSON.stringify(manifest));
     const manifestPath = path.join(outDir, 'manifest.json');
     await Bun.write(manifestPath, JSON.stringify(json));
-    const restored = await ComponentRegistry.fromManifest(manifestPath, false);
-    const restoredManifest = restored.toManifest();
+    const restored = await RegistryCore.fromManifest(manifestPath, false);
+    const restoredManifest = (await restored.compiler()).toManifest();
     expect(restoredManifest.importedCssUrls).toEqual(manifest.importedCssUrls);
     expect(restoredManifest.entryImportedCss).toEqual(manifest.entryImportedCss);
   });
@@ -96,12 +99,12 @@ describe('CSS imports — happy path', () => {
 
 describe('CSS imports — variable-font format() preservation', () => {
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
   const FIXTURE_FONT_PAGE = path.join(FIXTURE_DIR, 'FontPage.svelte');
 
   beforeAll(async () => {
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-css-import-font-'));
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
     await registry.compile(FIXTURE_FONT_PAGE);
   });
 
@@ -127,11 +130,11 @@ describe('CSS imports — variable-font format() preservation', () => {
 
 describe('CSS imports — error path', () => {
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
 
   beforeAll(() => {
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-css-import-err-'));
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
   });
 
   afterAll(() => {

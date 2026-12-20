@@ -3,7 +3,8 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
+import type { RegistryCompiler } from './RegistryCompiler';
 import { requestContext, type MochiRequestContext } from '../runtime/requestContext';
 import { MochiCookieJar } from '../runtime/cookies';
 
@@ -26,7 +27,8 @@ const names = (urls: string[]) => urls.map((u) => path.basename(u).split('-')[0]
 describe('rendered-only CSS links survive HMR recompiles', () => {
   let root: string;
   let src: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
+  let compiler: RegistryCompiler;
   let page: string;
 
   const render = async () => names((await requestContext.run(makeCtx(), () => registry.renderComponent(page, { variant: 'a' }))).cssUrls);
@@ -57,8 +59,9 @@ describe('rendered-only CSS links survive HMR recompiles', () => {
         '<Widget mochi:clientOnly />',
       ].join('\n'),
     );
-    registry = new ComponentRegistry({ development: true, outDir: path.join(root, '.mochi') });
+    registry = new RegistryCore({ development: true, outDir: path.join(root, '.mochi') });
     await registry.compile(page);
+    compiler = await registry.compiler();
   });
 
   afterAll(() => {
@@ -74,7 +77,7 @@ describe('rendered-only CSS links survive HMR recompiles', () => {
 
   test('a component that gains :global rules is linked again after its rebuild', async () => {
     writeFileSync(path.join(src, 'Never.svelte'), `<p data-never>never</p>\n\n<style>\n  :global(html) {\n    scroll-behavior: smooth;\n  }\n</style>\n`);
-    const { pages } = await registry.recompileChanged(path.join(src, 'Never.svelte'));
+    const { pages } = await compiler.recompileChanged(path.join(src, 'Never.svelte'));
     expect(pages.has(page)).toBe(true);
     expect(await render()).toContain('Never');
   });
@@ -84,17 +87,17 @@ describe('rendered-only CSS links survive HMR recompiles', () => {
     const original = await Bun.file(sibling).text();
     writeFileSync(sibling, `${original}\n{#if true}<p>unclosed`);
     writeFileSync(path.join(src, 'Global.svelte'), `<p data-global>global</p>\n\n<style>\n  [data-global] {\n    margin: 0;\n  }\n</style>\n`);
-    await registry.recompileChanged(path.join(src, 'Global.svelte'));
+    await compiler.recompileChanged(path.join(src, 'Global.svelte'));
     // The old Global module never reports its render, so it stays linked until a build actually swaps it out.
     expect(await render()).toContain('Global');
     writeFileSync(sibling, original);
-    await registry.recompileChanged(sibling);
+    await compiler.recompileChanged(sibling);
     expect(await render()).not.toContain('Global');
   });
 
   test('a child dropped from an island leaves the island links after the rebuild', async () => {
     writeFileSync(path.join(src, 'Toggle.svelte'), `<button data-toggle>toggle</button>\n\n<style>\n  [data-toggle] {\n    color: darkgreen;\n  }\n</style>\n`);
-    await registry.recompileChanged(path.join(src, 'Toggle.svelte'));
+    await compiler.recompileChanged(path.join(src, 'Toggle.svelte'));
     const css = await render();
     expect(css).toContain('Toggle');
     expect(css).not.toContain('Hidden');
