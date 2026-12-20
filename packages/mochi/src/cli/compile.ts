@@ -336,7 +336,7 @@ export async function compile(options: MochiCompileOptions): Promise<MochiCompil
   // Written beside the entry too, for inspection; the build reads the in-memory copy.
   await Bun.write(path.join(outDir, 'standalone-app.js'), embeddedAppSource);
   const swapped: Record<string, string> = { [embeddedAppModule]: embeddedAppSource };
-  const cssInlineWasm = resolveOrNull('@css-inline/css-inline-wasm/index_bg.wasm', frameworkSrc);
+  const cssInlineWasm = options.exclude?.includes('email') ? null : resolveOrNull('@css-inline/css-inline-wasm/index_bg.wasm', frameworkSrc);
   if (cssInlineWasm) {
     // Copied into the out-dir: a workspace hoists the package above the project, where `--aot` can't open an embedded file.
     const copy = path.join(outDir, 'email', 'css-inline.wasm');
@@ -382,8 +382,14 @@ export async function compile(options: MochiCompileOptions): Promise<MochiCompil
     },
     throw: false,
   });
-  if (!result.success) {
-    throw new Error(`[mochi:compile] Bun failed to compile ${relForDisplay(entryFile)}:\n${result.logs.map((l) => `  ${describeLog(l)}`).join('\n')}`);
+  // `--aot` only warns about an import it can't resolve, and the binary it builds then dies at boot.
+  const unresolved = aot ? result.logs.filter((l) => l.message.includes('Could not resolve')) : [];
+  if (!result.success || unresolved.length > 0) {
+    const logs = result.success ? unresolved : result.logs;
+    if (result.success) {
+      rmSync(outfile, { force: true });
+    }
+    throw new Error(`[mochi:compile] Bun failed to compile ${relForDisplay(entryFile)}:\n${logs.map((l) => `  ${describeLog(l)}`).join('\n')}`);
   }
   for (const log of result.logs) {
     logger.warn(describeLog(log));
