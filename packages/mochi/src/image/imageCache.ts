@@ -168,7 +168,9 @@ class LazyFileStorage implements Storage {
     } catch (error) {
       if (!this.warned) {
         this.warned = true;
-        logger.warn(`Image cache directory ${relForDisplay(this.options.directory)} is not writable, so images are served uncached: ${error instanceof Error ? error.message : String(error)}`);
+        logger.warn(
+          `Image cache directory ${relForDisplay(this.options.directory)} is not writable, so images are served uncached: ${error instanceof Error ? error.message : String(error)}`,
+        );
       }
       // A directory that exists but rejects the write still surfaces as `cache:error` through the cache.
       if (this.inner) {
