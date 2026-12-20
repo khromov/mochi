@@ -1,4 +1,3 @@
-
 /**
  * Lazy doors into the compile-time half of the framework. `mochi-framework build --compile` defines the global
  * `MOCHI_STANDALONE` as `true`, so each guarded `import()` below is dead code the bundler drops, and the binary carries

@@ -1,6 +1,17 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import path from 'node:path';
-import { appPath, embeddedEtag, embeddedFileResponse, embeddedPublicFiles, embeddedShellPath, isEmbeddedFile, registerStandaloneBuild, runHealthcheck, setEmbeddedApp, type StandaloneBuild } from './standalone';
+import {
+  appPath,
+  embeddedEtag,
+  embeddedFileResponse,
+  embeddedPublicFiles,
+  embeddedShellPath,
+  isEmbeddedFile,
+  registerStandaloneBuild,
+  runHealthcheck,
+  setEmbeddedApp,
+  type StandaloneBuild,
+} from './standalone';
 
 const BYTES = new Uint8Array(Array.from({ length: 100 }, (_, i) => i));
 const file = new Blob([BYTES], { type: 'application/octet-stream' });

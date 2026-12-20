@@ -15,10 +15,7 @@ beforeAll(() => {
     writeFileSync(path.join(root, 'src', `${name}.css`), `.${name} { color: red; }\n`);
   }
   writeFileSync(path.join(root, 'src', 'Child.svelte'), `<script>\n  import './b.css';\n</script>\n\n<p>child</p>\n`);
-  writeFileSync(
-    path.join(root, 'src', 'Page.svelte'),
-    `<script>\n  import './a.css';\n  import Child from './Child.svelte';\n  import './c.css';\n</script>\n\n<Child />\n`,
-  );
+  writeFileSync(path.join(root, 'src', 'Page.svelte'), `<script>\n  import './a.css';\n  import Child from './Child.svelte';\n  import './c.css';\n</script>\n\n<Child />\n`);
 });
 
 afterAll(() => {
