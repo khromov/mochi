@@ -317,6 +317,7 @@ async function main() {
     routes,
     markdown: serveOptions?.markdown,
     svelteCompiler: serveOptions?.svelteCompiler,
+    svelteConfigPath: serveOptions?.svelteConfigPath,
     optimize: serveOptions && 'optimize' in serveOptions ? serveOptions.optimize : undefined,
     minifier: resolveMinifierOrExit(serveOptions?.minifier),
     barrelWarnings: serveOptions?.barrelWarnings,
