@@ -127,7 +127,12 @@ export function binaryRoot(windows: boolean): string {
 export function sourcePath(p: string): string {
   const abs = path.resolve(p);
   const root = binaryRoot(process.platform === 'win32');
-  return state.current && abs.startsWith(root + path.sep) ? path.resolve(path.relative(root, abs)) : abs;
+  if (!state.current || !abs.startsWith(root + path.sep)) {
+    return abs;
+  }
+  const rel = path.relative(root, abs);
+  // `--aot` mounts a module from another Windows drive at `B:\~BUN\root\C:\…`, and the manifest keys it at that path.
+  return path.isAbsolute(rel) ? abs : path.resolve(rel);
 }
 
 /** The project-relative path of a file the binary embeds for the app, or `null` for any other path. */

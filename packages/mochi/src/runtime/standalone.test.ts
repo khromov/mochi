@@ -183,6 +183,12 @@ describe('embedded build lookups', () => {
     expect(sourcePath('src/Home.svelte')).toBe(path.resolve('src', 'Home.svelte'));
   });
 
+  test.skipIf(process.platform !== 'win32')('sourcePath keeps the path --aot gives a module from another Windows drive', () => {
+    registerStandaloneBuild(build());
+    const otherDrive = 'B:\\~BUN\\root\\C:\\mochi\\src\\templates\\DefaultError.svelte';
+    expect(sourcePath(otherDrive)).toBe(otherDrive);
+  });
+
   test('embeddedShellPath finds the shell however the entry spells it', () => {
     expect(embeddedShellPath()).toBeNull();
     setEmbeddedApp(APP);
