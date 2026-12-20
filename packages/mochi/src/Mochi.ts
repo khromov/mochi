@@ -8,7 +8,7 @@ import { formatCompileErrors } from './compiler/compileErrors';
 import { MINIFIER_ENV_VAR, resolveJsMinifier } from './compiler/jsMinifierOption';
 import { resolveOutDir } from './compiler/resolveOutDir';
 import { loadCompiler, loadDevWatcher, loadInlineScriptBuilder, loadSvelteConfigModule } from './runtime/compilerLoader';
-import { getStandaloneBuild, appPath, embeddedAppKey, embeddedShellPath, sourcePath } from './runtime/standalone';
+import { getStandaloneBuild, appPath, embeddedAppKey, embeddedFileResponse, embeddedShellPath, sourcePath } from './runtime/standalone';
 import { buildClientStatsRoutes, CLIENT_STATS_COMPONENT } from './dev/clientStatsRoutes';
 import { buildEmailViewerRoutes, EMAIL_VIEWER_COMPONENT } from './dev/emailViewerRoutes';
 import {
@@ -1623,8 +1623,8 @@ export class Mochi {
                 if (req.method === 'HEAD') {
                   return finish(new Response(null, { status: 200, headers: { 'Content-Type': type, 'Content-Length': String(file.size) } }));
                 }
-                // No validators or ranges, as from disk; `inline` stops Bun naming an untyped download after the embedded file.
-                return finish(new Response(file, { headers: { 'Content-Type': type, ...(type === 'application/octet-stream' ? { 'Content-Disposition': 'inline' } : {}) } }));
+                // Ranges but no validator, as Bun serves the file from disk.
+                return finish(embeddedFileResponse(req, file, { 'Content-Type': type }));
               }
               const resolvedPath = sourcePath(filePath);
               let realPath: string;

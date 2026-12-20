@@ -194,9 +194,11 @@ function exerciseBinary(mode: CompileMode): void {
       const res = await fetch(`${running.base}/note-file`);
       expect(res.status).toBe(200);
       expect(await res.text()).toBe('Embedded note\n');
-      // As from disk, Mochi.file sends no validator and ignores Range.
+      // As from disk, Mochi.file sends no validator but answers a range.
       expect(res.headers.get('etag')).toBeNull();
-      expect((await fetch(`${running.base}/note-file`, { headers: { Range: 'bytes=0-3' } })).status).toBe(200);
+      const range = await fetch(`${running.base}/note-file`, { headers: { Range: 'bytes=0-3' } });
+      expect(range.status).toBe(206);
+      expect(await range.text()).toBe('Embe');
     });
 
     test('Mochi.file serves an embedded file through a path joined onto appPath()', async () => {
@@ -248,6 +250,8 @@ const PARITY_REQUESTS: ParityRequest[] = [
   { path: '/meta-worker' },
   { path: '/note-text' },
   { path: '/note-file', revalidate: true },
+  { path: '/note-file', name: '/note-file range', headers: { range: 'bytes=0-3' } },
+  { path: '/note-file', name: '/note-file unsatisfiable range', headers: { range: 'bytes=999-' } },
   { path: '/note-file-joined' },
   { path: '/app-path-joins' },
   { path: '/env' },
