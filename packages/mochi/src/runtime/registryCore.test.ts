@@ -152,6 +152,26 @@ describe('RegistryCore', () => {
     expect((await configured.renderComponent('./src/Styled.svelte')).body).toContain('class="styled mochi-custom-hash"');
   });
 
+  test('a manifest miss whose svelte.config.js fails to load compiles with default settings and says so once', async () => {
+    const broken = path.join(root, 'broken.svelte.config.js');
+    writeFileSync(broken, "import 'mochi-dev-only-preprocessor';\nexport default { compilerOptions: { cssHash: () => 'never-applied' } };\n");
+    const error = spyOn(logger, 'error');
+    try {
+      const registry = await RegistryCore.fromManifest(manifestPath, false, { svelteConfigPath: broken });
+      await Promise.all([registry.compile('./src/Late.svelte'), registry.compile('./src/Styled.svelte')]);
+      expect((await registry.renderComponent('./src/Styled.svelte')).body).not.toContain('never-applied');
+      const logged = error.mock.calls.map(([message]) => String(message)).filter((m) => m.includes('broken.svelte.config.js'));
+      expect(logged).toHaveLength(1);
+      expect(logged[0]).toContain('mochi-dev-only-preprocessor');
+    } finally {
+      error.mockRestore();
+    }
+
+    // Only a manifest miss falls back; a registry that compiles everything still refuses a config it can't load.
+    const compiling = new RegistryCore({ development: false, outDir: path.join(root, '.mochi-broken-config'), svelteConfigPath: broken });
+    await expect(compiling.compile('./src/Late.svelte')).rejects.toThrow('mochi-dev-only-preprocessor');
+  });
+
   test('a manifest miss compiles with the configured compiler backend', async () => {
     resetSvelteCompilerCache();
     const info = spyOn(logger, 'info');

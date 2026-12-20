@@ -926,7 +926,7 @@ function warnManifestMiss(missing: string[]): void {
       `\nCommon causes: an email template outside \`${EMAIL_TEMPLATE_DIR}/\` (the build walks that directory, since nothing imports a template from a route — move it there), ` +
       `or another component rendered outside a route, which the build cannot discover. ` +
       `Otherwise, \`mochi-framework build\` and the server must run from the same working directory (the project root), and both must use the same mochi-framework version. ` +
-      `Until it's fixed, this build needs its Svelte sources and the compiler at runtime. ` +
+      `Until it's fixed, this build needs at runtime its Svelte sources, the compiler, and its svelte.config.js with every package that config imports. ` +
       `If none of the above apply, this is a Mochi bug — please report it with a reproduction.`,
   );
 }

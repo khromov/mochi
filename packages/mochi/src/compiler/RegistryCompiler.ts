@@ -278,8 +278,20 @@ export class RegistryCompiler {
   /** What `RegistryCore.compiler()` builds: the same pipeline for `build`, the dev server and a manifest miss. */
   static async create(core: RegistryCore): Promise<RegistryCompiler> {
     const compiler = new RegistryCompiler(core);
-    if (core.options.svelteConfig === undefined && core.options.svelteConfigPath !== undefined) {
-      compiler.svelteConfig = await loadSvelteConfig(core.options.svelteConfigPath);
+    const configPath = core.options.svelteConfigPath;
+    if (core.options.svelteConfig === undefined && configPath !== undefined) {
+      try {
+        compiler.svelteConfig = await loadSvelteConfig(configPath);
+      } catch (err) {
+        // A config that imports dev-only packages must not take a manifest boot down with it, as it didn't before misses read the config.
+        if (!core.loadedFromManifest || core.development) {
+          throw err;
+        }
+        logger.error(
+          `Could not load ${relForDisplay(configPath)} (${err instanceof Error ? err.message : String(err)}), so components missing from the prebuilt manifest compile with Mochi's default Svelte settings and may not match the build. ` +
+            `Install the config's imports in production, or rebuild so the manifest covers every component.`,
+        );
+      }
     }
     // The shake must run before the first compile; it is a no-op in dev or with `optimize` off.
     await compiler.prepareShake();
