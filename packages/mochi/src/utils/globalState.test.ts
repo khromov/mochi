@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from 'bun:test';
-import { pinGlobal } from './globalState';
+import { peekGlobal, pinGlobal, unpinGlobal } from './globalState';
 
 const KEY = '__mochi_global_state_test__';
+const STORE = '__mochi_pins__';
 const slot = globalThis as unknown as Record<string, unknown>;
 const originalProto = Object.getPrototypeOf(globalThis);
 
@@ -12,18 +13,25 @@ function exposeNamedElement(name: string, element: object): void {
 
 afterEach(() => {
   Object.setPrototypeOf(globalThis, originalProto);
-  delete slot[KEY];
+  unpinGlobal(KEY);
 });
 
-test('an element exposed by DOM named access does not stand in for the pinned value', () => {
-  const element = { tagName: 'P' };
-  exposeNamedElement(KEY, element);
-  expect(slot[KEY]).toBe(element);
+test('an element exposed by DOM named access does not stand in for the pin store', () => {
+  const saved = slot[STORE];
+  delete slot[STORE];
+  try {
+    const element = { tagName: 'P' };
+    exposeNamedElement(STORE, element);
+    expect(slot[STORE]).toBe(element);
 
-  const pool = pinGlobal(KEY, () => new Set<string>());
+    const pool = pinGlobal(KEY, () => new Set<string>());
 
-  expect(pool).toBeInstanceOf(Set);
-  expect(pinGlobal(KEY, () => new Set<string>())).toBe(pool);
+    expect(pool).toBeInstanceOf(Set);
+    expect(pinGlobal(KEY, () => new Set<string>())).toBe(pool);
+    expect(Object.hasOwn(globalThis, STORE)).toBe(true);
+  } finally {
+    slot[STORE] = saved;
+  }
 });
 
 test('the factory runs once and later calls reuse its value', () => {
@@ -33,10 +41,18 @@ test('the factory runs once and later calls reuse its value', () => {
 
   expect(second).toBe(first);
   expect(runs).toBe(1);
+  expect(peekGlobal(KEY)).toBe(first);
 });
 
-test('a nullish own value is replaced', () => {
-  slot[KEY] = undefined;
+test('a nullish value is replaced', () => {
+  pinGlobal<string | undefined>(KEY, () => undefined);
 
   expect(pinGlobal(KEY, () => 'fresh')).toBe('fresh');
+});
+
+test('pins share one literal-keyed store rather than one global per key', () => {
+  pinGlobal(KEY, () => 1);
+
+  expect(slot[KEY]).toBeUndefined();
+  expect((slot[STORE] as Record<string, unknown>)[KEY]).toBe(1);
 });

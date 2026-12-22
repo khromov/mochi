@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
+
 // A reconnecting tab needs to know whether anything happened while it was gone. The boot id catches a dev-server
 // restart, but the watcher also broadcasts `reload` without restarting the process on a `.svelte` edit, which a
 // disconnected tab would miss — so every reload bumps a counter, scoped like the signal itself, and the greeting
 // carries the count for the reconnecting tab's entry.
 
-const BOOT_ID = crypto.randomUUID();
+const BOOT_ID = randomUUID();
 
 // Reloads that went to every tab (unscoped rebuild failures) — they count
 // toward every entry's generation.

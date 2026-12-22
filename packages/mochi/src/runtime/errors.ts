@@ -1,4 +1,4 @@
-import type { ComponentRegistry, RenderResult } from '../compiler/ComponentRegistry';
+import type { RegistryCore, RenderResult } from '../runtime/registryCore';
 import type { HandleError, MochiErrorInfo, MochiEvent, MochiResolveOptions } from './hooks';
 import { applyResolveOptions } from './hooks';
 import { logger } from '../utils/log';
@@ -13,7 +13,7 @@ export const DEFAULT_ERROR_PAGE_PATH = Bun.fileURLToPath(new URL('../templates/D
 export interface ErrorResponderDeps {
   handleError: HandleError | undefined;
   development: boolean;
-  registry: ComponentRegistry;
+  registry: RegistryCore;
   errorPagePath: string;
   renderShell: (result: RenderResult) => string;
   cookieDefaults: CookieSerializeOptions;

@@ -1,5 +1,5 @@
 import type { Server } from 'bun';
-import type { ComponentRegistry, RenderResult } from '../compiler/ComponentRegistry';
+import type { RegistryCore, RenderResult } from '../runtime/registryCore';
 import { mintCaptcha } from '../captcha/captcha';
 import { requestContext, type MochiRequestContext } from '../runtime/requestContext';
 import { finalizeCookieHeaders, type MochiCookieJar } from '../runtime/cookies';
@@ -35,7 +35,7 @@ const BLOCKED_MESSAGE = 'Browser verification required';
 
 export function createProtectionRuntime(deps: {
   options: ResolvedProtectionOptions;
-  registry: ComponentRegistry;
+  registry: RegistryCore;
   renderShell: (result: RenderResult) => string;
   assetPrefix: string;
   newRequestId: (req: Request) => string;

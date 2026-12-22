@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach } from 'bun:test';
+import { unpinGlobal } from '../utils/globalState';
 import {
   registerDeferredIsland,
   unregisterDeferredIsland,
@@ -26,10 +27,9 @@ function stub(ok = true): ReloadableIsland & { reloads: number; busy: boolean } 
 }
 
 beforeEach(() => {
-  const g = globalThis as unknown as Record<string, unknown>;
   // Pinned too, so a previous test's subscriber would otherwise still hear this one.
-  delete g.__mochi_deferred_islands__;
-  delete g.__mochi_deferred_island_listeners__;
+  unpinGlobal('__mochi_deferred_islands__');
+  unpinGlobal('__mochi_deferred_island_listeners__');
 });
 
 describe('deferInvalidation', () => {

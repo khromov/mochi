@@ -2,12 +2,13 @@ import type { Server, ServerWebSocket } from 'bun';
 import { checkEnvironment } from './cli/checkEnvironment';
 import { existsSync, rmSync, mkdirSync } from 'fs';
 import path from 'node:path';
-import { ComponentRegistry, formatCompileErrors } from './compiler/ComponentRegistry';
-import type { RenderResult } from './compiler/ComponentRegistry';
-import { loadSvelteConfig } from './compiler/svelteConfig';
-import { MINIFIER_ENV_VAR, resolveJsMinifier } from './compiler/jsMinifier';
+import { RegistryCore, type RenderResult } from './runtime/registryCore';
+import type { ComponentRegistry } from './compiler/ComponentRegistry';
+import { formatCompileErrors } from './compiler/compileErrors';
+import { MINIFIER_ENV_VAR, resolveJsMinifier } from './compiler/jsMinifierOption';
 import { resolveOutDir } from './compiler/resolveOutDir';
-import { buildInlineWebComponent } from './compiler/buildInlineWebComponent';
+import { loadCompiler, loadDevWatcher, loadInlineScriptBuilder, loadSvelteConfigModule } from './runtime/compilerLoader';
+import { getStandaloneBuild, appPath, embeddedAppKey, embeddedFileResponse, embeddedShellPath, sourcePath } from './runtime/standalone';
 import { buildClientStatsRoutes, CLIENT_STATS_COMPONENT } from './dev/clientStatsRoutes';
 import { buildEmailViewerRoutes, EMAIL_VIEWER_COMPONENT } from './dev/emailViewerRoutes';
 import {
@@ -102,6 +103,7 @@ import {
   CRON_JITTER_MS,
 } from './queue';
 import { pinGlobal } from './utils/globalState';
+import { excludedFeatureError } from './utils/excludedFeature';
 import { isValidStorage } from './migrations/storage';
 import { sqlTargetFor } from './utils/sqlClient';
 import { runStartupMigrations } from './migrations/startup';
@@ -121,7 +123,6 @@ import { releaseAppCacheStorages } from './cache/app-storage';
 import { startImageCacheSweeper } from './image/sweeper';
 import { getEmailRuntime, closeEmailTransport } from './email/config';
 import { onDevEmailRecorded } from './email/devOutbox';
-import { sendEmail } from './email/mailer';
 import type { MochiEmailMessage, MochiEmailResult } from './email/types';
 import { initMochiConfig } from './mochiConfig';
 import { escapeControlChars, logger, setLogLevel, DEFAULT_LOG_LEVEL, type LogLevel } from './utils/log';
@@ -136,8 +137,7 @@ import { resolvePublicFiles, registerPublicRoutes, isExcludedDotPath } from './r
 import { installMemoryPressureHandler, removeMemoryPressureHandler } from './runtime/memoryPressure';
 import { registerStaticDirRoutes, resolveStaticDirs } from './runtime/staticDirs';
 import { createCronJob, cronSignature, type MochiCronHandler, type MochiCronJob, type MochiCronOptions } from './cron';
-import { startDevWatcher } from './dev/devWatcher';
-import { rangesByFamily } from './compiler/fontImportAttributes';
+import { rangesByFamily } from './compiler/fontRanges';
 import { buildPageCacheAdminRoutes, PAGE_CACHE_ADMIN_COMPONENT } from './dev/pageCacheAdminRoutes';
 import { liveReloadGreeting } from './dev/liveReloadGeneration';
 import { createProtectionRuntime } from './protection/gate';
@@ -146,15 +146,16 @@ import { mintClearanceToken } from './protection/clearance';
 import { verifyCaptcha } from './captcha/captcha';
 import { closeCaptchaRuntime, getCaptchaRuntime } from './captcha/config';
 
-const DEFAULT_HTML_SHELL = await Bun.file(new URL('./templates/default-shell.html', import.meta.url)).text();
+import defaultShellText from './templates/default-shell.html' with { type: 'text' };
+import { version as mochiVersion } from '../package.json' with { type: 'json' };
 
-let mochiVersionPromise: Promise<string | null> | undefined;
-function readMochiVersion(): Promise<string | null> {
-  return (mochiVersionPromise ??= Bun.file(path.join(import.meta.dir, '..', 'package.json'))
-    .json()
-    .then((pkg) => (pkg as { version: string }).version)
-    .catch(() => null));
-}
+// Compile-time defines from `mochi-framework build --compile` (see runtime/compilerLoader.ts); undeclared everywhere else.
+declare const MOCHI_STANDALONE: true | undefined;
+declare const MOCHI_EXCLUDE_EMAIL: true | undefined;
+declare const MOCHI_EXCLUDE_QUEUES: true | undefined;
+
+// Imported as text so the bundler inlines it: a compiled binary has no framework files on disk to read.
+const DEFAULT_HTML_SHELL = defaultShellText as unknown as string;
 
 type ShellSlot = 'head' | 'css' | 'body' | 'script';
 type ShellPart = { text: string } | { slot: ShellSlot };
@@ -330,8 +331,13 @@ export class Mochi {
    * `component` rendered to HTML with its scoped CSS inlined. Callable from any server-side code — route actions,
    * API handlers, or queue jobs.
    */
-  static email(message: MochiEmailMessage): Promise<MochiEmailResult> {
-    return sendEmail(message);
+  static async email(message: MochiEmailMessage): Promise<MochiEmailResult> {
+    // Loaded on first send, so `--exclude email` drops nodemailer and the CSS inliner from a compiled binary.
+    if (typeof MOCHI_EXCLUDE_EMAIL === 'undefined') {
+      const mailer = await import('./email/mailer');
+      return mailer.sendEmail(message);
+    }
+    throw excludedFeatureError('email', 'Mochi.email()');
   }
 
   /**
@@ -339,7 +345,7 @@ export class Mochi {
    * wrapper, live-reload tail, asset prefix) once at startup, leaving each request to concatenate only the dynamic parts.
    */
   private static createShellRenderer(
-    registry: ComponentRegistry,
+    registry: RegistryCore,
     config: {
       serverIslandClientJs: string;
       liveReloadClientJs: string;
@@ -536,15 +542,24 @@ export class Mochi {
     }
     // Independent of queue.storage: cron always runs on its own bun-boss instance, with the same default.
     const cronStorage = resolveCronStorage(options);
+    if (typeof MOCHI_EXCLUDE_EMAIL !== 'undefined' && options.email !== undefined) {
+      throw excludedFeatureError('email', 'Mochi.serve({ email })');
+    }
+    if (typeof MOCHI_EXCLUDE_QUEUES !== 'undefined' && (declaredQueues.length > 0 || declaredCron.length > 0)) {
+      throw excludedFeatureError('queues', 'Mochi.serve({ queue, cron })');
+    }
 
     // Same fail-fast rule: an unmountable prefix rejects here rather than 404ing at runtime.
     const staticDirMounts = options.staticDirs ? resolveStaticDirs(options.staticDirs, normalizeAssetPrefix(options.assetPrefix)) : [];
 
     const { svelteVersion } = await checkEnvironment();
-    const mochiVersion = await readMochiVersion();
 
     // Same value `isDev` seeded from, so top-level reads — which already ran — agree by construction.
     const development = options.development ?? SEEDED_IS_DEV;
+    const standalone = getStandaloneBuild();
+    if (standalone && development) {
+      throw new Error('Mochi.serve(): development mode compiles components on the fly, and a compiled binary has no Svelte compiler. Run the app with `bun` for development.');
+    }
     // Published before initExtensions so an extension's `mochi:init` hook reads the resolved mode rather than the env
     // seed, and before setLogLevel so a configured `logger.level` can't swallow the env-mismatch warning.
     setDevelopment(development, { warnOnEnvMismatch: true });
@@ -588,7 +603,7 @@ export class Mochi {
     const publicDir = options.publicDir ?? './public';
     // Only a file-based shell can be watched/re-read; an inline-string shell
     // has no source file, and the built-in default is bundled, not a runtime file.
-    const shellPath = options.htmlShell?.endsWith('.html') ? path.resolve(options.htmlShell) : undefined;
+    const shellPath = options.htmlShell?.endsWith('.html') ? (embeddedShellPath() ?? appPath(options.htmlShell)) : undefined;
     const watchPaths = Array.from(new Set(['src', 'public', ...(shellPath ? [shellPath] : []), ...(options.additionalWatchPaths ?? [])]));
 
     const emitError = (kind: MochiErrorKind, requestId: string, req: Request, url: URL, status: number, err: unknown, actionName?: string): void => {
@@ -635,27 +650,21 @@ export class Mochi {
 
     // In production, load prebuilt assets from manifest if available
     const manifestPath = options.manifest ?? `${outDir}/manifest.json`;
-    let registry: ComponentRegistry;
-    if (!development && existsSync(manifestPath)) {
+    let registry: RegistryCore;
+    // The dev watcher needs the compiling subclass; production keeps the runtime half until a manifest miss loads it.
+    let devRegistry: ComponentRegistry | undefined;
+    if (standalone) {
+      registry = await RegistryCore.fromStandalone(standalone, { fonts: options.fonts });
+    } else if (!development && existsSync(manifestPath)) {
       logger.info(`Loading prebuilt manifest from ${relForDisplay(manifestPath)}`);
       // The registry takes its outDir from the manifest's own directory, so an explicit `manifest` pointing elsewhere
       // relocates on-demand island compiles along with it.
-      registry = await ComponentRegistry.fromManifest(manifestPath, development, { fonts: options.fonts });
-      if (options.assetPrefix !== undefined && options.assetPrefix !== registry.assetPrefix) {
-        logger.warn(
-          `assetPrefix in Mochi.serve() (${JSON.stringify(options.assetPrefix)}) differs from the manifest (${JSON.stringify(registry.assetPrefix)}). Using the manifest value — URLs are baked in at build time.`,
-        );
-      }
-      // Only an explicit setting can disagree: `--minifier` never reaches the server, so an unset one is the normal case.
-      const minifierSet = options.minifier !== undefined || !!process.env[MINIFIER_ENV_VAR];
-      if (minifierSet && minifier !== registry.minifier) {
-        logger.warn(
-          `minifier ${JSON.stringify(minifier)} from Mochi.serve() or ${MINIFIER_ENV_VAR} differs from the manifest (${JSON.stringify(registry.minifier)}). Using the manifest value — the client bundle was minified at build time.`,
-        );
-      }
+      registry = await RegistryCore.fromManifest(manifestPath, development, { fonts: options.fonts });
     } else {
+      const { ComponentRegistry } = await loadCompiler();
+      const { loadSvelteConfig } = await loadSvelteConfigModule();
       const svelteConfig = await loadSvelteConfig(options.svelteConfigPath);
-      registry = new ComponentRegistry({
+      const compiling = new ComponentRegistry({
         development,
         debugBar: options.debugBar,
         outDir,
@@ -670,8 +679,9 @@ export class Mochi {
       });
       // No-op in dev or when the option is off; production-without-manifest
       // compiles at startup, so the shake must run before the first compile.
-      await registry.prepareShake();
+      await compiling.prepareShake();
       if (development) {
+        devRegistry = compiling;
         // outDir is the dev-only dir (.mochi/dev). Wipe it whole each startup so
         // stale entry-hmr / import-css / compiled chunks can't leak across restarts.
         rmSync(outDir, { recursive: true, force: true });
@@ -686,6 +696,21 @@ export class Mochi {
             `This is an unsupported configuration and is not recommended: components compile at startup ` +
             `and server islands compile on the first request, making cold starts and initial responses ` +
             `much slower. Run \`mochi-framework build\` before \`start\` to precompile and bake the manifest.`,
+        );
+      }
+      registry = compiling;
+    }
+    if (registry.loadedFromManifest) {
+      if (options.assetPrefix !== undefined && options.assetPrefix !== registry.assetPrefix) {
+        logger.warn(
+          `assetPrefix in Mochi.serve() (${JSON.stringify(options.assetPrefix)}) differs from the manifest (${JSON.stringify(registry.assetPrefix)}). Using the manifest value — URLs are baked in at build time.`,
+        );
+      }
+      // Only an explicit setting can disagree: `--minifier` never reaches the server, so an unset one is the normal case.
+      const minifierSet = options.minifier !== undefined || !!process.env[MINIFIER_ENV_VAR];
+      if (minifierSet && minifier !== registry.minifier) {
+        logger.warn(
+          `minifier ${JSON.stringify(minifier)} from Mochi.serve() or ${MINIFIER_ENV_VAR} differs from the manifest (${JSON.stringify(registry.minifier)}). Using the manifest value — the client bundle was minified at build time.`,
         );
       }
     }
@@ -775,8 +800,9 @@ export class Mochi {
 
     // Prod-with-manifest restores this from disk (baked by `build()`); otherwise
     // build it on demand. LiveReload is dev-only, so it's never prebuilt.
-    const serverIslandClientJs = registry.serverIslandClientJs ?? (await buildInlineWebComponent('./web-components/ServerIsland.ts', registry.minifier));
-    const liveReloadClientJs = liveReloadEnabled ? await buildInlineWebComponent('./web-components/LiveReload.ts', registry.minifier) : '';
+    const serverIslandClientJs =
+      registry.serverIslandClientJs ?? (await (await loadInlineScriptBuilder()).buildInlineWebComponent('./web-components/ServerIsland.ts', registry.minifier));
+    const liveReloadClientJs = liveReloadEnabled ? await (await loadInlineScriptBuilder()).buildInlineWebComponent('./web-components/LiveReload.ts', registry.minifier) : '';
 
     // Precompute request-invariant shell fragments once; `getTemplate` reads the
     // live `shellTemplate` so dev shell edits (reloadShell) are picked up.
@@ -1624,7 +1650,22 @@ export class Mochi {
               // Route params are URL-decoded and may contain `../`, so the resolved path is confined to the app root.
               // `realpath` resolves symlinks first, closing the in-root-symlink-points-out escape, and proves the file
               // exists (ENOENT → 404); containment goes through `path.relative`, which handles separators and canonical casing.
-              const resolvedPath = path.resolve(filePath);
+              const embeddedPath = path.resolve(filePath);
+              const embeddedKey = embeddedAppKey(embeddedPath);
+              if (embeddedKey !== null) {
+                if (embeddedKey.startsWith('../') || isExcludedDotPath(embeddedKey)) {
+                  emitError('file', requestId, req, url, 404, new Error(`Refusing to serve embedded path: ${filePath}`));
+                  return finish(new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }));
+                }
+                const file = Bun.file(appPath(embeddedKey));
+                const type = Bun.file(embeddedKey).type;
+                if (req.method === 'HEAD') {
+                  return finish(new Response(null, { status: 200, headers: { 'Content-Type': type, 'Content-Length': String(file.size) } }));
+                }
+                // Ranges but no validator, as Bun serves the file from disk.
+                return finish(embeddedFileResponse(req, file, { 'Content-Type': type }));
+              }
+              const resolvedPath = sourcePath(filePath);
               let realPath: string;
               try {
                 realPath = await realpath(resolvedPath);
@@ -2052,7 +2093,7 @@ export class Mochi {
           return applyResolveOptions(new Response(assetContent, { headers }), resolveOpts);
         }
         if (diskAsset !== undefined) {
-          return applyResolveOptions(await serveDiskAsset(diskAsset, development), resolveOpts);
+          return applyResolveOptions(await serveDiskAsset(req, diskAsset, development), resolveOpts);
         }
         if (userFetch) {
           // Assets never reach here, so only user-fetch fallbacks are gated — the interstitial's own JS/CSS stays loadable.
@@ -2185,6 +2226,8 @@ export class Mochi {
     const server = Bun.serve({
       ...bunOptions,
       ...(bunPassthrough as Record<string, unknown> | undefined),
+      // A literal `false` lets `bun compile --trim` drop the bundler Bun's development server would need.
+      ...(typeof MOCHI_STANDALONE !== 'undefined' ? { development: false } : {}),
       routes: bunRoutes,
       fetch: composedFetch,
       ...(websocketOption ? { websocket: websocketOption } : {}),
@@ -2337,10 +2380,11 @@ export class Mochi {
       })();
     }
 
-    if (development) {
+    if (devRegistry) {
+      const { startDevWatcher } = await loadDevWatcher();
       await startDevWatcher({
         initialCronSignature: cronSignature(declaredCron),
-        registry,
+        registry: devRegistry,
         server,
         options,
         liveReloadClients,

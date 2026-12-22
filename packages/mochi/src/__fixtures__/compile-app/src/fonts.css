@@ -1,0 +1,5 @@
+@font-face {
+  font-family: 'Fixture Mono';
+  font-weight: 400;
+  src: url('./assets/mono.woff2') format('woff2');
+}

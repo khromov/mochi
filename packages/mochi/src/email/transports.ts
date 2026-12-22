@@ -89,11 +89,9 @@ class SmtpTransport implements EmailTransport {
   private async buildTransporter(): Promise<NodemailerTransporter> {
     let nodemailer: NodemailerModule;
     try {
-      // Consumers type-check this file, since mochi publishes source, and a *literal* `import('nodemailer')` would make
-      // their tsc/svelte-check resolve nodemailer's types (TS7016 wherever they're absent). An indirect specifier keeps the runtime
-      // import intact while opting this line out of static module-type resolution.
-      const nodemailerSpecifier = 'nodemailer';
-      nodemailer = (await import(nodemailerSpecifier)) as unknown as NodemailerModule;
+      // `require` keeps consumers' tsc from resolving nodemailer's types (TS7016 where @types/nodemailer is absent), while
+      // its literal specifier still lets the bundler include nodemailer in a compiled binary.
+      nodemailer = require('nodemailer') as NodemailerModule;
     } catch (err) {
       throw new EmailError(
         "Failed to load 'nodemailer' for the SMTP transport. It ships as a dependency of mochi-framework, so this usually means dependencies weren't installed correctly — try reinstalling (`bun install`).",

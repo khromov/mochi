@@ -3,6 +3,8 @@ import { mkdtempSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { SKILL_TARGETS } from './updateSkill';
+import { assertExcludedFeaturesUnused, validateBuildFlags } from './compileFeatures';
+import type { MochiServeOptions } from '../types';
 
 const CLI = path.join(import.meta.dir, 'cli.ts');
 
@@ -11,7 +13,11 @@ function freshCwd() {
 }
 
 async function runCli(...args: string[]) {
-  const proc = Bun.spawn([process.execPath, CLI, ...args], { stdout: 'pipe', stderr: 'pipe' });
+  return runCliIn(process.cwd(), ...args);
+}
+
+async function runCliIn(cwd: string, ...args: string[]) {
+  const proc = Bun.spawn([process.execPath, CLI, ...args], { cwd, stdout: 'pipe', stderr: 'pipe' });
   const [exitCode, stdout, stderr] = await Promise.all([proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
   return { exitCode, stdout, stderr };
 }
@@ -205,5 +211,75 @@ describe('mochi-framework build --minifier (subprocess)', () => {
 
     expect(exitCode).toBe(0);
     expect(stdout).toContain('--minifier <bun|oxc>');
+  });
+});
+
+describe('validateBuildFlags', () => {
+  it('rejects compile-only flags without --compile, naming negated ones as typed', () => {
+    expect(() => validateBuildFlags({ trim: false })).toThrow('--no-trim only applies with --compile.');
+    expect(() => validateBuildFlags({ aot: true, bytecode: false, sourcemap: false, asset: ['content'], exclude: ['email'] })).toThrow(
+      '--aot, --no-bytecode, --no-sourcemap, --asset, --exclude only apply with --compile.',
+    );
+    expect(validateBuildFlags({ dev: true, compile: false })).toEqual([]);
+  });
+
+  it('rejects --dev, --aot with --bytecode, and an unknown --exclude feature under --compile', () => {
+    expect(() => validateBuildFlags({ compile: true, dev: true })).toThrow('drop --dev');
+    expect(() => validateBuildFlags({ compile: true, aot: true, bytecode: true })).toThrow('--aot and --bytecode cannot be combined');
+    expect(() => validateBuildFlags({ compile: true, exclude: ['email,images'] })).toThrow('Unknown feature "images" in --exclude');
+    expect(validateBuildFlags({ compile: true, aot: true, bytecode: false })).toEqual([]);
+  });
+
+  it('returns the deduplicated features --exclude names', () => {
+    expect(validateBuildFlags({ compile: true, exclude: ['email, queues', 'email'] })).toEqual(['email', 'queues']);
+  });
+
+  // Older Bun.build ignores `compile.aot` and the API trim without a word, so the binary would not be what the log claims.
+  it('refuses --compile on a Bun older than 1.5.0', () => {
+    expect(() => validateBuildFlags({ compile: true }, '1.4.9')).toThrow('--compile needs Bun 1.5.0 or newer (found 1.4.9).');
+    expect(validateBuildFlags({ compile: true }, '1.5.0')).toEqual([]);
+  });
+});
+
+describe('assertExcludedFeaturesUnused', () => {
+  const options = (o: object) => o as Partial<MochiServeOptions>;
+
+  it('refuses to exclude email while the entry configures it', () => {
+    expect(() => assertExcludedFeaturesUnused(['email'], options({ email: {} }))).toThrow('Mochi.serve({ email }) needs the "email" feature, which --exclude email');
+    expect(() => assertExcludedFeaturesUnused(['queues'], options({ email: {} }))).not.toThrow();
+  });
+
+  it('refuses to exclude queues while the entry declares queues or cron jobs', () => {
+    expect(() => assertExcludedFeaturesUnused(['queues'], options({ cron: { jobs: [{}] } }))).toThrow('--exclude queues');
+    expect(() => assertExcludedFeaturesUnused(['queues'], options({ queue: { queues: [{}] } }))).toThrow('--exclude queues');
+    expect(() => assertExcludedFeaturesUnused(['queues', 'email'], options({ queue: { queues: [] }, cron: { jobs: [] } }))).not.toThrow();
+    expect(() => assertExcludedFeaturesUnused(['email'], null)).not.toThrow();
+  });
+});
+
+// A fresh cwd has no entry, so reaching the entry read or the build would print "No `routes` found" instead.
+describe('mochi-framework build flag checks (subprocess)', () => {
+  it('rejects a compile-only flag given without --compile before reading the entry', async () => {
+    const { exitCode, stderr } = await runCliIn(freshCwd(), 'build', '--no-trim');
+
+    expect(exitCode).toBe(1);
+    expect(stderr).toContain('[mochi] --no-trim only applies with --compile.');
+  });
+
+  it('rejects --compile --dev before reading the entry', async () => {
+    const { exitCode, stderr } = await runCliIn(freshCwd(), 'build', '--compile', '--dev');
+
+    expect(exitCode).toBe(1);
+    expect(stderr).toContain('[mochi] --compile builds a production binary; drop --dev.');
+  });
+
+  it('refuses --exclude email for an entry that configures email, before building', async () => {
+    const cwd = freshCwd();
+    await Bun.write(path.join(cwd, 'src', 'index.ts'), "import { Mochi } from 'mochi-framework';\nawait Mochi.serve({ routes: {}, email: { transport: { type: 'log' } } });\n");
+    const { exitCode, stderr } = await runCliIn(cwd, 'build', '--compile', '--exclude', 'email');
+
+    expect(exitCode).toBe(1);
+    expect(stderr).toContain('--exclude email');
+    expect(existsSync(path.join(cwd, '.mochi'))).toBe(false);
   });
 });

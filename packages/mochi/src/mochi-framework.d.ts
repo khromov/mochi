@@ -5,7 +5,8 @@
 import 'mochi-framework';
 
 declare module 'mochi-framework' {
-  // `isServer` / `isBrowser` / `isDev` are real exports of `utils/env.ts`; augmenting them here would duplicate them.
+  // Real exports (`isServer`, `getRequestContext`, `moduleRef`, `enhance`, …) aren't redeclared here, and the functions below
+  // are typed as consts: a `function` declaration merges with a same-named real one, which makes `bun compile` panic.
 
   type CookieSerializeOptions = import('./runtime/cookies').CookieSerializeOptions;
 
@@ -26,10 +27,7 @@ declare module 'mochi-framework' {
    * pushes to the Mochi debug bar's warnings panel.
    * TODO: This is messy and generally the logger() functions we already have should probably also push to the debug bar instead of just the console.
    */
-  export function devWarn(msg: string): void;
-
-  /** Returns the current request context (server-side only). */
-  export function getRequestContext(): import('./runtime/requestContext').MochiRequestContext;
+  export const devWarn: (msg: string) => void;
 
   /**
    * Cookie jar for the current request: on the server it reads the request's Cookie header and tracks Set-Cookie for
@@ -54,40 +52,11 @@ declare module 'mochi-framework' {
   export { stringify, parse } from 'devalue';
 
   /**
-   * Mark a module to import rather than a value to serialize. Only meaningful in a `*.prerender.ts` module, where the
-   * build turns each marker into a real `import` in the generated module — which is how a prerendered module hands back
-   * components it could never serialize.
-   */
-  export function moduleRef<T = unknown>(specifier: string): T;
-
-  /**
    * Internal: registers a hydratable island's props in the per-request dedup registry and returns a stable ref id. The
    * preprocessor injects the calls for `mochi:hydrate` islands, and the client virtual module stubs it with a throw.
    */
-  export function emitIslandProps(value: unknown): string;
+  export const emitIslandProps: (value: unknown) => string;
 
   /** Internal: `<Image>`'s served `width`/`height` once the variant is cached, else `null`. The client virtual module stubs it with `null`. */
-  export function cachedImageDimensions(src: string, size: string): Promise<{ width: number; height: number } | null>;
-
-  /**
-   * Svelte attachment that progressively enhances a `<form method="POST">`. The server's action handler runs as usual
-   * while the response becomes a JSON envelope (`MochiEnhanceResult`) in place of a re-rendered HTML page.
-   * Browser-only: importing on the server is safe, invoking throws.
-   *
-   * ```svelte
-   * <form method="POST" {@attach enhance()}>
-   * ```
-   */
-  export function enhance<
-    Success extends import('./types').MochiFormShape = import('./types').MochiFormShape,
-    Failure extends import('./types').MochiFormShape = import('./types').MochiFormShape,
-  >(
-    options?: import('./types').MochiSubmitFunction<Success, Failure> | import('./types').MochiEnhanceOptions<Success, Failure>,
-  ): import('svelte/attachments').Attachment<HTMLFormElement>;
-
-  /** Decode a raw `ActionResult` JSON envelope from a Mochi enhanced POST response, for rolling your own `onsubmit` instead of `{@attach enhance(...)}`. Browser-only. */
-  export function deserialize<
-    Success extends import('./types').MochiFormShape = import('./types').MochiFormShape,
-    Failure extends import('./types').MochiFormShape = import('./types').MochiFormShape,
-  >(text: string): import('./types').MochiEnhanceResult<Success, Failure>;
+  export const cachedImageDimensions: (src: string, size: string) => Promise<{ width: number; height: number } | null>;
 }

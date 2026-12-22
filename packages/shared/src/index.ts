@@ -1,10 +1,12 @@
 import type { Handle } from 'mochi-framework';
+// A text import, not a read beside import.meta.url, so a compiled binary carries the file.
+import analyticsTracker from './analyticsTracker.html' with { type: 'text' };
 
 /**
  * Umami property covering every mochi.fast surface — the docs site, the demos site, and the support form all report into the same dashboard.
  * The tracker is appended only once the page is actually visible (see analyticsTracker.html), so a speculation-rules prerender the user never navigates to doesn't log a phantom pageview.
  */
-const ANALYTICS_SCRIPT = (await Bun.file(new URL('./analyticsTracker.html', import.meta.url)).text()).trim();
+const ANALYTICS_SCRIPT = (analyticsTracker as unknown as string).trim();
 
 export interface AnalyticsOptions {
   /** Pathnames that must never report, matched ignoring a trailing slash. */

@@ -37,18 +37,9 @@ async function runCheck(): Promise<{ svelteVersion: string }> {
 
   let svelteVersion: string;
   try {
-    // Resolve svelte from the framework's own location first — that's the exact
-    // copy ComponentRegistry imports for compilation, and unlike process.cwd() it
-    // doesn't depend on where the process was launched (cwd breaks the resolve in
-    // monorepos or whenever the app is started from a non-root directory).
-    let pkgPath: string;
-    try {
-      pkgPath = Bun.resolveSync('svelte/package.json', import.meta.dir);
-    } catch {
-      pkgPath = Bun.resolveSync('svelte/package.json', process.cwd());
-    }
-    const pkg = (await Bun.file(pkgPath).json()) as { version: string };
-    svelteVersion = pkg.version;
+    // A literal specifier resolves from the framework's own location, the copy ComponentRegistry compiles with, and lets
+    // the bundler embed the file, so a compiled binary needs no node_modules beside it.
+    svelteVersion = (await import('svelte/package.json', { with: { type: 'json' } })).default.version;
   } catch {
     throw new Error(`Mochi requires Svelte ${MIN_SVELTE_VERSION} or higher. Is svelte installed in your project?`);
   }

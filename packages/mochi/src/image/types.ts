@@ -111,7 +111,7 @@ export interface MochiImageOptions {
   enabled?: boolean;
   /** Named transform sizes, referenced from `<Image size>`, `getImageUrl(src, name)`, and `getImage(src, name)`. Validated at startup. */
   sizes?: Record<string, ImageSize>;
-  /** Disk cache directory. Must NOT be under `publicDir`. Default: `./.mochi/image-cache`. Unused when `storage` is set or the app has a `storage` database. */
+  /** Disk cache directory. Must NOT be under `publicDir`. Default: `./.mochi/image-cache`. Unused when `storage` is set or the app has a `storage` database. Created on the first cached image; when it can't be created, images are served uncached. */
   cacheDir?: string;
   /**
    * Where the cache lives: a database in the same form as the app's `storage` (`{ type: 'sqlite', path }` or

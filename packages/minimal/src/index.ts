@@ -4,6 +4,7 @@ const PORT = Number(process.env.PORT) || 3335;
 
 await Mochi.serve({
   port: PORT,
+  hostname: process.env.HOST,
   development: process.env.NODE_ENV === 'development',
   htmlShell: './src/shell.html',
   trailingSlash: 'always',

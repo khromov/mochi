@@ -1,7 +1,8 @@
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { startQueueRuntime, mountQueues, getQueue, getBoss, closeAllQueueResources, formatQueueWarning, DEFAULT_EXPIRE_IN_SECONDS } from './queue';
+import { queueOptionDefaults } from 'bun-boss';
+import { startQueueRuntime, mountQueues, getQueue, getBoss, closeAllQueueResources, formatQueueWarning, DEFAULT_EXPIRE_IN_SECONDS, QUEUE_OPTION_DEFAULTS } from './queue';
 import type { MochiJob, MochiQueueStorage } from './queue';
 import { mochiEvents } from './events';
 import { initExtensions } from './extensions';
@@ -605,4 +606,11 @@ describe('formatQueueWarning', () => {
     expect(formatQueueWarning({ message, data: { elapsed: 31, sql: 'select 1' } })).toBe(message);
     expect(formatQueueWarning({ message, data: {} })).toBe(message);
   });
+});
+
+// queue.ts copies these so loading it doesn't load bun-boss; a bun-boss upgrade that moves a default must move them too.
+test('QUEUE_OPTION_DEFAULTS matches bun-boss queueOptionDefaults', () => {
+  for (const [field, value] of Object.entries(QUEUE_OPTION_DEFAULTS)) {
+    expect(value).toBe(queueOptionDefaults[field as keyof typeof queueOptionDefaults] as typeof value);
+  }
 });

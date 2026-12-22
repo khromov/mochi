@@ -1,5 +1,5 @@
 import { getMochiConfig } from '../mochiConfig';
-import type { ComponentRegistry } from '../compiler/ComponentRegistry';
+import type { RegistryCore } from '../runtime/registryCore';
 import type { StoredEmail } from './devOutbox';
 import type { EmailTransport } from './transports';
 import type { MochiEmailOptions, ResolvedEmailOptions } from './types';
@@ -19,7 +19,7 @@ export interface EmailRuntime {
   /** Built lazily on first send, then cached (holds the SMTP pool if any). */
   transport?: EmailTransport;
   /** The live compile cache, assigned by `Mochi.serve()`; needed to render Svelte email templates. */
-  registry?: ComponentRegistry;
+  registry?: RegistryCore;
   /** In-memory outbox populated by the `dev` transport; read by the email viewer. */
   outbox?: StoredEmail[];
   /** Dev-only listeners notified when the `dev` transport captures a message (see `onDevEmailRecorded`). */

@@ -43,3 +43,13 @@ export function decodeSourcePath(p: string, projectRoot: string = process.cwd(),
   }
   return path.resolve(projectRoot, p);
 }
+
+/**
+ * The `filename` handed to the Svelte compiler, which hashes it into scoped class names and `<svelte:head>` keys. Svelte
+ * makes it relative to the working directory, but leaves a file outside it absolute, so a framework or workspace
+ * component compiled differently in every checkout; production builds pass the portable source path instead.
+ * Development keeps the real path for editor tooling.
+ */
+export function compilerFilename(filePath: string, development: boolean): string {
+  return development ? filePath : encodeSourcePath(filePath);
+}

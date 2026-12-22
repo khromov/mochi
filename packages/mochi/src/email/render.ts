@@ -1,7 +1,8 @@
-import type { ComponentRegistry } from '../compiler/ComponentRegistry';
+import type { RegistryCore } from '../runtime/registryCore';
 import { stripFontFaces } from '../compiler/cssFontAssets';
 import { relForDisplay } from '../utils';
 import { logger } from '../utils/log';
+import { cssInlineWasmPath } from './cssInlineWasm';
 
 /**
  * Render a Svelte component to a standalone HTML email body through the registry's stateless `renderStatic` path,
@@ -20,7 +21,7 @@ import { logger } from '../utils/log';
  * `@font-face` rules go the same way: most clients drop them, Gmail clips a message past ~102 kB, and the extracted
  * fonts an imported stylesheet points at are root-relative URLs no standalone document can resolve.
  */
-export async function renderEmailComponent(registry: ComponentRegistry, component: string, props?: Record<string, unknown>): Promise<string> {
+export async function renderEmailComponent(registry: RegistryCore, component: string, props?: Record<string, unknown>): Promise<string> {
   const result = await registry.renderStatic(component, props);
   const { css, dropped } = stripFontFaces(
     result.cssUrls
@@ -56,7 +57,7 @@ function loadCssInline(): Promise<typeof import('@css-inline/css-inline-wasm')> 
   if (!cssInlinePromise) {
     cssInlinePromise = (async () => {
       const mod = await import('@css-inline/css-inline-wasm');
-      const wasmBytes = await Bun.file(new URL(import.meta.resolve('@css-inline/css-inline-wasm/index_bg.wasm'))).arrayBuffer();
+      const wasmBytes = await Bun.file(await cssInlineWasmPath()).arrayBuffer();
       // wasm-bindgen deprecated the positional `initWasm(bytes)` form the shipped `.d.ts` still types, in favour of
       // this object form; the cast is needed because the object form isn't in those types.
       await mod.initWasm({ module_or_path: wasmBytes } as unknown as Parameters<typeof mod.initWasm>[0]);

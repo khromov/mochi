@@ -214,7 +214,7 @@ await Mochi.serve({
 });
 ```
 
-Mochi reads the file from disk on every request, so files written or deleted at runtime are picked up at once. `Mochi.file` does not support `Range` requests, caching headers, or middleware. Use `Mochi.api` when you need full control over the response.
+Mochi reads the file from disk on every request, so files written or deleted at runtime are picked up at once. `Mochi.file` answers `Range` requests, but it does not send caching headers or support middleware. Use `Mochi.api` when you need full control over the response.
 
 <Callout type="danger">
 

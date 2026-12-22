@@ -49,6 +49,11 @@
       "bun": "./src/cli/build.ts",
       "default": "./src/cli/build.ts"
     },
+    "./parity": {
+      "types": "./src/cli/parity.ts",
+      "bun": "./src/cli/parity.ts",
+      "default": "./src/cli/parity.ts"
+    },
     "./components": {
       "types": "./src/components/index.ts",
       "svelte": "./src/components/index.ts",
@@ -118,12 +123,14 @@
     "deepmerge": "^4.3.1",
     "devalue": "^5.9.4",
     "diff": "^9.0.0",
+    "fresh": "^3.0.0",
     "html-entities": "^2.6.0",
     "ipaddr.js": "2.4.0",
     "magic-string": "^1.4.5",
     "mitt": "^3.0.1",
     "negotiator": "^1.1.0",
     "nodemailer": "^10.5.0",
+    "range-parser": "^2.0.0",
     "subset-font": "^2.7.0",
     "zimmerframe": "^1.1.5"
   },

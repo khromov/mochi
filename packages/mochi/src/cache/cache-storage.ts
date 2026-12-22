@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, type Dirent } from 'node:fs';
 import { mkdir, open, readdir, rename, rm, stat, unlink, type FileHandle } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
@@ -354,7 +355,7 @@ export class FileStorage implements Storage {
         if (await Bun.file(blobPath).exists()) {
           continue;
         }
-        const blobTmp = `${blobPath}.${crypto.randomUUID()}.tmp`;
+        const blobTmp = `${blobPath}.${randomUUID()}.tmp`;
         await writeFileDurable(blobTmp, b.data);
         await renameWithRetry(blobTmp, blobPath);
       }
@@ -362,7 +363,7 @@ export class FileStorage implements Storage {
     }
     // A fsynced temp file renamed into place is atomic on the same filesystem, so a concurrent `getItem` can't read a
     // half-written file and a crash can't leave a torn one; the directory fsync carries the rename through a crash too.
-    const tmp = `${path}.${crypto.randomUUID()}.tmp`;
+    const tmp = `${path}.${randomUUID()}.tmp`;
     // The encoded value is JSON text already, so it goes into the envelope as it is instead of as a string inside one.
     await writeFileDurable(tmp, new TextEncoder().encode(`{"__mochiKey":${JSON.stringify(key)},"__mochiDevalue":${encoded}}`));
     await renameWithRetry(tmp, path);
