@@ -402,7 +402,11 @@ async function swapCssInlineWasm(outDir: string, frameworkSrc: string): Promise<
   // Copied into the out-dir: a workspace hoists the package above the project, where `--aot` can't open an embedded file.
   const copy = path.join(outDir, 'email', 'css-inline.wasm');
   const engine = process.env.MOCHI_WASMSHAKE;
-  await Bun.write(copy, engine ? await shakeWasm(engine, await Bun.file(wasm).bytes(), UNUSED_CSS_INLINE_EXPORTS) : Bun.file(wasm));
+  const embedded = engine ? await shakeWasm(engine, await Bun.file(wasm).bytes(), UNUSED_CSS_INLINE_EXPORTS) : Bun.file(wasm);
+  await Bun.write(copy, embedded);
+  if (engine) {
+    logger.info(`compile: MOCHI_WASMSHAKE (experimental) took css-inline from ${Bun.file(wasm).size} to ${Bun.file(copy).size} bytes`);
+  }
   const cssInlineModule = path.join(frameworkSrc, 'email', 'cssInlineWasm.ts');
   return { [cssInlineModule]: renderCssInlineWasm(path.dirname(cssInlineModule), copy) };
 }
