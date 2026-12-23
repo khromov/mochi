@@ -10,6 +10,7 @@ import { logger } from '../utils/log';
 import { relForDisplay, toPosixPath } from '../utils';
 import prettyBytes from '../vendor/pretty-bytes';
 import { featureDefines, type MochiCompileFeature } from './compileFeatures';
+import { shakeWasm, UNUSED_CSS_INLINE_EXPORTS } from './shakeWasm';
 
 /** Options for `mochi-framework build --compile`, after the CLI merged its flags with `build.compile` from the entry. */
 export interface MochiCompileOptions {
@@ -400,7 +401,8 @@ async function swapCssInlineWasm(outDir: string, frameworkSrc: string): Promise<
   }
   // Copied into the out-dir: a workspace hoists the package above the project, where `--aot` can't open an embedded file.
   const copy = path.join(outDir, 'email', 'css-inline.wasm');
-  await Bun.write(copy, Bun.file(wasm));
+  const engine = process.env.MOCHI_WASMSHAKE;
+  await Bun.write(copy, engine ? await shakeWasm(engine, await Bun.file(wasm).bytes(), UNUSED_CSS_INLINE_EXPORTS) : Bun.file(wasm));
   const cssInlineModule = path.join(frameworkSrc, 'email', 'cssInlineWasm.ts');
   return { [cssInlineModule]: renderCssInlineWasm(path.dirname(cssInlineModule), copy) };
 }
