@@ -3,6 +3,7 @@ import { allowsRange, fresh } from 'fresh';
 import { parse as parseRange } from 'range-parser';
 import { pinGlobal } from '../utils/globalState';
 import { logger } from '../utils/log';
+import { onRealCwd } from '../utils/canonicalCwd';
 import type { MochiManifest } from '../types';
 import type { SsrModule } from './registryCore';
 import { EMBEDDED_APP } from './embeddedApp';
@@ -125,7 +126,7 @@ export function binaryRoot(windows: boolean): string {
  * under the embedded project resolves against the working directory, where the manifest and on-disk files are keyed.
  */
 export function sourcePath(p: string): string {
-  const abs = path.resolve(p);
+  const abs = onRealCwd(path.resolve(p));
   const root = binaryRoot(process.platform === 'win32');
   if (!state.current || !abs.startsWith(root + path.sep)) {
     return abs;

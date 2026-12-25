@@ -24,6 +24,7 @@ import type { MochiCompileCompleteEvent } from '../events';
 import { styleText } from 'node:util';
 import prettyBytes from '../vendor/pretty-bytes';
 import { collectFontResources, collectImageResources, mergeResourceRows, printResourceTree } from './resourceReport';
+import { canonicalizeCwd } from '../utils/canonicalCwd';
 import { printPrerenderModules } from './prerenderReport';
 
 export interface MochiBuildOptions {
@@ -65,8 +66,11 @@ interface RouteEntry {
   componentPath?: string;
 }
 
+/** Prebuild the app into `outDir`. On Windows it first moves `process.cwd()` to the real path of the directory it starts in. */
 export async function build(options: MochiBuildOptions): Promise<void> {
   const minifier = options.minifier === undefined ? resolveJsMinifier() : parseJsMinifier(options.minifier, 'build({ minifier })');
+  // A script calling build() never passes through the CLI, which moves to the real cwd for the same reason Mochi.serve() does.
+  canonicalizeCwd();
   await checkEnvironment();
   setLogLevel('info');
   consoleLogger({ compile: false });
