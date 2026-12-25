@@ -537,19 +537,19 @@ export const demos: Demo[] = [
     category: 'errors',
   },
   {
-    href: 'https://demos.mochi.fast/hn',
+    href: 'https://demos.mochi.fast/hn/',
     title: 'Hacker News Clone',
     hook: 'A full Hacker News reader built on Mochi — SSR pages, hydrated islands, real API.',
     category: 'sites',
   },
   {
-    href: 'https://demos.mochi.fast/admin',
+    href: 'https://demos.mochi.fast/admin/',
     title: 'Realtime Admin Panel',
     hook: 'Live admin dashboard with WebSocket updates and server-driven state.',
     category: 'sites',
   },
   {
-    href: 'https://demos.mochi.fast/todo',
+    href: 'https://demos.mochi.fast/todo/',
     title: 'Tailwind Todo App',
     hook: 'Classic todo app styled with Tailwind CSS.',
     category: 'sites',
