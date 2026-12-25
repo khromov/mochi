@@ -36,7 +36,7 @@ That alone protects **every** route — pages, APIs, WebSockets, SSE, and unmatc
 
 ### Choosing what to protect
 
-`protect()` is an optional callback that runs on every request; return `true` to protect a resource. It receives `{ kind, route, path, url, request }`, so branching on route kind or route pattern is one line:
+`protect()` is an optional callback that runs on every request; return `true` to protect a resource. It receives `{ kind, path, url, request }`, so branching on route kind or path prefix is one line:
 
 ```ts
 protection: {
@@ -48,24 +48,24 @@ protection: {
 
 `kind` is `'page' | 'api' | 'ws' | 'sse' | 'island' | 'file' | 'fallback'`. A `protect()` that throws counts as protected (fail closed).
 
-To protect a part of your app, check `route`, the pattern of the route that runs, such as `'/members/:id'`:
+To protect a part of your app, check both `path` and `route`, the pattern of the route that runs, such as `'/members/:id'`:
 
 ```ts
 protection: {
   enabled: true,
-  protect: ({ route }) => route === null || route.startsWith('/members'),
+  protect: ({ kind, route, path }) => kind === 'fallback' || [route, path].some((p) => p === '/members' || p?.startsWith('/members/')),
 },
 ```
 
-`route` is the file's URL for a `publicDir` file and `null` for `fallback`, where no route matched.
+`route` is the file's URL for a `publicDir` file and `null` for `fallback`, where no route matched. `kind === 'fallback'` protects everything your `fetch` serves; leave it out only if all of that is public.
 
 <Callout type="danger">
 
-**Do not use `path` or `url.pathname` to decide on `:param` and `*` routes.** They can name a different route than the one that runs. See [`event.route`](/docs/middleware/#eventroute), which also covers `*` routes and the fallback.
+**Do not protect an area on `path` or `route` alone.** `path` can name a different route than the one that runs, and `route` does not name the area when another route answers a path inside it. To leave a page open inside a protected area, check `route` alone. See [`event.route`](/docs/middleware/#eventroute) for the reasons, and for routes that start with a `:param`.
 
 </Callout>
 
-Every server island has the route `'/_mochi/island/:componentName'`. To tell islands apart, read the name from the params that Bun puts on the request:
+Every server island has the route `'/_mochi/island/:componentName'`. To tell islands apart, read the name from the params that Bun puts on the request, which is also where `protect()` finds the params of your own routes:
 
 ```ts
 import type { BunRequest } from 'bun';
@@ -90,7 +90,7 @@ A browser calling a protected API from an already-cleared page carries the cooki
 ```ts
 protection: {
   enabled: true,
-  protect: ({ route }) => route === null || route.startsWith('/members'),
+  protect: ({ kind, route, path }) => kind === 'fallback' || [route, path].some((p) => p === '/members' || p?.startsWith('/members/')),
   bits: 19,                       // PoW difficulty; default 19
   maxAgeMs: 4 * 60 * 60 * 1000,   // clearance lifetime; default 4 hours
   maxAttempts: 5,                 // failed tries before the widget gives up; default 5

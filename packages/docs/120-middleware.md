@@ -54,14 +54,21 @@ export const attachUser: Handle = async ({ event, resolve }) => {
 
 <VersionNote since="0.10.0" message="event.route is new in 0.10.0." />
 
-`event.route` is the pattern of the route that runs, exactly as you declared it in `routes`, such as `'/user/:id'`. It is the same for `/about` and `/about/`. Decide access on it:
+`event.route` is the pattern of the route that runs, exactly as you declared it in `routes`, such as `'/user/:id'`. It is the same for `/about` and `/about/`. What to check depends on what the check does:
+
+- **To block an area, check both `event.route` and `event.url.pathname`**, and block when either one is inside it.
+- **To let a request through, check `event.route` alone.** It is `null` when no route matched, so an unknown path stays blocked.
 
 ```ts
 // file: src/handle.ts
 import type { Handle } from 'mochi-framework';
 
+const inAdmin = (path: string | null): boolean => path === '/admin' || !!path?.startsWith('/admin/');
+
 export const adminOnly: Handle = async ({ event, resolve }) => {
-  if (event.route?.startsWith('/admin') && !(await isAdmin(event.request))) {
+  const isInside = inAdmin(event.route) || inAdmin(event.url.pathname);
+  const isLogin = event.route === '/admin/login'; // public page inside the area
+  if (isInside && !isLogin && !(await isAdmin(event.request))) {
     return new Response('Forbidden', { status: 403 });
   }
   return resolve(event);
@@ -70,7 +77,10 @@ export const adminOnly: Handle = async ({ event, resolve }) => {
 
 <Callout type="danger">
 
-**Do not use `event.url.pathname` to decide access to `:param` and `*` routes.** Bun matches a route on the path as the client sent it, and `event.url` holds the path after URL normalization. For a client that sends a path that is not normalized, the pathname can name a different route than the one that runs. `event.route` always names the one that runs.
+**Neither value replaces the other in a check that blocks.** Each one alone misses requests:
+
+- `event.url.pathname` can name a different route than the one that runs, for `:param` and `*` routes. Bun matches a route on the path as the client sent it, and `event.url` holds the path after URL normalization.
+- `event.route` does not name the area when another route or your `fetch` answers a path under `/admin/`. An unknown path and a `POST` to a page without `actions` go to `fetch`, and a route `/:section/settings` also answers `/admin/settings`.
 
 </Callout>
 
@@ -79,6 +89,8 @@ export const adminOnly: Handle = async ({ event, resolve }) => {
 | One of your routes                                     | The pattern you declared                                    |
 | Server island                                          | `'/_mochi/island/:componentName'`, under your `assetPrefix` |
 | Client asset, `fetch` fallback, 404 (no route matched) | `null`                                                      |
+
+A server island runs on its own route, so a check on an area does not cover the islands of its pages. [Authorize inside the island](/docs/server-islands/#props).
 
 For page and API routes, read the matched params from `getRequestContext().params` instead of parsing the pathname. The other kinds have no params in middleware, and assets, the fallback and 404s have no request context, so check `event.route` first:
 
@@ -90,7 +102,15 @@ if (event.route === '/user/:id' && getRequestContext().params.id !== event.local
 
 #### When the pattern is not enough
 
-In a `*` route the pattern names the area, not the resource, and Bun gives the rest of the path no param. Decide per resource inside the handler, on the same value that selects the resource, and refuse a pathname outside the route's prefix:
+A route that starts with a `:param` can serve an area that neither value names, because the param is taken from the path as the client sent it and then percent-decoded. If you have such a route, also check the param, which is the value your handler uses:
+
+```ts
+if (event.route?.startsWith('/:section/') && getRequestContext().params.section === 'admin' && !(await isAdmin(event.request))) {
+  return new Response('Forbidden', { status: 403 });
+}
+```
+
+In a `*` route the pattern does not identify the resource, and Bun gives the rest of the path no param. Decide per resource inside the handler, on the same value that selects the resource, and refuse a pathname outside the route's prefix:
 
 ```ts
 '/files/*': Mochi.api(async ({ url, request }) => {
@@ -101,7 +121,7 @@ In a `*` route the pattern names the area, not the resource, and Bun gives the r
 }),
 ```
 
-In the `fetch` fallback `event.route` is `null`, so treat `null` as protected unless everything your `fetch` serves is public. To decide per resource, check `event.url.pathname` there, because it is the path your `fetch` reads from `request.url`. That path can also be one of your route paths, which matters when `fetch` forwards requests to another server.
+In the `fetch` fallback no route matched, so only the pathname is left. It is still percent-encoded: `/%61dmin` is not inside `/admin`, but a router or an upstream server behind your `fetch` may decode it. Decide inside `fetch`, on the value it dispatches on, or block the whole fallback with `event.kind === 'fallback'`. Do not block on `event.route === null`: client assets and 404s have no route either, so your pages would lose their JS and CSS.
 
 ### `event.kind`
 

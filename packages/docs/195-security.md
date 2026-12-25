@@ -77,21 +77,23 @@ await Mochi.serve({ securityHeaders: { frameOptions: 'DENY' }, handle: embeddabl
 
 <VersionNote since="0.10.0" message="event.route is new in 0.10.0. Earlier versions give middleware no matched route." />
 
-Decide access on the route that runs, not on the path in the URL. Bun matches `:param` and `*` routes on the path as the client sent it, and `event.url` holds the path after URL normalization, so a check on `event.url.pathname` can look at a different route than the one that runs. Never use it to decide access to `:param` and `*` routes. `event.route` is the matched pattern:
+Bun matches `:param` and `*` routes on the path as the client sent it, and `event.url` holds the path after URL normalization. So `event.url.pathname` can name a different route than the one that runs, and it must not decide access to these routes on its own. `event.route` is the pattern of the route that runs. To block an area, check both, and block when either one is inside it:
 
 ```ts
 // file: src/handle.ts
 import type { Handle } from 'mochi-framework';
 
+const inMembers = (path: string | null): boolean => path === '/members' || !!path?.startsWith('/members/');
+
 export const membersOnly: Handle = async ({ event, resolve }) => {
-  if (event.route?.startsWith('/members') && !(await isMember(event.request))) {
+  if ((inMembers(event.route) || inMembers(event.url.pathname)) && !(await isMember(event.request))) {
     return new Response('Forbidden', { status: 403 });
   }
   return resolve(event);
 };
 ```
 
-[Protection Mode](/docs/protection/)'s `protect()` and the [`csrf:check`](/docs/extensions/#csrfcheck) filter receive the same `route`. In a `*` route or the `fetch` fallback the pattern does not identify the resource: see [When the pattern is not enough](/docs/middleware/#when-the-pattern-is-not-enough).
+To let a request through, such as a public page inside the area or a [`csrf:check`](/docs/extensions/#csrfcheck) bypass, check `route` alone: it is `null` when no route matched. [Protection Mode](/docs/protection/#choosing-what-to-protect)'s `protect()` receives the same `route`. Routes that start with a `:param`, `*` routes and the `fetch` fallback need one more check: see [When the pattern is not enough](/docs/middleware/#when-the-pattern-is-not-enough).
 
 ### Content-Security-Policy nonce
 

@@ -143,7 +143,7 @@ export interface MochiFilterContext {
   'csrf:formContentTypes': { options: MochiServeOptions };
   'csrf:protectedMethods': { options: MochiServeOptions };
   'csrf:trustedOrigins': { options: MochiServeOptions };
-  /** `route` is the matched route pattern, or `null` for a request that no route matched. Decide on it rather than on `url.pathname`. */
+  /** `route` is the matched route pattern, or `null` for a request that no route matched. Decide a bypass on it alone, because `url.pathname` can name a different route. */
   'csrf:check': { request: Request; url: URL; route: string | null };
   'trailingSlash:redirect': { request: Request; url: URL; route: string; policy: TrailingSlashPolicy };
   'cookie:defaults': { options: MochiServeOptions };

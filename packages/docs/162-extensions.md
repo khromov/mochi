@@ -119,7 +119,7 @@ Override the `Set<string>` of cross-origin sources allowed past the CSRF check. 
 
 <VersionNote since="0.10.0" message="route in the filter context is new in 0.10.0." />
 
-Override the CSRF decision for the current request. The filter receives the default decision — `null` to pass, a `Response` (usually 403) to block. Return the input to delegate, `null` to bypass, or a fresh `Response` to substitute. The context carries `request`, `url` and `route`, the matched pattern or `null`. Decide on `route`, because `url.pathname` can name a [different route than the one that runs](/docs/middleware/#eventroute). Sync.
+Override the CSRF decision for the current request. The filter receives the default decision — `null` to pass, a `Response` (usually 403) to block. Return the input to delegate, `null` to bypass, or a fresh `Response` to substitute. The context carries `request`, `url` and `route`, the matched pattern or `null`. Decide a bypass on `route` alone: `url.pathname` can name a [different route than the one that runs](/docs/middleware/#eventroute), and `route` is `null` when no route matched, so the default decision stands. Sync.
 
 ```ts
 await Mochi.serve({
