@@ -7,6 +7,7 @@ import type { MochiProtectionKind, MochiProtectionOptions, ResolvedProtectionOpt
 import { PROTECTION_SLIDE_MIN_AGE_MS } from '../captcha/pow';
 import { encryptPayload } from '../islands/payloadCrypto';
 import { MochiCookieJar } from '../runtime/cookies';
+import { getRequestContext } from '../runtime/requestContext';
 import type { ComponentRegistry } from '../compiler/ComponentRegistry';
 
 const GLOBAL_CONFIG_KEY = '__mochi_config__';
@@ -144,10 +145,13 @@ describe('clearance tokens', () => {
 describe('protection gate', () => {
   const renderedPaths: string[] = [];
   const renderedProps: Record<string, unknown>[] = [];
+  const renderedContexts: Array<{ route: string | null; params: Record<string, string> }> = [];
   const fakeRegistry = {
     renderComponent: async (path: string, props: Record<string, unknown>) => {
       renderedPaths.push(path);
       renderedProps.push(props);
+      const { route, params } = getRequestContext();
+      renderedContexts.push({ route, params });
       return {
         body: `<div data-interstitial data-bits="${props.bits}"></div>`,
         head: '',
@@ -308,6 +312,27 @@ describe('protection gate', () => {
     // @ts-expect-error `path` only repeated `url.pathname`.
     const blockedMessage: MochiProtectionOptions['blockedMessage'] = (ctx) => ctx.path;
     expect([protect, blockedMessage]).toHaveLength(2);
+  });
+
+  test('the interstitial sees the same route and params as protect()', async () => {
+    installConfig();
+    const seen: Array<{ route: string | null; params: Record<string, string> }> = [];
+    const { gate } = makeRuntime({
+      protect: ({ route, params }) => {
+        seen.push({ route, params });
+        return true;
+      },
+    });
+    const matched = input('page', '/prot/7', undefined, '/prot/:id');
+    Object.assign(matched.request, { params: { id: '7' } });
+    renderedContexts.length = 0;
+    await gate(matched);
+    await gate(input('fallback', '/nope'));
+    expect(renderedContexts).toEqual([
+      { route: '/prot/:id', params: { id: '7' } },
+      { route: null, params: {} },
+    ]);
+    expect(seen).toEqual(renderedContexts);
   });
 
   test('a throwing protect() fails closed', async () => {

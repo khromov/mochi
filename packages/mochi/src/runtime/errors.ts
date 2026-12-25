@@ -50,7 +50,7 @@ export function createErrorResponder(deps: ErrorResponderDeps): {
       request: input.req,
       url: input.event.url,
       route: input.event.route,
-      params: {},
+      params: input.event.params,
       locals: input.event.locals,
       isWarmup: false,
       cookies: new MochiCookieJar(input.req.headers.get('Cookie'), cookieDefaults),

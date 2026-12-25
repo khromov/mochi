@@ -94,7 +94,7 @@ export function createProtectionRuntime(deps: {
       request: input.request,
       url: input.url,
       route: input.route,
-      params: {},
+      params: extractParams(input.request),
       locals: {},
       isWarmup: false,
       cookies: input.cookies,
