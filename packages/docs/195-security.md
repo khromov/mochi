@@ -96,9 +96,11 @@ export const membersOnly: Handle = async ({ event, resolve }) => {
 };
 ```
 
+Middleware never sees `Mochi.sse`, `Mochi.ws` and `Mochi.file` routes, files in `publicDir` and `staticDirs`, and plain Bun routes, so this example leaves them open: [check access inside the route](/docs/middleware/#routes-that-middleware-does-not-see).
+
 To let one page through, check `event.route` alone. [What to check](/docs/middleware/#what-to-check) has the check for each case: an area, one page, an item such as `/user/:id`, a file in `/files/*`, and your own `fetch` function.
 
-[Protection Mode](/docs/protection/#choosing-what-to-protect)'s `protect()` and the [`csrf:check`](/docs/extensions/#csrfcheck) filter get the same `route` and `params`.
+[Protection Mode](/docs/protection/#choosing-what-to-protect)'s `protect()` and the [`csrf:check`](/docs/extensions/#csrfcheck) filter get the same `route` and `params`. Unlike middleware, Protection Mode also covers `Mochi.sse`, `Mochi.ws`, `Mochi.file` and `publicDir`.
 
 ### Content-Security-Policy nonce
 

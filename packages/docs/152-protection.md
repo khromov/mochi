@@ -97,7 +97,7 @@ To protect a part of your app, check `route` and `url.pathname`, and protect the
 protection: {
   enabled: true,
   protect: ({ kind, route, params, url }) => {
-    if (kind === 'fallback') return true;
+    if (kind === 'fallback' || route === '/*') return true;
     if (kind === 'island') return params.componentName.startsWith('MemberList_');
     return [route, url.pathname].some((p) => p === '/members' || p?.startsWith('/members/'));
   },
@@ -105,6 +105,7 @@ protection: {
 ```
 
 - `kind === 'fallback'` is everything that your own `fetch` function answers. No route matched there, so only the pathname is left, and that is not safe alone. This example protects all of it.
+- `route === '/*'` is a route that answers every path. Its `kind` is `'page'` or `'api'`, but it has the same problem: its name does not say which page it answers.
 - `kind === 'island'` is a server island. **An island on a member page is open unless you name it in this line**, because all islands share one route. Its `componentName` is the name of the component and a code that Mochi adds, such as `MemberList_ab12cd34`.
 - `route` is the route that answers the request, such as `'/members/:id'`. For a `publicDir` file it is the path in the URL, such as `'/members/map.pdf'`.
 - `params` holds the values from the path, such as `{ id: '42' }`.
