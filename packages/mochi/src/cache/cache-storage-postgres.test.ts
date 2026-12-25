@@ -9,6 +9,7 @@ import { sweepBatchSql } from './sql-storage';
 import { startTestPostgres, type TestPostgres } from '../__fixtures__/postgres/startTestPostgres';
 import { startStartupCapture, startTcpProxy, type TcpProxy } from '../__fixtures__/postgres/tcpProxy';
 import {
+  expectArraySubclassStoredAsArray,
   expectMissAndHitAgree,
   expectStoredAsWritten,
   expectUnstorableReportedNotCached,
@@ -195,6 +196,10 @@ describe('PostgresStorage validation & core operations', () => {
 
   test('a value that cannot be represented fails the write and names where it is', async () => {
     await expectUnsupportedValuesRefused(makeStorage(), 'PostgresStorage');
+  });
+
+  test('an array subclass, such as a database result, is stored and reads back as a plain array', async () => {
+    await expectArraySubclassStoredAsArray(makeStorage());
   });
 
   test('a view over part of a buffer is stored as its own bytes', async () => {

@@ -39,6 +39,47 @@ const viewReducers: ValueReducers = {
   },
 };
 
+class SubclassError extends Error {}
+
+const TAGGED_TYPES: readonly { name: string; prototype: object }[] = [
+  Date,
+  RegExp,
+  Map,
+  Set,
+  URL,
+  URLSearchParams,
+  ArrayBuffer,
+  DataView,
+  Int8Array,
+  Uint8Array,
+  Uint8ClampedArray,
+  Int16Array,
+  Uint16Array,
+  Int32Array,
+  Uint32Array,
+  Float32Array,
+  Float64Array,
+  BigInt64Array,
+  BigUint64Array,
+];
+const TAGGED_PROTOTYPES = new Map(TAGGED_TYPES.map((type) => [type.name, type.prototype]));
+
+// devalue tells these types by their tag, which a subclass shares with its base, so its instance would be stored as
+// the base type without a word. An array is exempt: a database result is an `Array` subclass, and reads back as an array.
+const strictReducers: ValueReducers = {
+  MochiSubclass: (value) => {
+    if (value === null || typeof value !== 'object' || Array.isArray(value) || Buffer.isBuffer(value)) {
+      return false;
+    }
+    const tag = Object.prototype.toString.call(value).slice(8, -1);
+    const prototype = TAGGED_PROTOTYPES.get(tag);
+    if (prototype && Object.getPrototypeOf(value) !== prototype) {
+      throw new SubclassError(`Cannot stringify an instance of ${value.constructor?.name || 'a class'}, a subclass of ${tag}`);
+    }
+    return false;
+  },
+};
+
 const viewRevivers: ValueRevivers = {
   MochiView: ([view]: [unknown]) => view,
 };
@@ -53,10 +94,10 @@ const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[
 export function encodeValue(label: string, value: unknown, reducers: ValueReducers = {}): string {
   let text: string;
   try {
-    text = stringify(value, { ...reducers, ...viewReducers });
+    text = stringify(value, { ...strictReducers, ...reducers, ...viewReducers });
   } catch (err) {
-    if (err instanceof DevalueError) {
-      const where = err.path ? ` at "${err.path}"` : '';
+    if (err instanceof DevalueError || err instanceof SubclassError) {
+      const where = err instanceof DevalueError && err.path ? ` at "${err.path}"` : '';
       throw new Error(
         `${label}: cannot store the value${where}: ${err.message}. A cache outside memory stores plain objects, arrays, primitives, Date, Map, Set, BigInt, RegExp, URL and typed arrays. Convert anything else to plain data before you cache it.`,
         { cause: err },

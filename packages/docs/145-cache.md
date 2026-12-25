@@ -217,14 +217,14 @@ Only one background sweeper runs per cache directory per process. A new `FileSto
 
 `FileStorage`, `SqliteStorage`, `PostgresStorage` and a cache in the app's database keep values with [devalue](https://github.com/sveltejs/devalue), the format Mochi also uses for island props. A hit returns the value as `fn` returned it.
 
-| Kept as it is                                             | Not stored                           |
-| --------------------------------------------------------- | ------------------------------------ |
-| Plain objects and arrays                                  | Class instances, including `Error`   |
-| Strings, numbers, booleans, `null`, `undefined`, `BigInt` | Functions and symbols                |
-| `Date`, `RegExp`, `Map`, `Set`, `URL`, `URLSearchParams`  | Promises                             |
-| `Uint8Array`, other typed arrays, `ArrayBuffer`           | Objects with a key named `__proto__` |
+| Kept as it is                                             | Not stored                                                           |
+| --------------------------------------------------------- | -------------------------------------------------------------------- |
+| Plain objects and arrays                                  | Class instances, including `Error` and subclasses of `Map` or `Date` |
+| Strings, numbers, booleans, `null`, `undefined`, `BigInt` | Functions and symbols                                                |
+| `Date`, `RegExp`, `Map`, `Set`, `URL`, `URLSearchParams`  | Promises                                                             |
+| `Uint8Array`, other typed arrays, `ArrayBuffer`           | Objects with a key named `__proto__`                                 |
 
-A `Buffer` reads back as a `Uint8Array`. Repeated and circular references are kept.
+A `Buffer` reads back as a `Uint8Array`, and an array subclass, such as a database result, as a plain array. Repeated and circular references are kept.
 
 A value that holds anything from the second column is not stored. `set()` throws. `fetch()` returns the value it computed and emits a `cache:error` event that names the field, and the next call runs `fn` again. Convert such a value to plain data before you return it from `fn`.
 

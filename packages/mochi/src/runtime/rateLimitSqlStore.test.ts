@@ -91,6 +91,28 @@ for (const backend of ['sqlite', 'postgres'] as const) {
       await Bun.sleep(50);
       expect(await store.isBanned(`${backend}-briefly`)).toBe(false);
     });
+
+    test('a key of any content or length counts on its own, and never makes the checks of other keys fail', async () => {
+      const store = storeOn(storageFor('odd-keys'));
+      const visitor = `${backend}-odd-visitor`;
+      expect((await store.hit(visitor, 60_000)).count).toBe(1);
+
+      // What a `key` callback can return from a header or a body: a NUL byte, more than a Postgres index entry holds,
+      // and lone surrogates, which UTF-8 turns into one and the same replacement character.
+      const tooLongToIndex = `${backend}-${Array.from({ length: 200 }, () => crypto.randomUUID()).join('')}`;
+      const odd = [`${backend}\0a`, `${backend}\0b`, tooLongToIndex, `${backend}\ud800`, `${backend}\ud801`, `${backend}\ufffd`];
+      for (const key of odd) {
+        expect((await store.hit(key, 60_000)).count).toBe(1);
+        expect(await store.isBanned(key)).toBe(false);
+        expect(await store.recordViolation(key, 60_000)).toBe(1);
+      }
+      await store.ban(odd[0]!, 60_000);
+      expect(await Promise.all(odd.map((key) => store.isBanned(key)))).toEqual([true, false, false, false, false, false]);
+      await store.reset(odd[0]!);
+      expect(await store.isBanned(odd[0]!)).toBe(false);
+
+      expect((await store.hit(visitor, 60_000)).count).toBe(2);
+    });
   });
 }
 
@@ -104,7 +126,8 @@ describe('SqlRateLimitStore lifecycle', () => {
 
     expect((await store.hit('visitor', 60_000)).count).toBe(1);
     const db = new Database(file, { readonly: true });
-    expect(db.query('SELECT key, count FROM mochi_rate_limit_hits').all()).toEqual([{ key: 'visitor', count: 1 }]);
+    // The key is stored as its digest, so nothing a request put in it reaches the database.
+    expect(db.query('SELECT key, count FROM mochi_rate_limit_hits').all()).toEqual([{ key: expect.stringMatching(/^[0-9a-f]{64}$/), count: 1 }]);
     expect(db.query('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
     db.close();
   });
@@ -149,9 +172,27 @@ describe('SqlRateLimitStore lifecycle', () => {
     for (let i = 0; i < 100 && (other.query('SELECT count(*) AS n FROM mochi_rate_limit_hits').get() as { n: number }).n > 1; i++) {
       await Bun.sleep(10);
     }
-    expect(other.query('SELECT key FROM mochi_rate_limit_hits').all()).toEqual([{ key: 'lasting' }]);
+    expect(other.query('SELECT count(*) AS n FROM mochi_rate_limit_hits').get()).toEqual({ n: 1 });
     expect(other.query('SELECT count(*) AS n FROM mochi_rate_limit_bans').get()).toEqual({ n: 0 });
     other.close();
+    expect((await store.hit('lasting', 60_000)).count).toBe(3);
+  });
+});
+
+describe('SqlRateLimitStore shutdown', () => {
+  test('a cleanup still running at shutdown does not take the database again', async () => {
+    const idle = sqlClientStats();
+    const store = storeOn(sqlite('shutdown-during-cleanup.sqlite'));
+    await store.hit('visitor', 60_000);
+
+    const cleaning = (store as unknown as { cleanup(): Promise<void> }).cleanup();
+    await store.shutdown();
+    await cleaning;
+    expect(sqlClientStats()).toEqual(idle);
+    expect((store as unknown as { cleanupTimer?: unknown }).cleanupTimer).toBeUndefined();
+
+    // A later check opens it again, as before.
+    expect((await store.hit('visitor', 60_000)).count).toBe(2);
   });
 });
 

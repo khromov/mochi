@@ -15,7 +15,7 @@ description: 'Forward-only .sql migrations for SQLite and Postgres, applied auto
 
 <VersionNote since="0.10.0" message="The storage option and the migrations runner ship in 0.10.0." />
 
-Mochi ships with a built-in migrations manager for your Postgres or SQLite tables. Declare your app database with the `storage` option and Mochi applies pending `.sql` migrations against it on startup. A failed migration fails the boot — `startOnFail: true` is the escape hatch that boots anyway and logs the error.
+Mochi ships with a built-in migrations manager for your Postgres or SQLite tables. Declare your app database with the `storage` option and Mochi applies pending `.sql` migrations against it on startup. A failed migration fails the boot — `startOnFail: true` is the escape hatch that boots anyway and logs the error. It covers migrations only: [queues](/docs/queues/) and [scheduled jobs](/docs/scheduled-jobs/) connect to their database at boot, so while they use the app database, which is their default, a database that is down still fails the boot.
 
 <PersistenceTable feature="migrations" />
 

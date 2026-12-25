@@ -16,6 +16,7 @@ import { mochiEvents } from './events';
 import { logger } from './utils/log';
 import { parsePostgresUrl } from './utils/postgresUrl';
 import { excludedFeatureError } from './utils/excludedFeature';
+import { onRealCwd } from './utils/canonicalCwd';
 import type { MochiCronJob, MochiCronRun } from './cron';
 
 // Compile-time defines from `mochi-framework build --compile` (see runtime/compilerLoader.ts); undeclared everywhere else.
@@ -244,7 +245,7 @@ interface MountableQueue {
 interface QueueRegistry {
   boss: BunBoss | null;
   /** The SQL instance we own for sqlite/memory storage; null for postgres, whose pool bun-boss owns and closes. */
-  ownedSql: { close(): Promise<void> } | null;
+  ownedSql: OwnedSql | null;
   /** Producer handles, keyed by name; what `getQueue()` resolves. */
   byName: Map<string, MochiQueue<unknown>>;
   /** Worker ids per queue, so adds from this process can skip the poll delay via `notifyWorker`. */
@@ -260,7 +261,7 @@ interface QueueRegistry {
   /** Dedicated cron boss when cron uses a store other than the queue storage; null when cron rides the queue boss or is unused. */
   cronBoss: BunBoss | null;
   /** SQL handle owned by a dedicated sqlite/memory cron boss, closed on shutdown. */
-  cronOwnedSql: SQL | null;
+  cronOwnedSql: OwnedSql | null;
   /** The cron boss's own copy of the drain budget — `closeAllQueueResources` resets `shutdownTimeout` before it stops cron. */
   cronShutdownTimeout: number;
 }
@@ -535,8 +536,46 @@ function loadBunBoss(): Promise<typeof import('bun-boss')> {
   return Promise.reject(excludedFeatureError('queues', 'A queue, worker or cron job'));
 }
 
+interface OwnedSql {
+  close(): Promise<void>;
+}
+
+const sqliteHandles = pinGlobal('__mochi_queue_sqlite_handles__', () => new Map<string, { sql: SQL; users: number }>());
+
+/**
+ * The one connection every bun-boss in this process uses for a SQLite file, closed when the last of them lets go.
+ * bun-boss waits for a locked file on the only thread, so with a connection each, queues and cron on one file stalled
+ * the whole process for five seconds whenever one wrote during the other's transaction.
+ */
+function acquireSqliteHandle(file: string): { sql: SQL; owned: OwnedSql } {
+  const key = onRealCwd(path.resolve(file));
+  let shared = sqliteHandles.get(key);
+  if (!shared) {
+    shared = { sql: new SQL(`sqlite://${file}`), users: 0 };
+    sqliteHandles.set(key, shared);
+  }
+  shared.users++;
+  const handle = shared;
+  let released = false;
+  return {
+    sql: handle.sql,
+    owned: {
+      close: async () => {
+        if (released) {
+          return;
+        }
+        released = true;
+        if (--handle.users === 0) {
+          sqliteHandles.delete(key);
+          await handle.sql.close();
+        }
+      },
+    },
+  };
+}
+
 /** Construct (but do not start) a BunBoss for a storage, plus the SQL handle it owns for sqlite/memory. */
-async function constructBoss(storage: MochiQueueStorage, opts: ConstructBossOptions): Promise<{ boss: BunBoss; ownedSql: SQL | null }> {
+async function constructBoss(storage: MochiQueueStorage, opts: ConstructBossOptions): Promise<{ boss: BunBoss; ownedSql: OwnedSql | null }> {
   const { BunBoss, fromBunSqlite, fromPglite } = await loadBunBoss();
   const extra = {
     schedule: opts.schedule,
@@ -549,10 +588,18 @@ async function constructBoss(storage: MochiQueueStorage, opts: ConstructBossOpti
     if (file !== ':memory:') {
       mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
     }
-    const sql = new SQL(`sqlite://${file}`);
+    let sql: SQL;
+    let owned: OwnedSql;
+    if (file === ':memory:') {
+      // Each `:memory:` connection is a database of its own, so there is nothing to share.
+      sql = new SQL('sqlite://:memory:');
+      owned = sql;
+    } else {
+      ({ sql, owned } = acquireSqliteHandle(file));
+    }
     // The sqlite backend has no schemas, so bun-boss folds `schema` into a table-name prefix instead — without it both
     // bosses would default to `bunboss.*` and cron would share the queue tables inside one file.
-    return { boss: new BunBoss({ backend: 'sqlite', db: fromBunSqlite(sql), schema: opts.schema, ...extra }), ownedSql: sql };
+    return { boss: new BunBoss({ backend: 'sqlite', db: fromBunSqlite(sql), schema: opts.schema, ...extra }), ownedSql: owned };
   }
   if ('pglite' in storage) {
     // The caller constructs and owns the PGlite instance (bun-boss's adapter contract), so nothing is owned for closing.

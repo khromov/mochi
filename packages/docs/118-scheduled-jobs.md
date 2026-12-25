@@ -51,7 +51,7 @@ await Mochi.serve({
 
 <Callout type="info">
 
-With a SQLite `storage` database, queues and cron share that file by default. That is safe table-wise, but it puts two more writers on one file. If you see lock waits, give cron a file of its own through `cron.storage`.
+With a SQLite `storage` database, queues and cron share that file by default, and one connection to it, so they never wait on each other's locks. Their tables have different prefixes.
 
 </Callout>
 

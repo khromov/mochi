@@ -22,6 +22,12 @@ class RateLimitStoreError extends Error {
 
 type Row = Record<string, unknown>;
 
+// A key is whatever a `key` callback returns, often taken from the request, so its digest is what the database gets:
+// Postgres rejects a NUL byte and an index entry above 2.7 KB, and either would read as the database being down.
+function hashKey(key: string): string {
+  return new Bun.CryptoHasher('sha256').update(JSON.stringify(key)).digest('hex');
+}
+
 // The current window's count goes up, or a window that has ended starts over at 1; `$3` and `$4` are both "now".
 function countSql(table: string): string {
   return (
@@ -49,31 +55,31 @@ export class SqlRateLimitStore implements MochiRateLimitStore {
 
   async hit(key: string, windowMs: number): Promise<{ count: number; resetAt: number }> {
     const now = Date.now();
-    const [row] = await this.statement((table) => countSql(table(RATE_LIMIT_HITS_TABLE)), [key, now + windowMs, now, now]);
+    const [row] = await this.statement((table) => countSql(table(RATE_LIMIT_HITS_TABLE)), [hashKey(key), now + windowMs, now, now]);
     return { count: Number(row?.count), resetAt: Number(row?.reset_at) };
   }
 
   async isBanned(key: string): Promise<boolean> {
-    const rows = await this.statement((table) => `SELECT 1 AS banned FROM ${table(RATE_LIMIT_BANS_TABLE)} WHERE key = $1 AND expires_at > $2`, [key, Date.now()]);
+    const rows = await this.statement((table) => `SELECT 1 AS banned FROM ${table(RATE_LIMIT_BANS_TABLE)} WHERE key = $1 AND expires_at > $2`, [hashKey(key), Date.now()]);
     return rows.length > 0;
   }
 
   async ban(key: string, durationMs: number): Promise<void> {
     await this.statement(
       (table) => `INSERT INTO ${table(RATE_LIMIT_BANS_TABLE)} (key, expires_at) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET expires_at = excluded.expires_at`,
-      [key, Date.now() + durationMs],
+      [hashKey(key), Date.now() + durationMs],
     );
   }
 
   async recordViolation(key: string, windowMs: number): Promise<number> {
     const now = Date.now();
-    const [row] = await this.statement((table) => countSql(table(RATE_LIMIT_VIOLATIONS_TABLE)), [key, now + windowMs, now, now]);
+    const [row] = await this.statement((table) => countSql(table(RATE_LIMIT_VIOLATIONS_TABLE)), [hashKey(key), now + windowMs, now, now]);
     return Number(row?.count);
   }
 
   async reset(key: string): Promise<void> {
     for (const name of [RATE_LIMIT_HITS_TABLE, RATE_LIMIT_BANS_TABLE, RATE_LIMIT_VIOLATIONS_TABLE]) {
-      await this.statement((table) => `DELETE FROM ${table(name)} WHERE key = $1`, [key]);
+      await this.statement((table) => `DELETE FROM ${table(name)} WHERE key = $1`, [hashKey(key)]);
     }
   }
 
@@ -111,7 +117,11 @@ export class SqlRateLimitStore implements MochiRateLimitStore {
       const reason = this.lastError instanceof Error ? this.lastError.message : String(this.lastError);
       throw new RateLimitStoreError(`Rate limit store unavailable, failing fast (${reason})`, { cause: this.lastError });
     }
-    const client = (this.client ??= this.open());
+    // A cleanup that outlives shutdown() must not take the database again, with a timer nobody would stop.
+    const client = foreground ? (this.client ??= this.open()) : this.client;
+    if (!client) {
+      return [];
+    }
     const waitMs = this.storage.type === 'postgres' ? rateLimitSqlStoreTuning.statementTimeoutMs : rateLimitSqlStoreTuning.sqliteBusyWaitMs;
     try {
       const connecting = client.connect();

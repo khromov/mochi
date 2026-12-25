@@ -80,9 +80,9 @@ rateLimit: { limit: 100, window: '1m', storage: { type: 'postgres', url: process
 rateLimit: { limit: 100, window: '1m', storage: 'memory' }
 ```
 
-Limiters that name the same database share one store, the app's database included. A restart does not reset counters in a database and, on Postgres, every instance counts together. `'memory'` is zero config, per process.
+Limiters that name the same database share one store, the app's database included. A restart does not reset counters in a database and, on Postgres, every instance counts together. A counter keeps the window it started with, so a shorter `window` applies to a client only after that client's current window has ended. `'memory'` is zero config, per process.
 
-In a database the counters live in the `mochi_rate_limit_hits`, `mochi_rate_limit_bans` and `mochi_rate_limit_violations` tables, which are part of Mochi's [internal migrations](/docs/database-migrations/#how-migrations-work). The store uses the [connection](/docs/cache/#connections) that caches and captcha nonces in that database use, so it adds no pool of its own.
+In a database the counters live in the `mochi_rate_limit_hits`, `mochi_rate_limit_bans` and `mochi_rate_limit_violations` tables, which are part of Mochi's [internal migrations](/docs/database-migrations/#how-migrations-work). The store uses the [connection](/docs/cache/#connections) that caches and captcha nonces in that database use, so it adds no pool of its own. A key is stored as its SHA-256 digest, so it can hold any characters and be any length.
 
 A check must not hold a request up. When the database is slow, locked or unreachable, the check fails and [`onStoreError`](#options) decides, which allows the request by default:
 

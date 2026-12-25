@@ -3,8 +3,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { Database } from 'bun:sqlite';
 import { createCronJob } from './cron';
-import { closeAllQueueResources, registeredCronNames, resolveCronStorage, startCronRuntime } from './queue';
+import { closeAllQueueResources, createQueueDescriptor, mountQueues, registeredCronNames, resolveCronStorage, startCronRuntime, startQueueRuntime } from './queue';
 import { mochiEvents } from './events';
+import { pinGlobal } from './utils/globalState';
 
 // A low monitor interval makes a `* * * * *` schedule fire within seconds, because bun-boss fires when the previous occurrence is under a minute old.
 const runtimeOpts = { development: false, jitterMs: 0, cronMonitorIntervalSeconds: 1, cronWorkerIntervalSeconds: 1, workerPollingSeconds: 1 };
@@ -39,6 +40,43 @@ describe('resolveCronStorage', () => {
     expect(resolveCronStorage({ storage: app, cron: { storage: 'memory' } })).toBe('memory');
     expect(resolveCronStorage({ storage: app, cron: {} })).toBe(app);
   });
+});
+
+describe('queues and cron on one SQLite file', () => {
+  // With a connection each, bun-boss waited out its busy timeout on the only thread whenever one of them wrote during
+  // the other's transaction: 40 seconds of boot in development for an app shaped like this one.
+  test('share one connection, so cron starting beside running workers never stalls the process', async () => {
+    const storage = tmpSqlite();
+    const connections = pinGlobal('__mochi_queue_sqlite_handles__', () => new Map<string, unknown>());
+    const errors: string[] = [];
+    const onError = ({ error }: { error: string }) => errors.push(error);
+    mochiEvents.on('queue:error', onError);
+    let longestStall = 0;
+    let last = performance.now();
+    const monitor = setInterval(() => {
+      const now = performance.now();
+      longestStall = Math.max(longestStall, now - last - 20);
+      last = now;
+    }, 20);
+    try {
+      await startQueueRuntime(storage);
+      await mountQueues(
+        [0, 1, 2].map((i) => createQueueDescriptor(`shared-${i}`, { process: async () => {}, concurrency: 4 })),
+        'sync',
+      );
+      await startCronRuntime([createCronJob('nightly', '0 3 * * *', () => {})], { cronStorage: storage, development: true, jitterMs: 0 });
+      await Bun.sleep(1_000);
+      expect(connections.size).toBe(1);
+      expect(errors).toEqual([]);
+      expect(longestStall).toBeLessThan(2_000);
+
+      await closeAllQueueResources();
+      expect(connections.size).toBe(0);
+    } finally {
+      clearInterval(monitor);
+      mochiEvents.off('queue:error', onError);
+    }
+  }, 120_000);
 });
 
 describe('startCronRuntime', () => {

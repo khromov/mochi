@@ -8,6 +8,7 @@ import { FileStorage, SqliteStorage, isBlobRef, type SqliteStorageOptions } from
 import { sqlBackendStats, sqlCacheTuning } from './sql-backend';
 import { sweepBatchSql } from './sql-storage';
 import {
+  expectArraySubclassStoredAsArray,
   expectMissAndHitAgree,
   expectStoredAsWritten,
   expectUnstorableReportedNotCached,
@@ -444,6 +445,10 @@ describe('SqliteStorage values and keys match FileStorage', () => {
 
   test('a value that cannot be represented fails the write and names where it is', async () => {
     await expectUnsupportedValuesRefused(makeStorage(), 'SqliteStorage');
+  });
+
+  test('an array subclass, such as a database result, is stored and reads back as a plain array', async () => {
+    await expectArraySubclassStoredAsArray(makeStorage());
   });
 
   test('a view over part of a buffer is stored as its own bytes', async () => {
