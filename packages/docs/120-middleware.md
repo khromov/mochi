@@ -207,6 +207,49 @@ To block everything that your `fetch` function answers, check [`event.kind`](#ev
 | A [server island](/docs/server-islands/)           | `'/_mochi/island/:componentName'`                  | `{ componentName: 'MemberList_ab12cd34' }` |
 | A JS or CSS file, your own `fetch` function, a 404 | `null`                                             | `{}`                                       |
 
+#### Pathname warning
+
+<VersionNote since="0.10.0" message="The warning is new in 0.10.0." />
+
+This check uses only the pathname:
+
+```ts
+// file: src/handle.ts
+import type { Handle } from 'mochi-framework';
+
+export const onlyPathname: Handle = async ({ event, resolve }) => {
+  if (event.url.pathname.startsWith('/admin/')) {
+    return new Response('Forbidden', { status: 403 });
+  }
+  return resolve(event);
+};
+```
+
+In development, Mochi finds such a line and prints a warning:
+
+```plaintext
+[mochi] src/handle.ts:5 reads `url.pathname`, but never `event.route`, on the route '/admin/*'. The path in the URL can point to a different page than the one that the visitor gets. If this line blocks a page, check `event.route` first, then the pathname. If it does not, put this comment above the line: // mochi-ignore-pathname: <reason>. More: https://mochi.fast/docs/middleware/#pathname-warning
+```
+
+To fix it, see [Block an area](#block-an-area). Check `event.route` first, as the example there does. If the pathname comes first, your check can stop before it reads `event.route`, and you still see the warning.
+
+If the line does not block anything, put this comment at the end of the line that the warning names, or directly above that line:
+
+```ts
+// mochi-ignore-pathname: only picks a theme
+if (event.url.pathname.startsWith('/blog/')) event.locals.theme = 'serif';
+```
+
+You see the warning once per line, and only for a route with a `*` or a `:param`. After you change your middleware or this comment, restart the server. The same warning exists for `protect()` and `blockedMessage()` in [Protection Mode](/docs/protection/#choosing-what-to-protect). `logger: { level: 'error' }` turns off all warnings, and this one too.
+
+**No warning does not mean that your check is safe.** Mochi does not see:
+
+- What you do with `event.route`. If you only log it, or copy it with `{ ...event }`, there is no warning.
+- A path that you take from `event.url.href`, from `event.request.url` or from your own URL class.
+- A check in `node_modules`, in a route handler or in your own `fetch` function.
+- A `pathname` in the parameters of an `async` handle, as in `async ({ event: { url: { pathname } } }) =>`. Read it inside the function instead.
+- Which handle reads what, if you call `sequence()` inside another handle. Mochi then treats them as one handle.
+
 ### `event.kind`
 
 <VersionNote since="0.10.0" message="Earlier versions skipped middleware for server-island fetches; the 'island' kind was added in 0.10.0." />

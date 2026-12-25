@@ -166,8 +166,9 @@ Detect warmup hits with `event.isWarmup` (in [middleware](/docs/middleware/)) an
 
 ```ts
 const analytics: Handle = async ({ event, resolve }) => {
+  const response = await resolve(event);
   if (!event.isWarmup) track(event.url.pathname); // skip warmup hits
-  return resolve(event);
+  return response;
 };
 ```
 
