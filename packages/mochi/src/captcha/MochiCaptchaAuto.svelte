@@ -3,11 +3,24 @@
   import { logger, isDev } from 'mochi-framework';
   import type { MochiProtectionMode } from '../protection/types';
   import MochiCaptcha from './MochiCaptcha.svelte';
-  import { CAPTCHA_STEPS, DEFAULT_CAPTCHA_SOLVE_BUDGET_MS, CAPTCHA_SOLVE_SLICE_MS, PROTECTION_SLIDE_MIN_AGE_MS, chainInput, sha256Hex, solvePowSlice } from './pow';
+  import {
+    CAPTCHA_STEPS,
+    DEFAULT_CAPTCHA_SOLVE_BUDGET_MS,
+    CAPTCHA_SOLVE_SLICE_MS,
+    PROTECTION_CHECK_PARAM,
+    PROTECTION_COOKIE_LOST_STATUS,
+    PROTECTION_SLIDE_MIN_AGE_MS,
+    chainInput,
+    sha256Hex,
+    solvePowSlice,
+  } from './pow';
 
   const PROGRESS_AFTER_MS = 2000;
   const PROGRESS_INTERVAL_MS = 1000;
   const STALE_CHECK_INTERVAL_MS = 5000;
+  const CHECK_TIMEOUT_MS = 5000;
+  const RELOAD_GRACE_MS = 1000;
+  const CLOCK_ROUNDING_MS = 100;
 
   let {
     token = '',
@@ -23,6 +36,8 @@
     errorLabel = 'Verification failed',
     retryLabel = 'Try again',
     exhaustedLabel = "We couldn't verify your browser. Please try again later.",
+    cookiesLabel = 'This site needs cookies to check your browser. Allow cookies for this site, then try again.',
+    embeddedLabel = "This page can't check your browser inside another website. Open it in its own tab.",
     noscriptLabel = 'JavaScript is required to verify your browser.',
   }: {
     token?: string;
@@ -38,10 +53,12 @@
     errorLabel?: string;
     retryLabel?: string;
     exhaustedLabel?: string;
+    cookiesLabel?: string;
+    embeddedLabel?: string;
     noscriptLabel?: string;
   } = $props();
 
-  let phase = $state<'idle' | 'solving' | 'submitting' | 'verified' | 'error' | 'exhausted'>('solving');
+  let phase = $state<'idle' | 'solving' | 'submitting' | 'verified' | 'error' | 'exhausted' | 'cookies'>('solving');
   let error = $state<string | null>(null);
   // A configuration mistake can't be retried into working, so it gets no retry
   // affordance.
@@ -61,23 +78,43 @@
   // Attempts survive the reload each retry performs, so the count has to live outside the
   // document; sessionStorage scopes it to the tab and forgets it when the tab closes.
   const ATTEMPTS_KEY = 'mochi-protection-attempts';
-  function readAttempts(): number {
+  const RELOADED_AT_KEY = 'mochi-protection-reloaded-at';
+  function readStored(key: string): number {
     try {
-      return Number(sessionStorage.getItem(ATTEMPTS_KEY)) || 0;
+      return Number(sessionStorage.getItem(key)) || 0;
     } catch {
       return 0;
     }
   }
-  function writeAttempts(count: number) {
+  function writeStored(key: string, value: number) {
     try {
-      if (count <= 0) {
-        sessionStorage.removeItem(ATTEMPTS_KEY);
+      if (value <= 0) {
+        sessionStorage.removeItem(key);
       } else {
-        sessionStorage.setItem(ATTEMPTS_KEY, String(count));
+        sessionStorage.setItem(key, String(value));
       }
     } catch {
       // Storage unavailable (privacy mode) — the visitor just keeps the retry affordance.
     }
+  }
+
+  const readAttempts = () => readStored(ATTEMPTS_KEY);
+
+  const isReload = () => (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined)?.type === 'reload';
+
+  // Only the next interstitial can tell whether a reload worked: if it did, the failures before it are forgiven.
+  function lastReloadFailed(): boolean {
+    const reloadedAt = readStored(RELOADED_AT_KEY);
+    if (reloadedAt === 0) {
+      return false;
+    }
+    writeStored(RELOADED_AT_KEY, 0);
+    const navigatedAfterMs = Date.now() - performance.now() - reloadedAt;
+    if (navigatedAfterMs > -CLOCK_ROUNDING_MS && navigatedAfterMs < RELOAD_GRACE_MS) {
+      return true;
+    }
+    writeStored(ATTEMPTS_KEY, 0);
+    return false;
   }
 
   function cancelSolve() {
@@ -90,7 +127,7 @@
 
   function countFailure() {
     const attempts = readAttempts() + 1;
-    writeAttempts(attempts);
+    writeStored(ATTEMPTS_KEY, attempts);
     if (attempts >= maxAttempts) {
       phase = 'exhausted';
     }
@@ -135,7 +172,9 @@
 
   onMount(() => {
     mounted = true;
-    if (readAttempts() >= maxAttempts) {
+    if (lastReloadFailed()) {
+      failWith('Verified, but the page is still blocked after the reload — do all instances use the same MOCHI_KEY?');
+    } else if (readAttempts() >= maxAttempts) {
       phase = 'exhausted';
     } else if (validateProps()) {
       if (mode === 'slide') {
@@ -280,17 +319,56 @@
       failWith(detail ?? `Verification endpoint answered ${res.status}`);
       return;
     }
+    await reloadUnlessCookieLost(mine);
+  }
+
+  // Asks at this page's own URL, because a proxy can drop the cookie on some paths and keep it on others.
+  async function reloadUnlessCookieLost(mine: number) {
+    const url = `${location.origin}${location.pathname}?${PROTECTION_CHECK_PARAM}`;
+    const status = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) }).then(
+      (res) => res.status,
+      () => null,
+    );
+    if (generation !== mine) {
+      return;
+    }
+    if (status === PROTECTION_COOKIE_LOST_STATUS) {
+      phase = 'cookies';
+      logger.error('captcha: verified, but the clearance cookie did not come back — the browser or a proxy dropped it');
+      return;
+    }
+    writeStored(RELOADED_AT_KEY, Date.now());
+    // Without storage the next page cannot notice that this reload failed, so a page that is a reload itself waits for a click.
+    if (readStored(RELOADED_AT_KEY) === 0 && isReload()) {
+      failWith('Verified, but this browser has no storage to notice a reload loop');
+      return;
+    }
     phase = 'verified';
-    writeAttempts(0);
     location.reload();
   }
 </script>
 
 {#if mounted && !suppressed}
-  <div class="captcha-auto" class:errored={phase === 'error' || phase === 'exhausted'}>
+  <div class="captcha-auto" class:errored={phase === 'error' || phase === 'exhausted' || phase === 'cookies'}>
     {#if phase === 'exhausted'}
       <div class="box error-box">
         <span class="status" role="alert">{exhaustedLabel}</span>
+      </div>
+    {:else if phase === 'cookies'}
+      <!-- Around the control: an alert inside it leaves the control without an accessible name. -->
+      <div role="alert">
+        {#if window.self === window.top}
+          <button type="button" class="box error-box" onclick={retry}>
+            <span class="status">
+              {cookiesLabel}
+              <u>{retryLabel}</u>
+            </span>
+          </button>
+        {:else}
+          <a class="box error-box" href={location.href} target="_blank">
+            <span class="status">{embeddedLabel}</span>
+          </a>
+        {/if}
       </div>
     {:else if phase === 'error' && errorRetryable}
       <button type="button" class="box error-box" onclick={retry}>
@@ -411,6 +489,10 @@
   .captcha-auto button.error-box {
     font: inherit;
     cursor: pointer;
+  }
+
+  .captcha-auto a.error-box {
+    color: var(--mochi-captcha-error-text, #8a3324);
   }
 
   .captcha-auto .error-box .status {

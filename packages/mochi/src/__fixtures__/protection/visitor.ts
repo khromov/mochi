@@ -12,15 +12,24 @@ export interface VisitorOptions {
   /** Drops `setInterval`, to prove that something works without waiting for a timer. */
   noIntervals?: boolean;
   colorScheme?: 'light' | 'dark';
+  /** Keeps no cookie, like a browser set to block them. */
+  blockCookies?: boolean;
+  /** Throws on storage access, which browsers do as soon as cookies are blocked. */
+  blockStorage?: boolean;
+  /** Loads every page as if it were inside an iframe. */
+  framed?: boolean;
 }
 
 /** A browser tab running the interstitial's real client bundle against a real server. */
 export class Visitor {
   verifyPosts = 0;
+  pageLoads = 0;
   readonly options: VisitorOptions;
   private readonly browser: Browser;
   private readonly page: BrowserPage;
   private sessionStorage: BrowserWindow['sessionStorage'] | undefined;
+  private navigatedAt = 0;
+  private navigationType: 'navigate' | 'reload' = 'navigate';
 
   constructor(base: string, options: VisitorOptions = {}) {
     this.options = options;
@@ -37,7 +46,22 @@ export class Visitor {
             }
             // happy-dom starts each document with empty session storage, where a real tab keeps it across reloads.
             this.sessionStorage ??= window.sessionStorage;
-            Object.defineProperty(window, 'sessionStorage', { configurable: true, value: this.sessionStorage });
+            Object.defineProperty(window, 'sessionStorage', {
+              configurable: true,
+              get: () => {
+                if (this.options.blockStorage) {
+                  throw new window.DOMException('Access is denied for this document.', 'SecurityError');
+                }
+                return this.sessionStorage;
+              },
+            });
+            // happy-dom counts from the start of the process, where a browser counts from the navigation.
+            const { navigatedAt, navigationType: type } = this;
+            const performance = { now: () => Date.now() - navigatedAt, getEntriesByType: () => [{ type }] };
+            Object.defineProperty(window, 'performance', { configurable: true, value: performance });
+            this.navigationType = 'reload';
+            // happy-dom's top window is another object than `self` even outside an iframe.
+            Object.defineProperty(window, 'top', { configurable: true, value: this.options.framed ? {} : window.self });
           },
         },
         fetch: {
@@ -45,7 +69,12 @@ export class Visitor {
           requestHeaders: [{ url: /\/protection\/verify/, headers: { Origin: base } }],
           interceptor: {
             beforeAsyncRequest: async ({ request, window }) => {
-              if (!request.url.includes('/protection/verify')) {
+              const { pathname, search } = new URL(request.url);
+              if (!pathname.startsWith('/_mochi/') && search === '') {
+                this.pageLoads++;
+                this.navigatedAt = Date.now();
+              }
+              if (!pathname.includes('/protection/verify')) {
                 return undefined;
               }
               this.verifyPosts++;
@@ -62,10 +91,14 @@ export class Visitor {
         },
       },
     });
+    const jar = this.browser.defaultContext.cookieContainer;
+    const addCookies = jar.addCookies.bind(jar);
+    jar.addCookies = (cookies) => (this.options.blockCookies ? { changed: [], deleted: [] } : addCookies(cookies));
     this.page = this.browser.newPage();
   }
 
   async open(url: string): Promise<void> {
+    this.navigationType = 'navigate';
     await this.page.goto(url);
   }
 
@@ -113,6 +146,10 @@ export class Visitor {
 
   clickRetry(): void {
     (this.window.document.querySelector('button.error-box') as HTMLElement).click();
+  }
+
+  forgetCookies(): void {
+    this.browser.defaultContext.cookieContainer.clearCookies();
   }
 
   /** What a tab switch, a wake-up or a restored tab delivers. */
