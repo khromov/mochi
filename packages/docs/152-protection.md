@@ -32,11 +32,34 @@ await Mochi.serve({
 });
 ```
 
-That alone protects **every** route — pages, APIs, WebSockets, SSE, and unmatched URLs handled by your `fetch` fallback.
+That alone protects every route made with a `Mochi.*` helper, server islands, `publicDir` files, and unmatched URLs handled by your `fetch` fallback. It does **not** protect raw Bun route values or `staticDirs`:
+
+| Route                                                            | Protected                         | To protect it                                                   |
+| ---------------------------------------------------------------- | --------------------------------- | --------------------------------------------------------------- |
+| `Mochi.page`, `Mochi.api`, `Mochi.ws`, `Mochi.sse`, `Mochi.file` | Yes                               |                                                                 |
+| Server islands                                                   | Yes                               |                                                                 |
+| `publicDir` files                                                | Yes, unless `protectFiles: false` |                                                                 |
+| Unmatched URLs with a `fetch` fallback                           | Yes                               |                                                                 |
+| Plain function, `(req) => Response`                              | **No**                            | Wrap it in `Mochi.api()`                                        |
+| Method map, `{ GET, POST }`                                      | **No**                            | Use one `Mochi.api()` handler that branches on `method`         |
+| Static `Response`                                                | **No**                            | Return a new one from `Mochi.api()`                             |
+| `Bun.file()`                                                     | **No**                            | Use `Mochi.file()`                                              |
+| HTML import                                                      | **No**                            | Build the page with `Mochi.page()`                              |
+| `staticDirs` mount                                               | **No**                            | Put the files in `publicDir`, or serve them with `Mochi.file()` |
+| Framework assets and image endpoints                             | **No**                            | Not possible, see [below](#choosing-what-to-protect)            |
+
+```ts
+routes: {
+  '/export': () => new Response(csv), // not protected
+  '/report': Mochi.api(() => new Response(csv)), // protected
+},
+```
+
+Raw Bun route values and `staticDirs` skip Mochi's request pipeline: `protect()` is never called for them, and [`handle` middleware](/docs/middleware/) does not run, so it cannot gate them either.
 
 ### Choosing what to protect
 
-`protect()` is an optional callback that runs on every request; return `true` to protect a resource. It receives `{ kind, path, url, request }`, so branching on route kind or path prefix is one line:
+`protect()` is an optional callback that runs on every request Mochi can gate; return `true` to protect a resource. It receives `{ kind, path, url, request }`, so branching on route kind or path prefix is one line:
 
 ```ts
 protection: {
