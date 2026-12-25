@@ -1,6 +1,7 @@
 import type { Server } from 'bun';
 import type { RegistryCore, RenderResult } from '../runtime/registryCore';
 import { mintCaptcha } from '../captcha/captcha';
+import { getCaptchaRuntime } from '../captcha/config';
 import { requestContext, type MochiRequestContext } from '../runtime/requestContext';
 import { finalizeCookieHeaders, type MochiCookieJar } from '../runtime/cookies';
 import { getClientAddress, type MochiProxyOptions } from '../runtime/proxy';
@@ -106,6 +107,8 @@ export function createProtectionRuntime(deps: {
           solveBudgetMs: minted.solveBudgetMs,
           verifyUrl,
           maxAttempts: options.maxAttempts,
+          mode: options.mode,
+          tokenMaxAgeMs: getCaptchaRuntime().options.maxAgeMs,
         }),
       );
       html = renderShell(result);
@@ -149,7 +152,7 @@ export function createProtectionRuntime(deps: {
     }
     // Reading through the jar marks it accessed, so finalizeCookieHeaders varies
     // this and every cleared response on Cookie — shared caches stay honest.
-    if (hasValidClearance(input.cookies.get(options.cookieName), options.maxAgeMs, options.bits)) {
+    if (hasValidClearance(input.cookies.get(options.cookieName), options.maxAgeMs, options.bits, options.mode)) {
       return undefined;
     }
     return finalizeCookieHeaders(await blockedResponse(input, ctx), input.cookies);

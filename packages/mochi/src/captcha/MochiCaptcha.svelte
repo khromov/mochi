@@ -18,6 +18,9 @@
     errorLabel = 'Verification failed — tap to try again',
     noscriptLabel = 'JavaScript is required to complete this captcha.',
     verified = $bindable(false),
+    onslide,
+    onsolve,
+    onfail,
   }: {
     token?: string;
     bits?: number;
@@ -29,6 +32,10 @@
     errorLabel?: string;
     noscriptLabel?: string;
     verified?: boolean;
+    // Internal, for MochiCaptchaAuto's slide mode: forms read the hidden inputs instead.
+    onslide?: () => void;
+    onsolve?: (powNonce: string) => void;
+    onfail?: () => void;
   } = $props();
 
   let solved = $state(false);
@@ -105,6 +112,7 @@
     activePointer = null;
     // `error` level, so it survives the production default of `warn`.
     logger.error(`captcha: ${detail}`);
+    onfail?.();
   }
 
   /** Mirrors the server's own bounds in `resolveCaptchaOptions` — keep in step. */
@@ -162,6 +170,7 @@
 
   function startSolve(challenge: string) {
     logger.log(`captcha: chain complete, solving ${bits}-bit proof-of-work over ${challenge.slice(0, 16)}…`);
+    onslide?.();
 
     const mine = generation;
     const startedAt = Date.now();
@@ -190,6 +199,7 @@
         powNonce = result.nonce;
         progressAttempts = null;
         logger.log(`captcha: solved in ${Date.now() - startedAt}ms — nonce ${result.nonce} after ${Number(result.nonce) + 1} attempts`);
+        onsolve?.(result.nonce);
         return;
       }
       nonce = result.next;

@@ -28,7 +28,7 @@ await Mochi.serve({
   proxy: { origin: process.env.MOCHI_ORIGIN || `http://localhost:${PORT}` },
   handle: immutableAssets,
   // No public file belongs to the HN demo, and gating files would cost them their 304 responses.
-  protection: { enabled: true, protect: isHnRequest, protectFiles: false },
+  protection: { enabled: true, mode: 'slide', protect: isHnRequest, protectFiles: false },
   filters: {
     'consoleLogger:line': (line, ctx) => (ctx.path.startsWith('/health') ? null : silenceInternalRoutes(line, ctx)),
   },

@@ -2,11 +2,11 @@
   import MochiCaptchaAuto from '../../captcha/MochiCaptchaAuto.svelte';
   import type { MochiProtectionPageProps } from '../../protection/types';
 
-  let { token, bits, solveBudgetMs, verifyUrl, maxAttempts }: MochiProtectionPageProps = $props();
+  let props: MochiProtectionPageProps = $props();
 </script>
 
 <svelte:head>
-  <title>Checking your browser…</title>
+  <title>{props.mode === 'slide' ? 'Confirm to continue' : 'Checking your browser…'}</title>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="robots" content="noindex" />
 </svelte:head>
@@ -16,9 +16,9 @@
     <span class="brand">
       <span class="logo" aria-hidden="true">🍡</span><span>mochi</span>
     </span>
-    <p class="message">Please wait, we're validating your browser...</p>
-    <div class="widget">
-      <MochiCaptchaAuto mochi:hydrate {token} {bits} {solveBudgetMs} {verifyUrl} {maxAttempts} />
+    <p class="message">{props.mode === 'slide' ? 'One quick check before the page loads.' : "Please wait, we're validating your browser..."}</p>
+    <div class="widget" class:slide={props.mode === 'slide'}>
+      <MochiCaptchaAuto mochi:hydrate {...props} />
     </div>
   </main>
 </div>
@@ -92,6 +92,10 @@
     width: min(320px, 100%);
   }
 
+  .slide {
+    --mochi-captcha-hint-text: var(--mochi-protection-ink-soft);
+  }
+
   @media (prefers-color-scheme: dark) {
     .wrap {
       --mochi-protection-bg: #1a1815;
@@ -105,10 +109,16 @@
       --mochi-captcha-track-bg: #23201c;
       --mochi-captcha-accent: #9ab8a3;
       --mochi-captcha-accent-soft: #2f3b33;
+      --mochi-captcha-accent-soft-text: #c7e0cd;
+      --mochi-captcha-handle-bg: #1a1815;
       --mochi-captcha-hint-text: #a39e94;
       --mochi-captcha-error-bg: #2b1e1b;
       --mochi-captcha-error-border: #4a322c;
       --mochi-captcha-error-text: #e0a294;
+    }
+
+    .slide {
+      --mochi-captcha-hint-text: #b0aba1;
     }
   }
 </style>

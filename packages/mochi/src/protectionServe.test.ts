@@ -6,6 +6,7 @@ import { Mochi } from './Mochi';
 import { mintCaptcha, solveCaptcha } from './captcha/captcha';
 import { encryptPayload } from './islands/payloadCrypto';
 import { PROTECTION_AAD, PROTECTION_CLEARANCE_COOKIE } from './protection/config';
+import { Visitor } from './__fixtures__/protection/visitor';
 
 const FIXTURE_PAGE = path.join(import.meta.dir, '__fixtures__', 'protection', 'Page.svelte');
 const VALIDATING_TEXT = "Please wait, we're validating your browser...";
@@ -89,6 +90,17 @@ describe('Mochi.serve({ protection })', () => {
     const asset = await fetch(`${base}${match![1]}`);
     expect(asset.status).toBe(200);
   });
+
+  test('without a mode the interstitial solves, verifies and reloads into the page on its own', async () => {
+    const visitor = new Visitor(base);
+    try {
+      await visitor.open(`${base}/members`);
+      await visitor.waitForText('[data-testid="protected-page"]', 'cleared: members');
+      expect(visitor.verifyPosts).toBe(1);
+    } finally {
+      await visitor.close();
+    }
+  }, 30_000);
 
   test('an unprotected route answers normally with no clearance', async () => {
     const page = await fetch(`${base}/open`);
