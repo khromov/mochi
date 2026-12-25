@@ -4,10 +4,9 @@ export type MochiProtectionKind = 'page' | 'api' | 'ws' | 'sse' | 'island' | 'fi
 export type MochiProtectionMode = 'auto' | 'slide';
 
 interface MochiProtectionContextBase {
-  /** The same value as `url.pathname`. Not safe to check alone: `GET /admin/../open` runs the route `'/admin/*'`, but this is `'/open'`. Check `route` too. */
-  path: string;
   /** The route that runs, as declared (`'/user/:id'`). For a `publicDir` file it is the file's URL, and for `'fallback'` it is `null`. */
   route: string | null;
+  /** Do not check `url.pathname` alone: `GET /admin/../open` runs the route `'/admin/*'`, but `url.pathname` is `'/open'`. Check `route` too. */
   url: URL;
   request: Request;
 }

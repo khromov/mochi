@@ -3,7 +3,7 @@ import type { Server } from 'bun';
 import { resolveProtectionOptions, DEFAULT_PROTECTION_MAX_AGE_MS, DEFAULT_PROTECTION_MAX_ATTEMPTS, PROTECTION_AAD, PROTECTION_CLEARANCE_COOKIE } from './config';
 import { mintClearanceToken, hasValidClearance } from './clearance';
 import { createProtectionRuntime, type ProtectionGateInput } from './gate';
-import type { MochiProtectionKind, ResolvedProtectionOptions } from './types';
+import type { MochiProtectionKind, MochiProtectionOptions, ResolvedProtectionOptions } from './types';
 import { PROTECTION_SLIDE_MIN_AGE_MS } from '../captcha/pow';
 import { encryptPayload } from '../islands/payloadCrypto';
 import { MochiCookieJar } from '../runtime/cookies';
@@ -287,19 +287,27 @@ describe('protection gate', () => {
 
   test('protect() selects what is gated and receives the request context', async () => {
     installConfig();
-    const seen: Array<{ kind: string; path: string; route: string | null }> = [];
+    const seen: Array<Record<string, unknown>> = [];
     const { gate } = makeRuntime({
-      protect: (ctx) => {
-        seen.push({ kind: ctx.kind, path: ctx.path, route: ctx.route });
-        return ctx.kind === 'api';
+      protect: ({ request, url, ...rest }) => {
+        seen.push({ ...rest, pathname: url.pathname, sameRequest: request.url === url.href });
+        return rest.kind === 'api';
       },
     });
     expect(await gate(input('page', '/members/', undefined, '/members'))).toBeUndefined();
     expect(await gate(input('api', '/api/data', undefined, '/api/:name'))).toBeDefined();
     expect(seen).toEqual([
-      { kind: 'page', path: '/members/', route: '/members' },
-      { kind: 'api', path: '/api/data', route: '/api/:name' },
+      { kind: 'page', route: '/members', params: {}, pathname: '/members/', sameRequest: true },
+      { kind: 'api', route: '/api/:name', params: {}, pathname: '/api/data', sameRequest: true },
     ]);
+  });
+
+  test('the pathname has one name, so a leftover `path` is a type error', () => {
+    // @ts-expect-error `path` only repeated `url.pathname`.
+    const protect: MochiProtectionOptions['protect'] = ({ path }) => path === '/members';
+    // @ts-expect-error `path` only repeated `url.pathname`.
+    const blockedMessage: MochiProtectionOptions['blockedMessage'] = (ctx) => ctx.path;
+    expect([protect, blockedMessage]).toHaveLength(2);
   });
 
   test('a throwing protect() fails closed', async () => {
@@ -329,8 +337,8 @@ describe('protection gate', () => {
 
   test('a blockedMessage callback receives the request context', async () => {
     installConfig();
-    const { gate } = makeRuntime({ blockedMessage: (ctx) => `${ctx.kind}:${ctx.path}:${ctx.route}` });
-    expect(await (await gate(input('api', '/api/x', undefined, '/api/:name')))!.json()).toMatchObject({ error: 'api:/api/x:/api/:name' });
+    const { gate } = makeRuntime({ blockedMessage: ({ request: _request, url, ...rest }) => `${url.pathname} ${JSON.stringify(rest)}` });
+    expect(await (await gate(input('api', '/api/x', undefined, '/api/:name')))!.json()).toEqual({ error: '/api/x {"kind":"api","route":"/api/:name","params":{}}' });
   });
 
   test('a throwing blockedMessage callback falls back to the default', async () => {

@@ -79,7 +79,7 @@ Switching an app to `slide` challenges visitors again who passed the automatic c
 
 ### Choosing what to protect
 
-`protect()` is an optional callback that runs on every request Mochi can gate; return `true` to protect a resource. It receives `{ kind, route, params, url, path, request }`, so branching on the kind is one line:
+`protect()` is an optional callback that runs on every request Mochi can gate; return `true` to protect a resource. It receives `{ kind, route, params, url, request }`, so branching on the kind is one line:
 
 ```ts
 protection: {
@@ -112,8 +112,6 @@ protection: {
 <Callout type="danger">
 
 **Do not check `url.pathname` alone.** A client can send `GET /members/../open`. Your route `'/members/*'` runs, because Bun does not treat `..` in a special way. But in `url.pathname`, `..` means "go up one level", so it is `'/open'`. Checking `route` as well catches this request.
-
-`path` is a shorter name for `url.pathname`. It is the same value, so using `path` does not help.
 
 </Callout>
 

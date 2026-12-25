@@ -147,7 +147,7 @@ export function createProtectionRuntime(deps: {
     }
     const { kind, url, route, request } = input;
     // The cast ties `kind` to its params, which TypeScript cannot follow through `input`.
-    const ctx = { kind, path: url.pathname, route, params: extractParams(request), url, request } as MochiProtectionContext;
+    const ctx = { kind, route, params: extractParams(request), url, request } as MochiProtectionContext;
     if (!isProtected(ctx)) {
       return undefined;
     }
