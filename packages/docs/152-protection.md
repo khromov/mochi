@@ -130,6 +130,37 @@ Never gated, regardless of `protect()`: framework client assets (the interstitia
 
 A browser calling a protected API from an already-cleared page carries the cookie automatically, so in practice only direct, cookie-less clients see the API 403. The non-HTML bodies use `blockedMessage` (default shown above).
 
+### When the cookie gets lost
+
+A visitor who passed the check has a cookie that says so. If the browser does not keep that cookie, the visitor cannot get in. So before the widget reloads the page, it asks the server if the cookie came back. If it did not, the page stays where it is and shows this message, with a **Try again** button:
+
+> This site needs cookies to check your browser. Allow cookies for this site, then try again.
+
+To write your own text, set `cookiesLabel` in your [own interstitial](#customizing-the-interstitial):
+
+```svelte
+<MochiCaptchaAuto mochi:hydrate {...props} cookiesLabel="Our shop needs cookies. Please allow them, then try again." />
+```
+
+Do you see the message although your browser allows cookies? Then look for one of these mistakes:
+
+| Mistake                                                                                                            | Example                                                                                         | Fix                                                                             |
+| ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `proxy.origin` starts with `https://`, but you open the site with `http://`. Browsers do not keep the cookie then. | `proxy.origin` is `https://shop.example`, and you open `http://192.168.1.20:3333` on your phone | Open the `https://` address, or set `proxy.origin` to the address that you open |
+| A proxy or CDN in front of your app removes the cookie.                                                            | An nginx rule with `proxy_hide_header Set-Cookie`                                               | Let `Set-Cookie` and `Cookie` through                                           |
+
+The first mistake also prints a warning in the server log. In production, the visitor sees "Verification failed" for it instead.
+
+On a page inside an iframe on another website, browsers never send the cookie, so allowing cookies does not help. The visitor gets a link instead: "This page can't check your browser inside another website. Open it in its own tab." (`embeddedLabel`). If other websites may show a page of yours, do not protect that page:
+
+```ts
+protection: {
+  enabled: true,
+  // blog.example shows /widget in an iframe.
+  protect: ({ route }) => route !== '/widget',
+},
+```
+
 ### Options
 
 ```ts
@@ -150,7 +181,7 @@ protection: {
 - **`mode`** — `'auto'` solves on its own, `'slide'` waits for the visitor to [slide](#slide-to-confirm). Default: `'auto'`.
 - **`bits`** — proof-of-work difficulty in leading zero bits; each extra bit doubles the expected work. Default: 19.
 - **`maxAgeMs`** — how long a passed verification lasts. The clearance is a sealed `{ iat }` token in the clearance cookie (`HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` on https); both the cookie's `Max-Age` and the server-side check use this value. It's keyed off `MOCHI_KEY`, so clearances survive restarts and work across instances.
-- **`maxAttempts`** — after this many failed verification attempts the widget stops retrying and shows a terminal message instead (the `exhaustedLabel` prop on `<MochiCaptchaAuto />`). The count lives in `sessionStorage`, so closing the tab resets it. Default: 5.
+- **`maxAttempts`** — after this many failed verification attempts the widget stops retrying and shows a terminal message instead (the `exhaustedLabel` prop on `<MochiCaptchaAuto />`). A reload that leads straight back to the interstitial also counts. The count lives in `sessionStorage`, so closing the tab resets it. Default: 5.
 - **`protectFiles`** — also gate `publicDir` static files (they hit `protect()` as kind `file`). Default: `true`.
 - **`cookieName`** — rename the clearance cookie. Default: `_mochi_clearance`.
 - **`blockedMessage`** — the 403 body blocked non-HTML kinds receive: the `error` field of the api JSON and the plain-text body for `ws`/`sse`/`island`/`file`. A string, or a callback receiving the same context as `protect()`. Default: `"Browser verification required"`.

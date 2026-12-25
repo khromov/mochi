@@ -37,6 +37,9 @@ export const DEFAULT_CAPTCHA_SOLVE_BUDGET_MS = 60_000;
  */
 export const PROTECTION_SLIDE_MIN_AGE_MS = 1000;
 
+/** Query parameter that makes a page's protection gate say whether the clearance cookie arrived, instead of serving the page. */
+export const PROTECTION_CHECK_PARAM = 'mochi-protection-check';
+
 export function chainInput(prev: string, step: number): string {
   return `${prev}:step${step}`;
 }

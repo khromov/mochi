@@ -1,10 +1,10 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import type { Server } from 'bun';
 import { resolveProtectionOptions, DEFAULT_PROTECTION_MAX_AGE_MS, DEFAULT_PROTECTION_MAX_ATTEMPTS, PROTECTION_AAD, PROTECTION_CLEARANCE_COOKIE } from './config';
 import { mintClearanceToken, hasValidClearance } from './clearance';
 import { createProtectionRuntime, type ProtectionGateInput } from './gate';
 import type { MochiProtectionKind, MochiProtectionOptions, ResolvedProtectionOptions } from './types';
-import { PROTECTION_SLIDE_MIN_AGE_MS } from '../captcha/pow';
+import { PROTECTION_CHECK_PARAM, PROTECTION_SLIDE_MIN_AGE_MS } from '../captcha/pow';
 import { encryptPayload } from '../islands/payloadCrypto';
 import { MochiCookieJar } from '../runtime/cookies';
 import { getRequestContext } from '../runtime/requestContext';
@@ -264,6 +264,45 @@ describe('protection gate', () => {
     const cookie = `${PROTECTION_CLEARANCE_COOKIE}=${mintClearanceToken(8)}`;
     expect(await gate(input('page', '/members/', cookie))).toBeUndefined();
     expect(await gate(input('api', '/api/data', cookie))).toBeUndefined();
+  });
+
+  describe('asked whether the clearance cookie arrived', () => {
+    const CHECK = `/members?${PROTECTION_CHECK_PARAM}`;
+
+    test.each([
+      [204, 'a valid clearance', () => mintClearanceToken(8)],
+      [403, 'no cookie', () => undefined],
+      [409, 'a cookie it does not accept', () => 'garbage'],
+    ])('answers %i for %s, whatever protect() says about the request', async (status, _name, clearance) => {
+      installConfig();
+      const cookie = clearance();
+      const res = await makeRuntime({ protect: () => false }).gate(input('page', CHECK, cookie && `${PROTECTION_CLEARANCE_COOKIE}=${cookie}`));
+      expect(res?.status).toBe(status);
+      expect(res?.headers.get('Cache-Control')).toBe('no-store');
+      expect(await res?.text()).toBe('');
+    });
+
+    test('warns once when the cookie is Secure and the page was opened over http', async () => {
+      installConfig();
+      const warn = spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const { gate } = makeRuntime();
+        const check = async (page: string, configuredOrigin: string) => {
+          const request = new Request(new URL(CHECK, page), { headers: { referer: page } });
+          await gate({ ...input('page', CHECK), request, url: new URL(CHECK, configuredOrigin) });
+        };
+        await check('http://site.example/members', 'http://site.example');
+        await check('https://site.example/members', 'https://site.example');
+        expect(warn).not.toHaveBeenCalled();
+
+        await check('http://site.example/members', 'https://site.example');
+        await check('http://site.example/members', 'https://site.example');
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(String(warn.mock.calls[0])).toContain('a visitor opened /members over http://');
+      } finally {
+        warn.mockRestore();
+      }
+    });
   });
 
   test('an expired clearance is re-challenged', async () => {
