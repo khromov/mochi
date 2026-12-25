@@ -57,6 +57,7 @@ import { addSecurityHeaders, resolveSecurityHeaders } from './runtime/security';
 import { applyFilter, initExtensions, runHook } from './extensions';
 import { escapeHtmlAttr } from './utils/htmlEscape';
 import { buildPublicUrl } from './runtime/proxy';
+import { guardRoutePaths } from './runtime/routePathGuard';
 import { realpath } from 'node:fs/promises';
 import {
   apiError,
@@ -2102,6 +2103,21 @@ export class Mochi {
       ? (req: Request, server: Server<undefined>): Promise<Response> => cspNonceStore.run(generateCspNonce(), () => fallbackFetch(req, server))
       : fallbackFetch;
 
+    const rejectPathMismatch = (req: Request): Response => {
+      const url = URL.parse(req.url, 'http://localhost');
+      mochiEvents.emit('request', {
+        requestId: newRequestId(req),
+        kind: 'error',
+        method: req.method,
+        path: url ? url.pathname + url.search : req.url,
+        status: 400,
+        duration: 0,
+      });
+      const headers = { 'Content-Type': 'text/plain; charset=utf-8' };
+      return addSecurityHeaders(new Response('Bad Request: the request path is not in normalized form', { status: 400, headers }), securityHeaderDefaults);
+    };
+    const guardRouting = (routes: Record<string, BunRouteValue>) => guardRoutePaths(routes, composedFetch, rejectPathMismatch);
+
     const {
       routes: _routes,
       fetch: _fetch,
@@ -2190,8 +2206,7 @@ export class Mochi {
       ...(bunPassthrough as Record<string, unknown> | undefined),
       // A literal `false` lets `bun compile --trim` drop the bundler Bun's development server would need.
       ...(typeof MOCHI_STANDALONE !== 'undefined' ? { development: false } : {}),
-      routes: bunRoutes,
-      fetch: composedFetch,
+      ...guardRouting(bunRoutes),
       ...(websocketOption ? { websocket: websocketOption } : {}),
     } as Parameters<typeof Bun.serve>[0]);
 
@@ -2326,7 +2341,7 @@ export class Mochi {
         server,
         options,
         liveReloadClients,
-        composedFetch,
+        guardRouting,
         baseBunRoutes,
         bunRoutes,
         outDir,

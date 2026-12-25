@@ -51,5 +51,6 @@ export function alternateSlashPattern(pattern: string): string | null {
 
 function permanentRedirect(method: string, location: string): Response {
   const status = method === 'GET' || method === 'HEAD' ? 301 : 308;
-  return new Response(null, { status, headers: { Location: location } });
+  // A Location starting with `//` names another host, and `/.` keeps it a path on this one.
+  return new Response(null, { status, headers: { Location: location.startsWith('//') ? `/.${location}` : location } });
 }

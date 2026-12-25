@@ -6,6 +6,7 @@ import type { Server } from 'bun';
 import { Mochi } from '../Mochi';
 import { json } from '../utils';
 import { success } from './forms';
+import { rawRequest } from '../__fixtures__/rawRequest';
 
 const FIXTURE_PAGE = path.join(import.meta.dir, '..', '__fixtures__', 'css-imports', 'Page.svelte');
 
@@ -70,6 +71,13 @@ describe('trailingSlash: "always"', () => {
     const res = await fetch(`${base}/docs/intro`, { redirect: 'manual' });
     expect(res.status).toBe(301);
     expect(res.headers.get('Location')).toBe('/docs/intro/');
+  });
+
+  test('a raw path that parses to another route is rejected on both slash forms', async () => {
+    for (const target of ['/docs/x\\..\\..\\about', '/docs/x\\..\\..\\about/', '/docs/%2e%2e/', '/docs/intro\\']) {
+      const res = await rawRequest(server.port!, target);
+      expect({ target, status: res.status }).toEqual({ target, status: 400 });
+    }
   });
 
   test('parameterised route: GET /docs/intro/ → 200 (the original bug)', async () => {

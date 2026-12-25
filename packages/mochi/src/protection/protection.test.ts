@@ -243,11 +243,11 @@ describe('protection gate', () => {
     expect(blocked!.status).toBe(403);
   });
 
-  test('the verify endpoint is never gated, either slash variant', async () => {
+  test('the verify path is not exempt by itself — only the verify route skips the gate', async () => {
     installConfig();
     const { gate } = makeRuntime();
-    expect(await gate(input('api', '/_mochi/protection/verify'))).toBeUndefined();
-    expect(await gate(input('api', '/_mochi/protection/verify/'))).toBeUndefined();
+    expect((await gate(input('api', '/_mochi/protection/verify')))!.status).toBe(403);
+    expect((await gate(input('api', '/_mochi/protection/verify/')))!.status).toBe(403);
   });
 
   test('without protect() every route is protected', async () => {

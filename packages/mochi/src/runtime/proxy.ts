@@ -54,7 +54,8 @@ export function buildPublicUrl(request: Request, options: MochiProxyOptions | un
   if (origin === url.origin) {
     return url;
   }
-  return new URL(url.pathname + url.search + url.hash, origin);
+  // The `/.` keeps a pathname starting with `//` a path; without it the parser reads the next segment as the host.
+  return new URL('/.' + url.pathname + url.search + url.hash, origin);
 }
 
 // TODO: Let's review this an extra time for security before finalizing the API.

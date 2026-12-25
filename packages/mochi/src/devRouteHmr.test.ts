@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import type { Server, Subprocess } from 'bun';
+import { rawRequest } from './__fixtures__/rawRequest';
 
 // A child process, not an in-process Mochi.serve(): the dev watcher reads its entry from `Bun.main`, so route HMR can
 // only be exercised by an app the test actually launches from its own entry file.
@@ -144,6 +145,8 @@ describe('route HMR during a dev session', () => {
       ),
     ).toBe(200);
     expect(await body('/added/')).toContain('added');
+    // The reload must re-route against the new table, so a raw path that parses to the added route is rejected.
+    expect((await rawRequest(Number(new URL(base).port), '/nope/../added/')).status).toBe(400);
   }, 60_000);
 
   test('a new api route registers too, and the trailing-slash mirror follows the route kind', async () => {

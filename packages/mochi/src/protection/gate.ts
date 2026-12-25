@@ -139,11 +139,7 @@ export function createProtectionRuntime(deps: {
     if (isWarmupRequest(input.request)) {
       return undefined;
     }
-    const path = input.url.pathname;
-    if (path === verifyPath || path === `${verifyPath}/`) {
-      return undefined;
-    }
-    const ctx: MochiProtectionContext = { kind: input.kind, path, url: input.url, request: input.request };
+    const ctx: MochiProtectionContext = { kind: input.kind, path: input.url.pathname, url: input.url, request: input.request };
     if (!isProtected(ctx)) {
       return undefined;
     }

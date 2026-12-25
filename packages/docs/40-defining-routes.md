@@ -63,6 +63,14 @@ serverProps: (_req, params) => {
 
 </Callout>
 
+### Paths that are not normalized
+
+<VersionNote since="0.10.0" message="Mochi rejects these requests from 0.10.0." />
+
+Bun matches a route on the path as the client sent it. `event.url` holds the path after URL normalization, which turns `\` into `/` and resolves `.` and `..` segments. When the two select a different route or different params, Mochi answers `400` before middleware, [Protection Mode](/docs/protection/), or your handler runs, so a check on `event.url.pathname` always applies to the route that runs.
+
+Browsers and `fetch` normalize a path before they send it, so this affects only clients that send a raw path. Percent-encoded characters in a param, such as `%5C` and `%2F`, are not affected.
+
 ### `Mochi.page`
 
 Register an SSR Svelte page with `Mochi.page(componentPath, { serverProps?, actions? })`. `componentPath` resolves relative to the project root.

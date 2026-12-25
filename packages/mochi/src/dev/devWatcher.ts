@@ -17,6 +17,7 @@ import { reloadImageOptions } from '../image/config';
 import type { MochiImageOptions } from '../image/types';
 import type { MochiQueueStorage } from '../queue';
 import { buildPublicUrl } from '../runtime/proxy';
+import type { GuardedRouting } from '../runtime/routePathGuard';
 import { wsOriginCheck } from '../runtime/csrf';
 import { resolvePublicFiles, registerPublicRoutes, type PublicRouteGuard } from '../runtime/publicDir';
 import { loadSvelteConfig } from '../compiler/svelteConfig';
@@ -93,7 +94,7 @@ export interface DevWatcherDeps {
   server: Server<undefined>;
   options: MochiServeOptions;
   liveReloadClients: Set<ServerWebSocket<MochiWsData>>;
-  composedFetch: (req: Request, server: Server<undefined>) => Promise<Response>;
+  guardRouting: (routes: Record<string, BunRouteValue>) => GuardedRouting;
   baseBunRoutes: Record<string, BunRouteValue>;
   bunRoutes: Record<string, BunRouteValue>;
   outDir: string;
@@ -130,7 +131,7 @@ export function startDevWatcher(deps: DevWatcherDeps): Promise<void> {
     server,
     options,
     liveReloadClients,
-    composedFetch,
+    guardRouting,
     baseBunRoutes,
     bunRoutes,
     outDir,
@@ -638,13 +639,7 @@ export function startDevWatcher(deps: DevWatcherDeps): Promise<void> {
             logger.info(`Entry rebuilt — ${parts.join(', ')}`);
           }
           if (counts.added.length > 0 || counts.removed.length > 0) {
-            server.reload({
-              routes: {
-                ...bunRoutes,
-                '/__mochi_live_reload': liveReloadHandler,
-              },
-              fetch: composedFetch,
-            } as Parameters<typeof server.reload>[0]);
+            server.reload(guardRouting({ ...bunRoutes, '/__mochi_live_reload': liveReloadHandler }) as Parameters<typeof server.reload>[0]);
           }
         }
         // A server-entry module can also be inlined into page SSR bundles, so recompile any dependent page here —
@@ -745,10 +740,7 @@ export function startDevWatcher(deps: DevWatcherDeps): Promise<void> {
       const nextRoutes: Record<string, BunRouteValue> = { ...baseBunRoutes };
       registerPublicRoutes(nextRoutes, freshPublic, publicRouteGuard, securityHeaderDefaults);
       nextRoutes['/__mochi_live_reload'] = liveReloadHandler;
-      server.reload({
-        routes: nextRoutes,
-        fetch: composedFetch,
-      } as Parameters<typeof server.reload>[0]);
+      server.reload(guardRouting(nextRoutes) as Parameters<typeof server.reload>[0]);
       notifyClients();
     }, 100);
   }
@@ -824,13 +816,7 @@ export function startDevWatcher(deps: DevWatcherDeps): Promise<void> {
       logger.warn(`Svelte config watcher error: ${err instanceof Error ? err.message : err}`);
     });
 
-  server.reload({
-    routes: {
-      ...bunRoutes,
-      '/__mochi_live_reload': liveReloadHandler,
-    },
-    fetch: composedFetch,
-  } as Parameters<typeof server.reload>[0]);
+  server.reload(guardRouting({ ...bunRoutes, '/__mochi_live_reload': liveReloadHandler }) as Parameters<typeof server.reload>[0]);
 
   return watcherReady;
 }

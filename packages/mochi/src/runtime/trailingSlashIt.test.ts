@@ -1,5 +1,18 @@
 import { describe, expect, test } from 'bun:test';
-import { trailingSlashIt } from './trailingSlash';
+import { trailingSlashIt, trailingSlashRedirect } from './trailingSlash';
+
+describe('trailingSlashRedirect', () => {
+  test('a path starting with a double slash redirects within the same host', () => {
+    for (const [policy, path, expected] of [
+      ['always', '//foo/bar', '//foo/bar/'],
+      ['never', '//foo/bar/', '//foo/bar'],
+    ] as const) {
+      const url = new URL(`https://my.site${path}`);
+      const location = trailingSlashRedirect('GET', url, policy)!.headers.get('Location')!;
+      expect(new URL(location, url).href).toBe(`https://my.site${expected}`);
+    }
+  });
+});
 
 describe('trailingSlashIt', () => {
   test('appends a slash to a bare path', () => {
