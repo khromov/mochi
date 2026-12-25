@@ -52,9 +52,9 @@ One block per version: every breaking change, who it affects, and what to do abo
     if (inAdmin(event.route) || inAdmin(event.url.pathname)) { … }  ← keep the pathname, add the route
 
 - `handle` now runs on server-island fetches (`/_mochi/island/<key>`) with `event.kind === 'island'`, and a `transformPage` passed to `resolve()` now also receives each island's HTML fragment. Add an `'island'` case to any exhaustive switch over `event.kind`, check that path-based auth rules still let the islands on public pages through, and make `transformPage` handle a fragment without `<head>` or `<body>`.
-- A `handle` check on `event.url.pathname` alone can look at a different route than the one that runs, when that route has a `:param` or `*`. Upgrading does not fix such a check. Where the check blocks an area, keep it and add the new `event.route`: block when either one is inside the area. `event.route` does not replace the pathname there, because it is `null` when your `fetch` answers the path.
-- Where a check lets a request through (a public page inside a protected area, a bypass in the `csrf:check` filter), use `event.route` alone (`route` in the filter context). For routes that start with a `:param`, `*` routes and the `fetch` fallback, read https://mochi.fast/docs/middleware/#when-the-pattern-is-not-enough.
-- `MochiEvent` has a new required field `route`. A test that builds an event by hand needs it to type-check.
+- A `handle` that blocks an area with `event.url.pathname` alone misses some requests: `GET /admin/../open` runs your route `/admin/*`, but `event.url.pathname` is `/open`. Upgrading does not fix this. Keep the check and add the new `event.route`: block when either one is inside the area.
+- A check that lets a request through, such as a public login page or a bypass in the `csrf:check` filter, can be tricked in the same way. Use only `event.route` there (`route` in the filter). For routes such as `/user/:id` or `/files/*`, and for your own `fetch` function, see https://mochi.fast/docs/middleware/#what-to-check.
+- `MochiEvent` has two new required fields, `route` and `params`. A test that builds an event by hand needs them to type-check.
 - A server-island fetch without its sealed `?props=` token now gets 403 instead of rendering with empty props. Request islands only through the URLs Mochi renders into the page.
 
 ## Forms

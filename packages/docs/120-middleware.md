@@ -16,7 +16,7 @@ Middleware uses `Handle` functions registered through `Mochi.serve({ handle })`.
 
 ### `Handle`
 
-A `Handle` is `async ({ event, resolve }) => Response`. `event` carries `{ request, url, route, server, locals, kind }`. `resolve(event)` invokes the next middleware or the final route handler and returns its `Response`.
+A `Handle` is `async ({ event, resolve }) => Response`. `event` carries `{ request, url, route, params, server, locals, kind }`. `resolve(event)` invokes the next middleware or the final route handler and returns its `Response`.
 
 ```ts
 // file: src/handle.ts
@@ -52,22 +52,52 @@ export const attachUser: Handle = async ({ event, resolve }) => {
 
 ### `event.route`
 
-<VersionNote since="0.10.0" message="event.route is new in 0.10.0." />
+<VersionNote since="0.10.0" message="event.route and event.params are new in 0.10.0." />
 
-`event.route` is the pattern of the route that runs, exactly as you declared it in `routes`, such as `'/user/:id'`. It is the same for `/about` and `/about/`. What to check depends on what the check does:
+`event.route` is the route that answers the request, written the way you declared it, such as `'/user/:id'`. It is `null` when no route matched. `event.params` holds the values from the path, such as `{ id: '42' }`.
 
-- **To block an area, check both `event.route` and `event.url.pathname`**, and block when either one is inside it.
-- **To let a request through, check `event.route` alone.** It is `null` when no route matched, so an unknown path stays blocked.
+Use them when your middleware decides who may see a page. The path in the URL can point to a different page than the one that the visitor gets. Here is a request that does this:
+
+| Your route       | `'/admin/*'`                                                            |
+| ---------------- | ----------------------------------------------------------------------- |
+| A client sends   | `GET /admin/../open`                                                    |
+| This route runs  | `'/admin/*'`, so `event.route` is `'/admin/*'`                          |
+| But the URL says | `event.url.pathname` is `'/open'`, because `..` means "go up one level" |
+
+The check `event.url.pathname.startsWith('/admin/')` is false for this request, so it does not block anything. But the admin route runs, and the visitor gets the admin page.
+
+This happens because the path is used twice. First, Bun picks the route, and it does not treat `..` in a special way. After that, `event.url` is created, and this step turns `/admin/../open` into `/open`.
+
+You will not see this in normal use, because a browser turns the path into `/open` before it sends the request. But anyone can send such a request with a tool like curl. Every route with a `*` or a `:param` has this problem. For example, `GET /user/..` runs `'/user/:id'`, but the pathname is `/`. When a route without a `*` or a `:param` runs, such as `'/about'`, the pathname is always right.
+
+#### What to check
+
+**Check the same value that decides what the visitor gets.** If the route decides, check the route. If your code loads a file by its name, check that name.
+
+| You want to                         | Check                                                                      |
+| ----------------------------------- | -------------------------------------------------------------------------- |
+| Block an area such as `/admin`      | `event.route` and `event.url.pathname`: block if either one is in the area |
+| Let one page through                | `event.route`                                                              |
+| Decide per item in `/user/:id`      | `event.params.id`                                                          |
+| Decide per file in `/files/*`       | The file name that you load, inside the handler                            |
+| Decide in your own `fetch` function | The value that this function uses to pick its answer, inside the function  |
+
+Your own `fetch` function is the [`fetch` option](/docs/serve-options/) of `Mochi.serve()`. It answers the requests that no route matches.
+
+#### Block an area
 
 ```ts
 // file: src/handle.ts
 import type { Handle } from 'mochi-framework';
 
-const inAdmin = (path: string | null): boolean => path === '/admin' || !!path?.startsWith('/admin/');
+function inAdmin(path: string | null): boolean {
+  return path === '/admin' || !!path?.startsWith('/admin/');
+}
 
 export const adminOnly: Handle = async ({ event, resolve }) => {
   const isInside = inAdmin(event.route) || inAdmin(event.url.pathname);
-  const isLogin = event.route === '/admin/login'; // public page inside the area
+  const isLogin = event.route === '/admin/login'; // open to everyone
+  // isAdmin() is your own function.
   if (isInside && !isLogin && !(await isAdmin(event.request))) {
     return new Response('Forbidden', { status: 403 });
   }
@@ -75,53 +105,74 @@ export const adminOnly: Handle = async ({ event, resolve }) => {
 };
 ```
 
-<Callout type="danger">
+Each of these two checks catches a request that the other one misses:
 
-**Neither value replaces the other in a check that blocks.** Each one alone misses requests:
+- `event.route` catches `GET /admin/../open`, the request from above.
+- `event.url.pathname` catches a path in the area that no admin route answers. For example, if you have no route for `/admin/old-page`, your own `fetch` function gets that request, and `event.route` is `null`.
 
-- `event.url.pathname` can name a different route than the one that runs, for `:param` and `*` routes. Bun matches a route on the path as the client sent it, and `event.url` holds the path after URL normalization.
-- `event.route` does not name the area when another route or your `fetch` answers a path under `/admin/`. An unknown path and a `POST` to a page without `actions` go to `fetch`, and a route `/:section/settings` also answers `/admin/settings`.
+The exception for the login page uses only `event.route`, because the pathname can be wrong here too: `GET /admin/users/../login` runs `'/admin/*'`, but the pathname is `/admin/login`.
 
-</Callout>
+Three things need more than these two checks:
 
-| Request                                                | `event.route`                                               |
-| ------------------------------------------------------ | ----------------------------------------------------------- |
-| One of your routes                                     | The pattern you declared                                    |
-| Server island                                          | `'/_mochi/island/:componentName'`, under your `assetPrefix` |
-| Client asset, `fetch` fallback, 404 (no route matched) | `null`                                                      |
+- **A route that starts with a param**, because its name does not say `/admin`. The route `/:section/settings` answers `/admin/settings`, and then `event.params.section` is `'admin'`. Add the param to `isInside`:
 
-A server island runs on its own route, so a check on an area does not cover the islands of its pages. [Authorize inside the island](/docs/server-islands/#props).
+  ```ts
+  const isSection = event.params.section === 'admin';
+  const isInside = isSection || inAdmin(event.route) || inAdmin(event.url.pathname);
+  ```
 
-For page and API routes, read the matched params from `getRequestContext().params` instead of parsing the pathname. The other kinds have no params in middleware, and assets, the fallback and 404s have no request context, so check `event.route` first:
+  You need this although the pathname is checked too, because a client can write the letter `a` as `%61`. For `GET /%61dmin/settings`, the param is `'admin'`, but the pathname is still `/%61dmin/settings`.
+
+- **Your own `fetch` function**, see [below](#decide-in-your-own-fetch-function).
+- **The [server islands](/docs/server-islands/) on your admin pages.** The browser loads each island with a request of its own, so the checks above do not cover it. [Check access inside the island](/docs/server-islands/#props).
+
+#### Decide per item
 
 ```ts
-if (event.route === '/user/:id' && getRequestContext().params.id !== event.locals.userId) {
+if (event.route === '/user/:id' && event.params.id !== event.locals.userId) {
   return new Response('Forbidden', { status: 403 });
 }
 ```
 
-#### When the pattern is not enough
+The page gets the same `id` in its own `params`, so you always check the user that the page shows. For a route such as `/order/:id`, load the order by `event.params.id` and check who owns it.
 
-A route that starts with a `:param` can serve an area that neither value names, because the param is taken from the path as the client sent it and then percent-decoded. If you have such a route, also check the param, which is the value your handler uses:
+#### Decide per file
 
-```ts
-if (event.route?.startsWith('/:section/') && getRequestContext().params.section === 'admin' && !(await isAdmin(event.request))) {
-  return new Response('Forbidden', { status: 403 });
-}
-```
-
-In a `*` route the pattern does not identify the resource, and Bun gives the rest of the path no param. Decide per resource inside the handler, on the same value that selects the resource, and refuse a pathname outside the route's prefix:
+A `*` route gives you no param for the part after `/files/`. Read that part from the path once. Then use it for the check and for loading the file:
 
 ```ts
 '/files/*': Mochi.api(async ({ url, request }) => {
-  if (!url.pathname.startsWith('/files/')) error(404);
-  const key = url.pathname.slice('/files/'.length);
-  if (!(await canRead(request, key))) error(403);
-  return new Response(await storage.get(key));
+  const key = url.pathname.match(/^\/files\/(.+)$/)?.[1];
+  if (!key) error(404); // no file name, error() stops here
+  if (!(await canRead(request, key))) error(403); // checks the same key...
+  return new Response(await storage.get(key)); // ...that selects the file
 }),
 ```
 
-In the `fetch` fallback no route matched, so only the pathname is left. It is still percent-encoded: `/%61dmin` is not inside `/admin`, but a router or an upstream server behind your `fetch` may decode it. Decide inside `fetch`, on the value it dispatches on, or block the whole fallback with `event.kind === 'fallback'`. Do not block on `event.route === null`: client assets and 404s have no route either, so your pages would lose their JS and CSS.
+`url.pathname` is safe in this code, because the file is loaded by the same `key` that `canRead` checks. So you always check the file that the visitor gets. For `GET /files/../secret`, the pathname is `/secret`. That does not start with `/files/`, so there is no key, and the answer is 404.
+
+A URL cannot contain a space, so `my file.txt` arrives as `my%20file.txt`. If your storage needs the real name, replace the last two lines of the handler:
+
+```ts
+const name = decodeURIComponent(key); // 'my%20file.txt' becomes 'my file.txt'
+if (name.includes('..')) error(404); // '..%2Fsecret' becomes '../secret'
+if (!(await canRead(request, name))) error(403);
+return new Response(await storage.get(name));
+```
+
+#### Decide in your own `fetch` function
+
+Put the check inside this function, on the value that it uses to pick its answer. For these requests, middleware has only the pathname, and your function may read the path in another way. For example, a client can write `/admin/old-page` as `/%61dmin/old-page`. A check for `/admin/` in middleware misses it, but your function may still answer with the old page.
+
+To block everything that your `fetch` function answers, check [`event.kind`](#eventkind) `=== 'fallback'` in middleware. Do not check `event.route === null` for this, because it would also block the JS and CSS files of your pages. They have no route either.
+
+#### All values
+
+| Request                                            | `event.route`                                      | `event.params`                             |
+| -------------------------------------------------- | -------------------------------------------------- | ------------------------------------------ |
+| One of your routes                                 | As you declared it, also when the path ends in `/` | The values from the path, or `{}`          |
+| A [server island](/docs/server-islands/)           | `'/_mochi/island/:componentName'`                  | `{ componentName: 'MemberList_ab12cd34' }` |
+| A JS or CSS file, your own `fetch` function, a 404 | `null`                                             | `{}`                                       |
 
 ### `event.kind`
 

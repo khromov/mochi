@@ -75,25 +75,30 @@ await Mochi.serve({ securityHeaders: { frameOptions: 'DENY' }, handle: embeddabl
 
 ### Access checks
 
-<VersionNote since="0.10.0" message="event.route is new in 0.10.0. Earlier versions give middleware no matched route." />
+<VersionNote since="0.10.0" message="event.route and event.params are new in 0.10.0." />
 
-Bun matches `:param` and `*` routes on the path as the client sent it, and `event.url` holds the path after URL normalization. So `event.url.pathname` can name a different route than the one that runs, and it must not decide access to these routes on its own. `event.route` is the pattern of the route that runs. To block an area, check both, and block when either one is inside it:
+A check on `event.url.pathname` alone does not protect a page. A client can send `GET /members/../open`. Your route `'/members/*'` runs, because Bun does not treat `..` in a special way. But in `event.url.pathname`, `..` means "go up one level", so it is `'/open'`. To block an area, check `event.route` too. It is the route that runs:
 
 ```ts
 // file: src/handle.ts
 import type { Handle } from 'mochi-framework';
 
-const inMembers = (path: string | null): boolean => path === '/members' || !!path?.startsWith('/members/');
+function inMembers(path: string | null): boolean {
+  return path === '/members' || !!path?.startsWith('/members/');
+}
 
 export const membersOnly: Handle = async ({ event, resolve }) => {
-  if ((inMembers(event.route) || inMembers(event.url.pathname)) && !(await isMember(event.request))) {
+  const isInside = inMembers(event.route) || inMembers(event.url.pathname);
+  if (isInside && !(await isMember(event.request))) {
     return new Response('Forbidden', { status: 403 });
   }
   return resolve(event);
 };
 ```
 
-To let a request through, such as a public page inside the area or a [`csrf:check`](/docs/extensions/#csrfcheck) bypass, check `route` alone: it is `null` when no route matched. [Protection Mode](/docs/protection/#choosing-what-to-protect)'s `protect()` receives the same `route`. Routes that start with a `:param`, `*` routes and the `fetch` fallback need one more check: see [When the pattern is not enough](/docs/middleware/#when-the-pattern-is-not-enough).
+To let one page through, check `event.route` alone. [What to check](/docs/middleware/#what-to-check) has the check for each case: an area, one page, an item such as `/user/:id`, a file in `/files/*`, and your own `fetch` function.
+
+[Protection Mode](/docs/protection/#choosing-what-to-protect)'s `protect()` and the [`csrf:check`](/docs/extensions/#csrfcheck) filter get the same `route` and `params`.
 
 ### Content-Security-Policy nonce
 
