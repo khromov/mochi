@@ -137,8 +137,8 @@
   "devDependencies": {
     "@electric-sql/pglite": "0.5.16",
     "@electric-sql/pglite-socket": "0.2.19",
-    "@happy-dom/global-registrator": "^20.14.6",
-    "happy-dom": "^20.14.6",
+    "@happy-dom/global-registrator": "^21.0.4",
+    "happy-dom": "^21.0.4",
     "@tailwindcss/node": "^4.3.5",
     "@tailwindcss/oxide": "^4.3.5",
     "@types/bun": "1.5.0",
