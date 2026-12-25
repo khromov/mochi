@@ -102,6 +102,13 @@ describe('a request whose routed path differs from its parsed path', () => {
     }
   });
 
+  test('a CONNECT target without a path is rejected instead of being resolved to an open one', async () => {
+    for (const target of ['x:./open', 'x:open', 'x:/open', 'localhost:80']) {
+      const res = await get(target, { method: 'CONNECT' });
+      expect({ target, status: res.status }).toEqual({ target, status: 400 });
+    }
+  });
+
   test('handle middleware never sees a different path than the one routed', async () => {
     expect((await get('/mw/x')).status).toBe(401);
     expect((await get('/mw/x\\..\\..\\open')).status).toBe(400);

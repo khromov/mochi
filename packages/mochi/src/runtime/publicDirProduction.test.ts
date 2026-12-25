@@ -39,6 +39,7 @@ describe('production serves static files from publicDir', () => {
     // Both written after the build, which is the whole point: production reads
     // the directory, not a list frozen when the manifest was written.
     writeFileSync(path.join(publicDir, 'late.txt'), LATE_TXT);
+    writeFileSync(path.join(publicDir, 'deleted.txt'), 'x');
     writeFileSync(path.join(publicDir, 'shadowed.txt'), 'FROM_THE_FILE');
 
     warnings = [];
@@ -81,6 +82,11 @@ describe('production serves static files from publicDir', () => {
     const res = await fetch(`http://localhost:${server!.port}/late.txt`);
     expect(res.status).toBe(200);
     expect(await res.text()).toBe(LATE_TXT);
+  });
+
+  test('a file deleted after boot is a 404 like any other missing path', async () => {
+    rmSync(path.join(publicDir, 'deleted.txt'));
+    expect((await fetch(`http://localhost:${server!.port}/deleted.txt`)).status).toBe(404);
   });
 
   test('a route still wins over a static file that appeared after the build', async () => {

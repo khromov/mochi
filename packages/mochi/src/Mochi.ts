@@ -2116,7 +2116,8 @@ export class Mochi {
       const headers = { 'Content-Type': 'text/plain; charset=utf-8' };
       return addSecurityHeaders(new Response('Bad Request: the request path is not in normalized form', { status: 400, headers }), securityHeaderDefaults);
     };
-    const guardRouting = (routes: Record<string, BunRouteValue>) => guardRoutePaths(routes, composedFetch, rejectPathMismatch);
+    const guardRouting = (routes: Record<string, BunRouteValue>) =>
+      guardRoutePaths(routes, composedFetch, { reject: rejectPathMismatch, websocket: websocketOption !== undefined });
 
     const {
       routes: _routes,

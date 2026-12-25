@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { Server } from 'bun';
 import fc from 'fast-check';
 import type { BunRouteValue } from '../types';
-import { rawRequest } from '../__fixtures__/rawRequest';
+import { rawRequest, WS_UPGRADE_HEADERS } from '../__fixtures__/rawRequest';
 import { guardRoutePaths } from './routePathGuard';
 
 const RUNS = { numRuns: 400 };
@@ -44,7 +44,7 @@ describe('guardRoutePaths against the real Bun router', () => {
   beforeAll(() => {
     const serve = (options: object) => Bun.serve({ port: 0, development: false, ...options } as unknown as Parameters<typeof Bun.serve>[0]) as Server<undefined>;
     plain = serve({ routes, fetch: echo('fetch') });
-    guarded = serve(guardRoutePaths(routes, echo('fetch'), () => new Response(REJECTED, { status: 400 })));
+    guarded = serve(guardRoutePaths(routes, echo('fetch'), { reject: () => new Response(REJECTED, { status: 400 }), websocket: false }));
   });
 
   afterAll(() => {
@@ -120,4 +120,64 @@ describe('guardRoutePaths against the real Bun router', () => {
     expect((await rawRequest(guarded.port!, '/a/x', { httpVersion: '1.0' })).body).toContain('/a/:x');
     expect((await rawRequest(guarded.port!, '/a/x\\..\\b', { httpVersion: '1.0' })).status).toBe(400);
   });
+});
+
+describe('guardRoutePaths against the real Bun router, with random route tables', () => {
+  const HANDLER = 'handler ';
+  const label = (route: string) => ({ headers: { 'X-Route': encodeURIComponent(route) } });
+  const answer = (route: string) => (req: Request) =>
+    new Response('', label(HANDLER + route + JSON.stringify((req as Request & { params?: unknown }).params ?? {}).replace(/\uFFFD+/g, '\uFFFD')));
+  const valueKinds: Record<string, (route: string) => unknown> = {
+    any: answer,
+    get: (route) => ({ GET: answer(route) }),
+    post: (route) => ({ POST: answer(route) }),
+    getPost: (route) => ({ GET: answer(route), POST: answer(route) }),
+    static: (route) => new Response('static', label(route)),
+    getStatic: (route) => ({ GET: new Response('static', label(route)) }),
+    file: (route) => new Response(Bun.file(import.meta.path), label(route)),
+    missingFile: (route) => new Response(Bun.file(import.meta.path + '.missing'), label(route)),
+    off: () => false,
+  };
+
+  const patternSegment = fc.constantFrom('a', 'b', 'c', ':');
+  const pattern = fc
+    .tuple(fc.array(patternSegment, { maxLength: 3 }), fc.constantFrom('', '/', '/*'))
+    .map(([segments, end]) => segments.map((segment, index) => `/${segment === ':' ? `:p${index}` : segment}`).join('') + end || '/');
+  const table = fc.uniqueArray(fc.tuple(pattern, fc.constantFrom(...Object.keys(valueKinds))), { selector: ([route]) => route, minLength: 2, maxLength: 12 });
+  const piece = fc.constantFrom('a', 'b', 'c', 'x', '%5C', '100%');
+  const odd = fc.constantFrom('..', '.', '%2e%2e', 'a\\b', 'x\\..\\b', '', 'c#');
+  const target = fc
+    .tuple(fc.array(fc.oneof({ weight: 5, arbitrary: piece }, { weight: 2, arbitrary: odd }), { minLength: 1, maxLength: 5 }), fc.constantFrom('', '/'))
+    .map(([segments, end]) => `/${segments.join('/')}${end}`);
+  const request = fc.record({ raw: target, verb: fc.constantFrom('GET', 'GET', 'POST', 'HEAD', 'upgrade') });
+
+  test('a request is rejected exactly when Bun routes the parsed path differently', async () => {
+    await fc.assert(
+      fc.asyncProperty(table, fc.boolean(), fc.array(request, { minLength: 12, maxLength: 16 }), async (entries, websocket, requests) => {
+        const routes = Object.fromEntries(entries.map(([route, kind]) => [route, valuesOf(kind, route)])) as Record<string, BunRouteValue>;
+        const serve = (options: object) =>
+          Bun.serve({ port: 0, development: false, ...options, ...(websocket ? { websocket: { message() {} } } : {}) } as unknown as Parameters<typeof Bun.serve>[0]);
+        const plain = serve({ routes, fetch: answer('fetch') });
+        const guarded = serve(guardRoutePaths(routes, answer('fetch'), { reject: () => new Response('', label(REJECTED)), websocket }));
+        try {
+          await Promise.all(
+            requests.map(async ({ raw, verb }) => {
+              const init = verb === 'upgrade' ? { headers: WS_UPGRADE_HEADERS } : { method: verb };
+              const routed = async (server: { port?: number }, path: string) => /x-route: (.*)/i.exec((await rawRequest(server.port!, path, init)).head)?.[1] ?? 'none';
+              const parsed = new URL(`http://localhost${raw}`).pathname;
+              const [asSent, asParsed, actual] = await Promise.all([routed(plain, raw), routed(plain, parsed), routed(guarded, raw)]);
+              // Bun answers static values, and a missing file on `/*` with its own 404, without running the guard.
+              const runsHandler = asSent.startsWith(encodeURIComponent(HANDLER));
+              expect({ raw, verb, route: actual }).toEqual({ raw, verb, route: asSent === asParsed || !runsHandler ? asSent : REJECTED });
+            }),
+          );
+        } finally {
+          await Promise.all([plain.stop(true), guarded.stop(true)]);
+        }
+      }),
+      { numRuns: 60 },
+    );
+  }, 60_000);
+
+  const valuesOf = (kind: string, route: string) => valueKinds[kind]!(route);
 });
