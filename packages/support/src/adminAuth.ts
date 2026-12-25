@@ -36,7 +36,7 @@ export const authFailureDelay = (): Promise<void> => {
 
 // Gates every /admin request — the GET render and the triage POSTs alike.
 export const adminAuth: Handle = async ({ event, resolve }) => {
-  if (event.kind === 'asset' || !event.url.pathname.startsWith('/admin')) {
+  if (event.route !== '/admin' && !event.route?.startsWith('/admin/')) {
     return resolve(event);
   }
   if (!credentialsMatch(event.request.headers.get('Authorization'))) {

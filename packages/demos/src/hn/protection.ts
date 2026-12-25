@@ -1,9 +1,9 @@
-const ISLAND_PATH = '/_mochi/island/';
+import type { BunRequest } from 'bun';
 
-export function isHnRequest({ kind, path }: { kind: string; path: string }): boolean {
+export function isHnRequest({ kind, route, request }: { kind: string; route: string | null; request: Request }): boolean {
   if (kind === 'island') {
-    // The admin demo's islands share this endpoint, and Bun percent-decodes the name, so `%48NComments_…` must match too.
-    return decodeURIComponent(path.slice(ISLAND_PATH.length)).startsWith('HN');
+    // Every island shares one route, the admin demo's included, so the matched name decides.
+    return (request as BunRequest<'/_mochi/island/:componentName'>).params.componentName.startsWith('HN');
   }
-  return path === '/hn' || path.startsWith('/hn/');
+  return route === '/hn' || (route?.startsWith('/hn/') ?? false);
 }
