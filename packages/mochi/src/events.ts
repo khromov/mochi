@@ -344,7 +344,7 @@ export interface MochiCompileCompleteEvent {
   ssrSizeBytes: number;
   hydratableCount: number;
   serverIslandCount: number;
-  /** Milliseconds spent inside `ComponentRegistry.compile()`. */
+  /** Milliseconds spent inside `RegistryCompiler.compileAll()`. */
   durationMs: number;
 }
 

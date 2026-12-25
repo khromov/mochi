@@ -6,7 +6,7 @@ import { createProtectionRuntime, type ProtectionGateInput } from './gate';
 import type { MochiProtectionKind, ResolvedProtectionOptions } from './types';
 import { encryptPayload } from '../islands/payloadCrypto';
 import { MochiCookieJar } from '../runtime/cookies';
-import type { ComponentRegistry } from '../compiler/ComponentRegistry';
+import type { RegistryCore } from '../runtime/registryCore';
 
 const GLOBAL_CONFIG_KEY = '__mochi_config__';
 
@@ -139,7 +139,7 @@ describe('protection gate', () => {
         hasServerIslands: false,
       };
     },
-  } as unknown as ComponentRegistry;
+  } as unknown as RegistryCore;
 
   function makeRuntime(overrides: Partial<ResolvedProtectionOptions> = {}, trailingSlashPolicy?: 'always' | 'never') {
     return createProtectionRuntime({

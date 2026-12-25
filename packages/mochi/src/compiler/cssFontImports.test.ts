@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { parseCss, type CssDocument } from './cssAst';
 import { fontContentHash } from './cssFontAssets';
 
@@ -36,7 +36,7 @@ function fakeFont(size: number, seed: number): Uint8Array {
 describe('CSS imports — font asset extraction', () => {
   let tmp: string;
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
   let pagePath: string;
   const woff2 = fakeFont(10_000, 1);
   const woff = fakeFont(12_000, 2);
@@ -78,7 +78,7 @@ describe('CSS imports — font asset extraction', () => {
     pagePath = path.join(tmp, 'FontExtractPage.svelte');
     writeFileSync(pagePath, `<script>\n  import './fonts.css';\n  import './shared.css';\n<` + `/script>\n\n<h1>font-extract-fixture</h1>\n`);
 
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
     await registry.compile(pagePath);
   });
 
@@ -147,23 +147,23 @@ describe('CSS imports — font asset extraction', () => {
   });
 
   test('manifest round-trip restores font assets and preload URLs', async () => {
-    const manifest = registry.toManifest();
+    const manifest = (await registry.compiler()).toManifest();
     expect(Object.keys(manifest.fontAssets ?? {})).toHaveLength(1);
     const manifestPath = path.join(outDir, 'manifest.json');
     await Bun.write(manifestPath, JSON.stringify(manifest));
-    const restored = await ComponentRegistry.fromManifest(manifestPath, false);
+    const restored = await RegistryCore.fromManifest(manifestPath, false);
 
     const url = `/_mochi/fonts/demo-latin-400-normal-${fontContentHash(woff2)}.woff2`;
     const asset = restored.getFontAsset(url);
     expect(asset).toBeDefined();
     expect(readFileSync(asset!.diskPath).equals(woff2)).toBe(true);
-    expect(restored.toManifest().importedCssFontPreloads).toEqual(manifest.importedCssFontPreloads);
+    expect((await restored.compiler()).toManifest().importedCssFontPreloads).toEqual(manifest.importedCssFontPreloads);
   });
 });
 
 describe('CSS imports — font byte changes and re-bundles', () => {
   let tmp: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
   const bytesA = fakeFont(9_000, 7);
   const bytesB = fakeFont(9_000, 8);
 
@@ -175,7 +175,7 @@ describe('CSS imports — font byte changes and re-bundles', () => {
     writeFileSync(path.join(tmp, 'fonts.css'), `@font-face { font-family: 'Brand'; src: url('./files/brand.woff2') format('woff2'); }`);
     const pagePath = path.join(tmp, 'RebundlePage.svelte');
     writeFileSync(pagePath, `<script>\n  import './fonts.css';\n<` + `/script>\n\n<h1>rebundle-fixture</h1>\n`);
-    registry = new ComponentRegistry({ development: true, outDir: path.join(tmp, 'out') });
+    registry = new RegistryCore({ development: true, outDir: path.join(tmp, 'out') });
     await registry.compile(pagePath);
   });
 
@@ -186,13 +186,14 @@ describe('CSS imports — font byte changes and re-bundles', () => {
   const importCssUrls = () => [...registry.getClientFiles().keys()].filter((u) => u.includes('/import-css/'));
 
   test('a font-only change renames the imported-CSS URL and keeps the old font URL resolvable', async () => {
+    const compiler = await registry.compiler();
     const [cssUrlA] = importCssUrls();
     expect(cssUrlA).toBeDefined();
     const fontUrlA = `/_mochi/fonts/brand-${fontContentHash(bytesA)}.woff2`;
     expect(registry.getClientFile(cssUrlA!)).toContain(fontUrlA);
 
     writeFileSync(path.join(tmp, 'files', 'brand.woff2'), bytesB);
-    await registry.rebundleImportedCss();
+    await compiler.rebundleImportedCss();
 
     // Same source CSS, new font bytes: the immutable stylesheet URL must change with the font URL baked into it.
     const [cssUrlB] = importCssUrls();
@@ -204,7 +205,7 @@ describe('CSS imports — font byte changes and re-bundles', () => {
     // Already-rendered dev HTML still resolves the superseded font URL; the manifest carries only the live one.
     expect(registry.getFontAsset(fontUrlA)).toBeDefined();
     expect(registry.getFontAsset(fontUrlB)).toBeDefined();
-    expect(Object.keys(registry.toManifest().fontAssets ?? {})).toEqual([fontUrlB]);
+    expect(Object.keys(compiler.toManifest().fontAssets ?? {})).toEqual([fontUrlB]);
   });
 });
 
@@ -226,12 +227,12 @@ describe('CSS imports — fonts option overrides', () => {
   });
 
   test('inlineThreshold: Infinity keeps a sub-128 kB font inlined', async () => {
-    const registry = new ComponentRegistry({ development: true, outDir: path.join(tmp, 'out'), fonts: { inlineThreshold: Infinity } });
+    const registry = new RegistryCore({ development: true, outDir: path.join(tmp, 'out'), fonts: { inlineThreshold: Infinity } });
     await registry.compile(path.join(tmp, 'OptOutPage.svelte'));
     const cssOutput = registry.getClientStats()?.outputs.find((o) => o.name.startsWith('fonts-'));
     const cssText = registry.getClientFile(`/_mochi/import-css/${cssOutput!.name}`)!;
     expect(cssText).toContain('data:font/woff2;base64,');
-    expect(registry.toManifest().fontAssets).toBeUndefined();
+    expect((await registry.compiler()).toManifest().fontAssets).toBeUndefined();
   });
 });
 
@@ -277,16 +278,16 @@ describe('CSS imports — fonts across Bun’s 128 kB copy threshold', () => {
     rmSync(tmp, { recursive: true, force: true });
   });
 
-  async function compile(name: string, fonts?: { inlineThreshold: number }): Promise<{ registry: ComponentRegistry; css: string; outDir: string }> {
+  async function compile(name: string, fonts?: { inlineThreshold: number }): Promise<{ registry: RegistryCore; css: string; outDir: string }> {
     const outDir = path.join(tmp, name);
-    const registry = new ComponentRegistry({ development: true, outDir, ...(fonts ? { fonts } : {}) });
+    const registry = new RegistryCore({ development: true, outDir, ...(fonts ? { fonts } : {}) });
     await registry.compile(pagePath);
     expect(registry.getErrors()).toEqual([]);
     const cssOutput = registry.getClientStats()!.outputs.find((o) => o.name.startsWith('fonts-') && o.name.endsWith('.css'));
     return { registry, css: registry.getClientFile(`/_mochi/import-css/${cssOutput!.name}`)!, outDir };
   }
 
-  function expectServed(registry: ComponentRegistry, url: string, bytes: Uint8Array): void {
+  function expectServed(registry: RegistryCore, url: string, bytes: Uint8Array): void {
     const asset = registry.getFontAsset(url);
     expect(asset).toBeDefined();
     expect(asset!.contentType).toBe('font/woff2');
@@ -344,8 +345,8 @@ describe('CSS imports — fonts across Bun’s 128 kB copy threshold', () => {
     expect(result.fontPreloadUrls).toEqual([largeUrl]);
 
     const manifestPath = path.join(outDir, 'manifest.json');
-    await Bun.write(manifestPath, JSON.stringify(registry.toManifest()));
-    const restored = await ComponentRegistry.fromManifest(manifestPath, false);
+    await Bun.write(manifestPath, JSON.stringify((await registry.compiler()).toManifest()));
+    const restored = await RegistryCore.fromManifest(manifestPath, false);
     expectServed(restored, largeUrl, largeBytes);
   });
 });
@@ -357,7 +358,7 @@ describe('CSS imports — non-font assets Bun emits', () => {
   const largeBytes = new Uint8Array(readFileSync(path.join(fixtures, 'large.png')));
   const smallBytes = new Uint8Array(readFileSync(path.join(fixtures, 'small.png')));
   let tmp: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
   let outDir: string;
   let cssUrl: string;
 
@@ -373,7 +374,7 @@ describe('CSS imports — non-font assets Bun emits', () => {
     writeFileSync(path.join(tmp, 'images.css'), `.hero { background-image: url('./files/large.png'); }\n.icon { background-image: url('./files/small.png'); }`);
     const pagePath = path.join(tmp, 'ImagePage.svelte');
     writeFileSync(pagePath, `<script>\n  import './images.css';\n<` + `/script>\n\n<h1>image-fixture</h1>\n`);
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
     await registry.compile(pagePath);
     expect(registry.getErrors()).toEqual([]);
     cssUrl = `/_mochi/import-css/${registry.getClientStats()!.outputs.find((o) => o.name.startsWith('images-') && o.name.endsWith('.css'))!.name}`;
@@ -406,8 +407,8 @@ describe('CSS imports — non-font assets Bun emits', () => {
     const css = registry.getClientFile(cssUrl)!;
     const resolved = new URL(relativePng(css, 'large')!, `http://localhost${cssUrl}`).pathname;
     const manifestPath = path.join(outDir, 'manifest.json');
-    await Bun.write(manifestPath, JSON.stringify(registry.toManifest()));
-    const restored = await ComponentRegistry.fromManifest(manifestPath, false);
+    await Bun.write(manifestPath, JSON.stringify((await registry.compiler()).toManifest()));
+    const restored = await RegistryCore.fromManifest(manifestPath, false);
 
     const asset = restored.getImportedCssAsset(resolved);
     expect(asset).toBeDefined();
@@ -425,7 +426,7 @@ describe('CSS imports — an emitted asset shared by two stylesheets', () => {
   const fontUrl = `/_mochi/fonts/shared-${fontContentHash(fontBytes)}.woff2`;
   let tmp: string;
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
 
   beforeAll(async () => {
     tmp = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-font-shared-test-'));
@@ -442,7 +443,7 @@ describe('CSS imports — an emitted asset shared by two stylesheets', () => {
     }
     const pagePath = path.join(tmp, 'SharedPage.svelte');
     writeFileSync(pagePath, `<script>\n  import './one.css';\n  import './two.css';\n<` + `/script>\n\n<h1>shared-fixture</h1>\n`);
-    registry = new ComponentRegistry({ development: true, outDir, fonts: { inlineThreshold: Infinity } });
+    registry = new RegistryCore({ development: true, outDir, fonts: { inlineThreshold: Infinity } });
     await registry.compile(pagePath);
   });
 
@@ -477,7 +478,7 @@ describe('CSS imports — an emitted asset shared by two stylesheets', () => {
   });
 
   test('keeps the asset listed and served after a dev re-bundle', async () => {
-    await registry.rebundleImportedCss();
+    await (await registry.compiler()).rebundleImportedCss();
 
     expect(registry.getErrors()).toEqual([]);
     const pngRows = registry.getClientStats()!.outputs.filter((o) => o.name.startsWith('import-css/') && o.name.endsWith('.png'));
@@ -497,7 +498,7 @@ describe('CSS imports — concurrent bundles sharing an emitted asset', () => {
   const fontUrl = `/_mochi/fonts/shared-${fontContentHash(fontBytes)}.woff2`;
   const WIDE = 4;
   let tmp: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
 
   beforeAll(async () => {
     tmp = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-font-concurrent-test-'));
@@ -519,7 +520,7 @@ describe('CSS imports — concurrent bundles sharing an emitted asset', () => {
       return pagePath;
     };
 
-    registry = new ComponentRegistry({ development: true, outDir: path.join(tmp, 'out'), fonts: { inlineThreshold: Infinity } });
+    registry = new RegistryCore({ development: true, outDir: path.join(tmp, 'out'), fonts: { inlineThreshold: Infinity } });
     // Every stylesheet emits the same content-hashed copy of the font and the image, so without the per-build suffix
     // these are concurrent writers to two shared paths. The window is a few microtasks wide, so this covers the path
     // rather than the timing — hitting it reliably needs a far slower fixture than belongs in the suite.

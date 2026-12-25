@@ -4,7 +4,7 @@ import path from 'node:path';
 import { parse } from 'svelte/compiler';
 import { registerServerOnlyComponentStubs } from './serverOnlyComponents';
 import { CLIENT_BUILD_DEFINE } from './serverOnlyModuleGuard';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { relForDisplay } from '../utils/index';
 
 const SRC_DIR = path.resolve(import.meta.dir, '..');
@@ -160,11 +160,11 @@ const FIXTURE_PAGE = path.join(SRC_DIR, '__fixtures__', 'ssr-only-barrel', 'Page
 
 describe('SSR-only components stay out of island client bundles (integration)', () => {
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
 
   beforeAll(async () => {
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-ssr-only-barrel-'));
-    registry = new ComponentRegistry({ development: false, outDir });
+    registry = new RegistryCore({ development: false, outDir });
     await registry.compile(FIXTURE_PAGE);
   });
 

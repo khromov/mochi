@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from '../compiler/ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { HYDRATABLE_CONTEXT_KEY } from '../islands/isHydratable';
 
 const COMPONENT_PATH = path.join(import.meta.dir, 'RawScript.server.svelte');
@@ -12,13 +12,13 @@ const SCRIPT_CONTENT = 'console.log("hello from raw");\nif (1 < 2 && "q") consol
 describe('RawScript', () => {
   let outDir: string;
   let scriptFile: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
 
   beforeAll(async () => {
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-rawscript-test-'));
     scriptFile = path.join(outDir, 'snippet.js');
     writeFileSync(scriptFile, SCRIPT_CONTENT);
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
     await registry.compile(COMPONENT_PATH);
   });
 

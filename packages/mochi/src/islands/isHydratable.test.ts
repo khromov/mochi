@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test, type Mock } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from '../compiler/ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { requestContext } from '../runtime/requestContext';
 import type { MochiRequestContext } from '../runtime/requestContext';
 import { MochiCookieJar } from '../runtime/cookies';
@@ -33,12 +33,12 @@ function makeCtx(): MochiRequestContext {
 
 describe('isHydratable() context', () => {
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
   let warnSpy: Mock<typeof logger.warn>;
 
   beforeAll(async () => {
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-island-context-'));
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
     warnSpy = spyOn(logger, 'warn');
     // One compileAll for all entrypoints — avoids a double in-process
     // Bun.build() (see bunfig.toml).

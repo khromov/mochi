@@ -9,7 +9,7 @@ user-invocable: true
 Mochi emits lifecycle events through `mochiEvents` — a typed [`mitt`](https://www.npmjs.com/package/mitt) emitter pinned on `globalThis` so every bundled copy of the framework shares one instance. Adding a new event touches:
 
 1. The payload type + `MochiEventMap` entry in `packages/mochi/src/events.ts`.
-2. The emission site (`Mochi.ts`, `cache.ts`, `ComponentRegistry.ts`, or wherever the trigger lives).
+2. The emission site (`Mochi.ts`, `cache.ts`, `RegistryCompiler.ts`, or wherever the trigger lives).
 3. Public re-exports in `packages/mochi/src/index.ts`.
 4. (Optional) a log line in `packages/mochi/src/dev/consoleLogger.ts` if `consoleLogger()` should print it.
 5. A test in `packages/mochi/src/events.test.ts` (and a behavioural test alongside the consumer if the emission has non-trivial logic).
@@ -38,7 +38,7 @@ Events are fire-and-forget observability. Handlers return `void`, run after the 
 
 ## Steps
 
-1. **Decide the emission site first.** Open the file (`Mochi.ts`, `cache.ts`, `ComponentRegistry.ts`, or wherever the trigger is) and find the exact line. Emit _after_ the action it describes so handlers see the final state. The emission site decides the namespace, the payload shape, and whether you need an `isDev` gate.
+1. **Decide the emission site first.** Open the file (`Mochi.ts`, `cache.ts`, `RegistryCompiler.ts`, or wherever the trigger is) and find the exact line. Emit _after_ the action it describes so handlers see the final state. The emission site decides the namespace, the payload shape, and whether you need an `isDev` gate.
 
 2. **Add the payload interface and map entry** in `packages/mochi/src/events.ts`:
 
@@ -122,7 +122,7 @@ If you wired `consoleLogger.ts`, smoke-test the log line: `bun run dev:site` (po
 ## Guardrails
 
 - **Events are fire-and-forget.** Don't add return values, don't await handlers, don't read mutated payloads. If any of those are tempting, switch to a hook or filter via `/add-extension`.
-- **Don't emit from the browser.** `ComponentRegistry.ts` injects a runtime warning if browser code reaches `mochiEvents.emit()`. Keep emissions on the server.
+- **Don't emit from the browser.** `RegistryCompiler.ts` injects a runtime warning if browser code reaches `mochiEvents.emit()`. Keep emissions on the server.
 - **Don't restructure existing payload fields.** Removing or renaming a field is a breaking change. Add new optional fields instead.
 - **Don't dedupe or batch in the framework.** Subscribers handle that. Emit once per occurrence.
 - **One entry per name.** `MochiEventMap` is global — don't reuse a name across subsystems.

@@ -37,7 +37,7 @@ async function runCheck(): Promise<{ svelteVersion: string }> {
 
   let svelteVersion: string;
   try {
-    // A literal specifier resolves from the framework's own location, the copy ComponentRegistry compiles with, and lets
+    // A literal specifier resolves from the framework's own location, the copy RegistryCompiler compiles with, and lets
     // the bundler embed the file, so a compiled binary needs no node_modules beside it.
     svelteVersion = (await import('svelte/package.json', { with: { type: 'json' } })).default.version;
   } catch {

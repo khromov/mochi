@@ -8,7 +8,7 @@ export interface ShakeAppResult {
 }
 
 /**
- * The whole-program optimizer surface `ComponentRegistry` depends on, implemented by the optional
+ * The whole-program optimizer surface `RegistryCompiler` depends on, implemented by the optional
  * `@mochi-framework/svelte-shaker` package — which also owns the engine's dependency tree, so apps that never set
  * `optimize` don't install it.
  */

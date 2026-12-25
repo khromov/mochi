@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './compiler/ComponentRegistry';
+import { RegistryCore } from './runtime/registryCore';
 import { requestContext } from './runtime/requestContext';
 import { MochiCookieJar } from './runtime/cookies';
 
@@ -17,7 +17,7 @@ describe('weird characters in the install path (# and space)', () => {
   // The temp dir lives under packages/mochi so bare imports (`svelte`) resolve via the
   // project's node_modules; the `#`/space are the point of the test.
   let dir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
   let page: string;
 
   const render = () => {
@@ -40,7 +40,7 @@ describe('weird characters in the install path (# and space)', () => {
     page = path.join(dir, 'Page.svelte');
     writeFileSync(path.join(dir, 'Probe.svelte'), '<span data-testid="probe">PROBE_RENDERED</span>\n');
     writeFileSync(page, `<script lang="ts">\n  import Probe from './Probe.svelte';\n</script>\n\n<section>\n  <Probe mochi:hydrate />\n</section>\n`);
-    registry = new ComponentRegistry({ development: true, outDir: path.join(dir, '.mochi') });
+    registry = new RegistryCore({ development: true, outDir: path.join(dir, '.mochi') });
     await registry.compile(page);
   });
 

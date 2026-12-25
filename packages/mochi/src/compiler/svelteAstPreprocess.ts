@@ -36,7 +36,7 @@ export interface ServerIslandComponent {
 
 /**
  * A `mochi:*` directive the preprocessor could not honour. Surfaced as a
- * compile error (via `ComponentRegistry.getErrors()`) rather than thrown, so
+ * compile error (via `RegistryCore.getErrors()`) rather than thrown, so
  * the dev error page can render it and the dev watcher can clear it on fix —
  * silently skipping would leave an inert component with no signal to the author.
  */
@@ -387,7 +387,7 @@ export function preprocessHydratable(source: string, filePath: string): Preproce
         const propsExpr = buildPropsFromAst(source, comp.attributes);
         let attrs = `component-name="${islandKey}" component-url="__MOCHI_COMPONENT_URL__${islandKey}__"`;
         // Skipping empty props keeps `{}` out of the HTML. `__mochi_emit_props__` registers the payload in the
-        // per-request dedup map and returns a ref id, which ComponentRegistry's post-render HTMLRewriter pass turns
+        // per-request dedup map and returns a ref id, which RegistryCore's post-render HTMLRewriter pass turns
         // into a <script type="application/json"> block just before the payload's first island.
         if (propsExpr !== '{}') {
           attrs += ` props-ref={__mochi_emit_props__(${propsExpr})}`;
@@ -414,7 +414,7 @@ export function preprocessHydratable(source: string, filePath: string): Preproce
 
         // The outer <svelte:boundary> keeps an SSR throw inside the island from taking down the parent page render, and
         // sits outside <mochi-hydratable-island> so its <!--[-->…<!--]--> markers land at page level for
-        // stripHydrationMarkers. SSR of `failed` needs `transformError` passed to `render()` (see ComponentRegistry.renderComponent).
+        // stripHydrationMarkers. SSR of `failed` needs `transformError` passed to `render()` (see RegistryCore.renderComponent).
         //
         // TODO: The inner svelte:boundary feel wrong, there MUST be a way
         // for the hydration markers to be emitted without it, or have svelte not error

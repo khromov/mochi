@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 
 const FIXTURE = path.join(import.meta.dir, '..', '__fixtures__', 'fonts', 'caveat-latin-wght-normal.woff2');
 
@@ -22,10 +22,10 @@ describe('font subsetting — production boot from a manifest', () => {
     );
     pagePath = path.join(tmp, 'Page.svelte');
     writeFileSync(pagePath, `<script>\n  import './caveat.css' with { subset: "It's animated!" };\n<` + `/script>\n<p>It's animated!</p>\n`);
-    const registry = new ComponentRegistry({ development: false, outDir: path.join(tmp, 'out') });
+    const registry = new RegistryCore({ development: false, outDir: path.join(tmp, 'out') });
     await registry.compile(pagePath);
     manifestPath = path.join(tmp, 'out', 'manifest.json');
-    await Bun.write(manifestPath, JSON.stringify(registry.toManifest()));
+    await Bun.write(manifestPath, JSON.stringify((await registry.compiler()).toManifest()));
   });
 
   afterAll(() => {
@@ -37,11 +37,11 @@ describe('font subsetting — production boot from a manifest', () => {
     writeFileSync(
       bootScript,
       [
-        `import { ComponentRegistry } from ${JSON.stringify(path.join(import.meta.dir, 'ComponentRegistry.ts'))};`,
+        `import { RegistryCore } from ${JSON.stringify(path.join(import.meta.dir, '..', 'runtime', 'registryCore.ts'))};`,
         `import { requestContext } from ${JSON.stringify(path.join(import.meta.dir, '..', 'runtime', 'requestContext.ts'))};`,
         `import { MochiCookieJar } from ${JSON.stringify(path.join(import.meta.dir, '..', 'runtime', 'cookies.ts'))};`,
         `const [manifestPath, pagePath] = process.argv.slice(2);`,
-        `const registry = await ComponentRegistry.fromManifest(manifestPath, false);`,
+        `const registry = await RegistryCore.fromManifest(manifestPath, false);`,
         `const ctx = { requestId: 'boot', request: new Request('http://localhost/'), url: new URL('http://localhost/'), params: {}, locals: {}, isWarmup: false, cookies: new MochiCookieJar(null), islandProps: new Map(), getClientAddress: () => null };`,
         `const result = await requestContext.run(ctx, () => registry.renderComponent(pagePath));`,
         `const loaded = Object.keys(require.cache).filter((key) => key.includes('subset-font') || key.includes('harfbuzzjs'));`,

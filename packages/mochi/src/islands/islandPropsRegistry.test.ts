@@ -235,7 +235,7 @@ describe('renderIslandPropsScript', () => {
   });
 });
 
-// Drive the real injection through an HTMLRewriter, exactly as ComponentRegistry
+// Drive the real injection through an HTMLRewriter, exactly as RegistryCore
 // does, so block placement (before the first referencing island, in document
 // order) and the single-block-per-shared-payload dedup are covered end to end.
 function inject(html: string, propsById: Map<string, { json: string; emitCount: number }>): string {

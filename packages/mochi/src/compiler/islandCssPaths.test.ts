@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { requestContext, type MochiRequestContext } from '../runtime/requestContext';
 import { MochiCookieJar } from '../runtime/cookies';
 
@@ -25,7 +25,7 @@ const styled = (cls: string) => `<p class="${cls}">${cls}</p>\n\n<style>\n  .${c
 
 let root: string;
 let page: string;
-let registry: ComponentRegistry;
+let registry: RegistryCore;
 
 beforeAll(async () => {
   root = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-island-css-paths-'));
@@ -43,7 +43,7 @@ beforeAll(async () => {
     page,
     `<script>\n  import Linked from './link/Linked.svelte';\n  import Never from './Never.svelte';\n  let { show = false } = $props();\n</script>\n\n<Linked mochi:hydrate />\n{#if show}<Never />{/if}\n`,
   );
-  registry = new ComponentRegistry({ development: true, outDir: path.join(root, '.mochi') });
+  registry = new RegistryCore({ development: true, outDir: path.join(root, '.mochi') });
   await registry.compile(page);
 });
 

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { mochiEvents } from '../events';
 
 const FIXTURE_DIR = path.join(import.meta.dir, '..', '__fixtures__', 'defer-bundle');
@@ -13,7 +13,7 @@ const PAGE_B = path.join(FIXTURE_DIR, 'PageB.svelte');
 // client bundle instead of one per pass.
 describe('compileAll({ deferClientBundle }) + finalizeClientBundle', () => {
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
   let bundleEvents: number;
   const onBundle = () => {
     bundleEvents += 1;
@@ -21,7 +21,7 @@ describe('compileAll({ deferClientBundle }) + finalizeClientBundle', () => {
 
   beforeEach(() => {
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-defer-bundle-'));
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
     bundleEvents = 0;
     mochiEvents.on('client-bundle:complete', onBundle);
   });
@@ -38,7 +38,7 @@ describe('compileAll({ deferClientBundle }) + finalizeClientBundle', () => {
     await registry.compileAll([PAGE_B], { deferClientBundle: true });
     expect(bundleEvents).toBe(0);
 
-    await registry.finalizeClientBundle();
+    await (await registry.compiler()).finalizeClientBundle();
     expect(bundleEvents).toBe(1);
     // The single bundle covers hydratables from BOTH passes.
     expect(registry.getIslandBootstrapUrl()).not.toBeNull();
@@ -49,7 +49,7 @@ describe('compileAll({ deferClientBundle }) + finalizeClientBundle', () => {
   });
 
   test('finalize with no hydratables is a no-op', async () => {
-    await registry.finalizeClientBundle();
+    await (await registry.compiler()).finalizeClientBundle();
     expect(bundleEvents).toBe(0);
   });
 

@@ -35,7 +35,7 @@ running `bun run dev` server.
    with valid signed props for the rest of the run. Aborts the run if the
    capture fails.
 3. **Warmup** — drives traffic for `--warmup` seconds; samples discarded.
-   Lets `ComponentRegistry` populate `compiledComponents` / `clientFiles` /
+   Lets `RegistryCompiler` populate `compiledComponents` / `clientFiles` /
    `cssFileUrls`.
 4. **Baseline** — pauses load, calls `/__mochi/health/memory` 3× back-to-back
    (first call triggers `Bun.gc(true)`); records the third reading.

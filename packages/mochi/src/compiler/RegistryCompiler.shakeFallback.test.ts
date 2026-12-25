@@ -13,25 +13,26 @@ mock.module('./svelteShaker', () => ({
   }),
 }));
 
-const { ComponentRegistry } = await import('./ComponentRegistry');
+const { RegistryCompiler } = await import('./RegistryCompiler');
+const { RegistryCore } = await import('../runtime/registryCore');
 
-function shakenSources(registry: InstanceType<typeof ComponentRegistry>): Map<string, string> {
-  return (registry as unknown as { shakenSources: Map<string, string> }).shakenSources;
+function shakenSources(compiler: InstanceType<typeof RegistryCompiler>): Map<string, string> {
+  return (compiler as unknown as { shakenSources: Map<string, string> }).shakenSources;
 }
 
-describe('ComponentRegistry.prepareShake (failure fallback)', () => {
+describe('RegistryCompiler.prepareShake (failure fallback)', () => {
   test('falls back to an empty cache, warns, and surfaces the error for reporting', async () => {
     const warn = spyOn(logger, 'warn').mockImplementation(() => {});
     const error = spyOn(logger, 'error').mockImplementation(() => {});
-    const registry = new ComponentRegistry({ development: false, optimize: true });
+    const compiler = new RegistryCompiler(new RegistryCore({ development: false, optimize: true }));
     // Pre-seed so we can prove the catch resets it rather than leaving stale source.
-    shakenSources(registry).set('/stale.svelte', 'stale');
+    shakenSources(compiler).set('/stale.svelte', 'stale');
 
     // Resolves (does not throw) despite the engine error.
-    await registry.prepareShake(process.cwd());
+    await compiler.prepareShake(process.cwd());
 
     // Empty cache -> every onLoad reads the original on-disk source (unshaken).
-    expect(shakenSources(registry).size).toBe(0);
+    expect(shakenSources(compiler).size).toBe(0);
     expect(warn.mock.calls.some((c) => String(c[0]).includes('skipped'))).toBe(true);
     // The user is pointed at svelte-shaker's tracker so the bug can be reported,
     // and the underlying error itself is dumped so that report can be actionable.

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { PreprocessorGroup } from 'svelte/compiler';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { initExtensions } from '../extensions';
 import { requestContext } from '../runtime/requestContext';
 import type { MochiRequestContext } from '../runtime/requestContext';
@@ -30,7 +30,7 @@ function makeCtx(): MochiRequestContext {
 // and template-only value imports (which Bun must NOT tree-shake away).
 describe('<script lang="ts"> is fully transpiled by Bun before compilation', () => {
   let dir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
   let page: string;
 
   const render = () => requestContext.run(makeCtx(), () => registry.renderComponent(page));
@@ -104,7 +104,7 @@ describe('<script lang="ts"> is fully transpiled by Bun before compilation', () 
 {@render typed(7)}
 `,
     );
-    registry = new ComponentRegistry({ development: true, outDir: path.join(dir, '.mochi') });
+    registry = new RegistryCore({ development: true, outDir: path.join(dir, '.mochi') });
     await registry.compile(page);
   });
 
@@ -153,7 +153,7 @@ describe('<script lang="ts"> is fully transpiled by Bun before compilation', () 
 // make the render throw.
 describe('user preprocessors run before the builtin TS pass', () => {
   let dir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
   let page: string;
 
   beforeAll(async () => {
@@ -184,7 +184,7 @@ describe('user preprocessors run before the builtin TS pass', () => {
         'compile:preprocessors': (list, { filename }) => (filename.endsWith('UserPre.svelte') ? [...list, injectTsEnum] : list),
       },
     });
-    registry = new ComponentRegistry({ development: true, outDir: path.join(dir, '.mochi') });
+    registry = new RegistryCore({ development: true, outDir: path.join(dir, '.mochi') });
     await registry.compile(page);
   });
 
@@ -203,7 +203,7 @@ describe('user preprocessors run before the builtin TS pass', () => {
 // file's content verbatim, standing in for mdsvex-emitted svelte source.
 describe('markdown (.md/.svx) output gets the builtin TS pass', () => {
   let dir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
   let page: string;
 
   beforeAll(async () => {
@@ -221,7 +221,7 @@ describe('markdown (.md/.svx) output gets the builtin TS pass', () => {
 <p>{marker}</p>
 `,
     );
-    registry = new ComponentRegistry({
+    registry = new RegistryCore({
       development: true,
       outDir: path.join(dir, '.mochi'),
       markdown: { compile: async (source) => ({ code: source }) },

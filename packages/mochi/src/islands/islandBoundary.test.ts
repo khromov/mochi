@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from '../compiler/ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { mochiEvents } from '../events';
 import type { MochiIslandErrorEvent } from '../events';
 import { requestContext } from '../runtime/requestContext';
@@ -27,13 +27,13 @@ function makeCtx(): MochiRequestContext {
 
 describe('island error boundaries', () => {
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
 
   beforeAll(async () => {
     // mkdtemp inside the package so bare `svelte/*` imports in the compiled
     // SSR output resolve against the framework's own node_modules.
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-boundary-test-'));
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
     await registry.compile(FIXTURE_PAGE);
   });
 

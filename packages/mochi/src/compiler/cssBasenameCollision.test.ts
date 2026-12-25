@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 
 const FIXTURE_DIR = path.join(import.meta.dir, '..', '__fixtures__', 'css-basename-collision');
 const CARD_A = path.join(FIXTURE_DIR, 'a', 'Card.svelte');
@@ -13,11 +13,11 @@ const CARD_B = path.join(FIXTURE_DIR, 'b', 'Card.svelte');
 // silently serve one component's styles for both.
 describe('scoped CSS for components sharing a basename', () => {
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
 
   beforeAll(async () => {
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-css-basename-'));
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
     await registry.compileAll([CARD_A, CARD_B]);
   });
 

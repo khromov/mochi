@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { resetPrerenderEvaluationCache } from './prerenderModules';
 
 let outDir: string;
@@ -28,7 +28,7 @@ afterAll(() => {
 
 describe('moduleRef() in a *.prerender.ts module', () => {
   test('becomes a real import the page can render as a component', async () => {
-    const registry = new ComponentRegistry({ development: false, outDir });
+    const registry = new RegistryCore({ development: false, outDir });
     await registry.compileAll([path.join(app, 'Page.svelte')]);
     expect(registry.getErrors()).toEqual([]);
     const { body } = await registry.renderComponent(path.join(app, 'Page.svelte'), {});

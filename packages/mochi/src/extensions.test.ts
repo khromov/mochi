@@ -889,7 +889,7 @@ describe('new extension points', () => {
 
 describe('client bundles', () => {
   // The guard is a build-time `define` substitution, so the only honest test is
-  // to actually bundle for the browser the way `ComponentRegistry` does and run
+  // to actually bundle for the browser the way `RegistryCompiler` does and run
   // the result. `outDir` sits under the package so the emitted module resolves
   // its deps through the project's own node_modules chain.
   const tmpDir = mkdtempSync(path.join(import.meta.dir, '..', '.mochi-extensions-client-'));

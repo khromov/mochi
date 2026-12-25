@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { requestContext } from '../runtime/requestContext';
 import { MochiCookieJar } from '../runtime/cookies';
 
@@ -27,7 +27,7 @@ type LinksFor = (entry: string) => Promise<string[]>;
 async function compileCohort(label: string, errorPage: string | null): Promise<LinksFor> {
   const outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', `.mochi-shared-css-${label}-`));
   outDirs.push(outDir);
-  const registry = new ComponentRegistry({ development: true, outDir });
+  const registry = new RegistryCore({ development: true, outDir });
   await registry.compileAll([...(errorPage ? [errorPage] : []), HOME, ADMIN]);
 
   // The rendered `cssUrls` is what the shell turns into `<link rel="stylesheet">`, so assert on it rather than on the

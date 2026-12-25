@@ -39,7 +39,7 @@ export function createCompileCacheStats(): CompileCacheStats {
  * don't affect emitted code.
  *
  * Markdown/mdsvex config and user preprocessors stay out of the fingerprint: they aren't serializable and are fixed for
- * the lifetime of a `CompileCache` instance, which one `ComponentRegistry` owns, so registries with different config
+ * the lifetime of a `CompileCache` instance, which one `RegistryCompiler` owns, so registries with different config
  * never share a cache. See {@link CompileCache}.
  */
 export function compileFingerprint(userCompilerOptions: unknown, development: boolean, backendId = 'svelte'): string {
@@ -47,7 +47,7 @@ export function compileFingerprint(userCompilerOptions: unknown, development: bo
 }
 
 /**
- * Content-addressed cache of compiled component output, owned per `ComponentRegistry` instance. That scoping is
+ * Content-addressed cache of compiled component output, owned per `RegistryCompiler` instance. That scoping is
  * load-bearing: compiled output depends on the registry's markdown/mdsvex config and user preprocessors, which
  * {@link compileFingerprint} can't serialize, so a module-global cache could serve registry B the output registry A
  * produced for the same path under different config. `preprocessCache` can be a module global because the directive

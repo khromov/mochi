@@ -36,7 +36,7 @@ const tsTranspiler = new Bun.Transpiler({ loader: 'ts' });
 
 async function compileCaptcha(generate: 'client' | 'server'): Promise<string> {
   const source = await Bun.file(path.join(CAPTCHA_DIR, 'MochiCaptcha.svelte')).text();
-  // Mirrors ComponentRegistry's builtin `mochi-ts` preprocessor: Bun strips the
+  // Mirrors RegistryCompiler's builtin `mochi-ts` preprocessor: Bun strips the
   // TypeScript, `lang="ts"` stays on the tag.
   const preprocessed = await preprocess(
     source,

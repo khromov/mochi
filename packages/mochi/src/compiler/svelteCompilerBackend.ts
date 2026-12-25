@@ -11,7 +11,7 @@ export interface SvelteCompileOutput {
 }
 
 /**
- * The compiler surface `ComponentRegistry` depends on, narrower than `svelte/compiler`: `parse()` for island
+ * The compiler surface `RegistryCompiler` depends on, narrower than `svelte/compiler`: `parse()` for island
  * preprocessing and `preprocess()` stay on the official compiler, since alternative backends produce no upstream-shaped AST.
  */
 export interface SvelteCompilerBackend {

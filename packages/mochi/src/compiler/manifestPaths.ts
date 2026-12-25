@@ -2,7 +2,7 @@ import path from 'node:path';
 import { toPosixPath } from '../utils';
 import { logger } from '../utils/log';
 
-// Climbs one level out of `src/compiler/`, the same convention as `SRC_DIR` in `ComponentRegistry.ts`.
+// Climbs one level out of `src/compiler/`, the same convention as `SRC_DIR` in `RegistryCompiler.ts`.
 const SRC_DIR = path.resolve(path.dirname(Bun.fileURLToPath(import.meta.url)), '..');
 
 /**
@@ -17,7 +17,7 @@ export const FRAMEWORK_PREFIX = '$mochi/';
  * survive the build output being copied to another machine: absolute ones leak the builder's filesystem layout and make
  * two machines building the same commit emit different manifests.
  *
- * A `..` result is fine here, unlike for artifact paths (`relToOutDir` in `ComponentRegistry.toManifest`) — sources
+ * A `..` result is fine here, unlike for artifact paths (`relToOutDir` in `RegistryCompiler.toManifest`) — sources
  * legitimately live outside the project root, in a monorepo sibling or a hoisted `node_modules`, and a deploy preserves
  * the relative structure between them.
  */

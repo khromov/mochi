@@ -1,12 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry, formatCompileErrors, type MochiCompileError } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
+import { formatCompileErrors, type MochiCompileError } from './compileErrors';
 
 describe('hydrate-island-children compile errors', () => {
   let fixtureDir: string;
   let outDir: string;
-  let registry: ComponentRegistry;
+  let registry: RegistryCore;
   let pagePath: string;
 
   const BROKEN = `<script>\n  import Widget from './Widget.svelte';\n</script>\n<Widget mochi:hydrate><b>x</b></Widget>\n`;
@@ -15,7 +16,7 @@ describe('hydrate-island-children compile errors', () => {
   beforeAll(async () => {
     fixtureDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-hydrate-children-fixture-'));
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-hydrate-children-'));
-    registry = new ComponentRegistry({ development: true, outDir });
+    registry = new RegistryCore({ development: true, outDir });
     pagePath = path.join(fixtureDir, 'Page.svelte');
     writeFileSync(path.join(fixtureDir, 'Widget.svelte'), '<p>widget</p>\n');
     writeFileSync(pagePath, BROKEN);

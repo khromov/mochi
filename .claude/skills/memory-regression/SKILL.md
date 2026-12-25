@@ -64,7 +64,7 @@ state escaping its lifetime.
   matching off, or a connection set that isn't pruned on close.
 - **Per-request state outliving the request** — the `AsyncLocalStorage` context in
   `runtime/requestContext.ts`, rate-limit maps in `runtime/rateLimit.ts`, `runtime/warmup.ts`.
-- **Growing arrays** — `ComponentRegistry.errors` and similar append-only buffers.
+- **Growing arrays** — `RegistryState.errors` and similar append-only buffers.
 
 Confirm empirically — reproduce the growth with a minimal repro before claiming a root cause
 (project rule); a trace is a strong lead, not proof.

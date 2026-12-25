@@ -7,22 +7,23 @@ mock.module('./svelteShaker', () => ({
   resolveSvelteShaker: async () => null,
 }));
 
-const { ComponentRegistry } = await import('./ComponentRegistry');
+const { RegistryCompiler } = await import('./RegistryCompiler');
+const { RegistryCore } = await import('../runtime/registryCore');
 
-function shakenSources(registry: InstanceType<typeof ComponentRegistry>): Map<string, string> {
-  return (registry as unknown as { shakenSources: Map<string, string> }).shakenSources;
+function shakenSources(compiler: InstanceType<typeof RegistryCompiler>): Map<string, string> {
+  return (compiler as unknown as { shakenSources: Map<string, string> }).shakenSources;
 }
 
-describe('ComponentRegistry.prepareShake (add-on not installed)', () => {
+describe('RegistryCompiler.prepareShake (add-on not installed)', () => {
   test('skips shaking quietly — the loader owns the one warning', async () => {
     const warn = spyOn(logger, 'warn').mockImplementation(() => {});
     const error = spyOn(logger, 'error').mockImplementation(() => {});
     const info = spyOn(logger, 'info').mockImplementation(() => {});
-    const registry = new ComponentRegistry({ development: false, optimize: true });
+    const compiler = new RegistryCompiler(new RegistryCore({ development: false, optimize: true }));
 
-    await registry.prepareShake(process.cwd());
+    await compiler.prepareShake(process.cwd());
 
-    expect(shakenSources(registry).size).toBe(0);
+    expect(shakenSources(compiler).size).toBe(0);
     // A missing package is a config problem, not an engine bug: none of the failure-path noise applies.
     expect(warn.mock.calls.some((c) => String(c[0]).includes('skipped'))).toBe(false);
     expect(warn.mock.calls.some((c) => String(c[0]).includes('baseballyama'))).toBe(false);

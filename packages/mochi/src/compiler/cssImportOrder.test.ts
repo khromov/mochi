@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 
 const PKG_ROOT = path.join(import.meta.dir, '..', '..');
 let root: string;
@@ -23,7 +23,7 @@ afterAll(() => {
 });
 
 test('imported stylesheets link in depth-first import order', async () => {
-  const registry = new ComponentRegistry({ development: false, outDir: path.join(root, '.mochi') });
+  const registry = new RegistryCore({ development: false, outDir: path.join(root, '.mochi') });
   const page = path.join(root, 'src', 'Page.svelte');
   await registry.compile(page);
   const { cssUrls } = await registry.renderComponent(page);

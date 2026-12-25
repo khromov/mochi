@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { compile, compileModule } from 'svelte/compiler';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { minifyJsChunks } from './jsMinifier';
 import { findOxcDroppedCalls, formatOxcDroppedCall, OXC_DROPPED_CALLS, oxcDroppedCallReplacement } from './oxcDroppedCalls';
 import { logger } from '../utils/log';
@@ -235,7 +235,7 @@ describe('compile-time warning', () => {
     outDirs.push(outDir);
     const warn = spyOn(logger, 'warn').mockImplementation(() => {});
     try {
-      const registry = new ComponentRegistry({ development, debugBar: false, outDir, minifier });
+      const registry = new RegistryCore({ development, debugBar: false, outDir, minifier });
       await registry.compileAll([PAGE]);
       await registry.compileAll([PAGE], { force: true });
       return warn.mock.calls.map((call) => String(call[0])).filter((line) => line.includes("'oxc' minifier removes it"));

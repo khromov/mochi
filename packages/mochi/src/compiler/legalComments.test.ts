@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from './ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 import { buildInlineWebComponent } from './buildInlineWebComponent';
 
 const PAGE = path.join(import.meta.dir, '..', '__fixtures__', 'legal-comments', 'Page.svelte');
@@ -14,7 +14,7 @@ let savedEnv: string | undefined;
 async function islandJs(minifier: 'bun' | 'oxc'): Promise<string> {
   const outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', `.mochi-legal-comments-${minifier}-`));
   outDirs.push(outDir);
-  const registry = new ComponentRegistry({ development: false, debugBar: false, outDir, minifier });
+  const registry = new RegistryCore({ development: false, debugBar: false, outDir, minifier });
   await registry.compileAll([PAGE]);
   return [...registry.getClientFiles()]
     .filter(([url]) => url.endsWith('.js'))

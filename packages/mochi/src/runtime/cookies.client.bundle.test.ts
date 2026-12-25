@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { ComponentRegistry } from '../compiler/ComponentRegistry';
+import { RegistryCore } from '../runtime/registryCore';
 
 const PAGE = path.join(import.meta.dir, '..', '__fixtures__', 'cookie-jar', 'Page.svelte');
 const outDirs: string[] = [];
@@ -15,7 +15,7 @@ afterAll(() => {
 async function islandJs(development: boolean): Promise<string> {
   const outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-cookie-jar-'));
   outDirs.push(outDir);
-  const registry = new ComponentRegistry({ development, debugBar: false, outDir });
+  const registry = new RegistryCore({ development, debugBar: false, outDir });
   await registry.compileAll([PAGE]);
   return [...registry.getClientFiles()]
     .filter(([url]) => url.endsWith('.js'))

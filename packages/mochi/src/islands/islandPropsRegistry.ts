@@ -25,7 +25,7 @@ function sameBag(a: Record<string, unknown>, b: Record<string, unknown>): boolea
 
 /**
  * Serialize a hydratable island's props via devalue and register them in the per-render dedup registry, returning the
- * stable ref id the preprocessor emits as `props-ref`. After SSR, `ComponentRegistry`'s HTMLRewriter pass writes each
+ * stable ref id the preprocessor emits as `props-ref`. After SSR, `RegistryCore`'s HTMLRewriter pass writes each
  * payload as a `<script type="application/json" id="mochi-props-N">` block just before the first island referencing it.
  *
  * Two islands with byte-identical serialized JSON share one ref id — the whole dedup mechanism — and the per-id emit
@@ -57,7 +57,7 @@ export function emitIslandProps(value: unknown): string {
 
 /**
  * Render the `<script type="application/json" id="mochi-props-N">` block carrying one island's deduplicated props.
- * `ComponentRegistry`'s HTMLRewriter pass calls this once per unique payload, inserting the result immediately before
+ * `RegistryCore`'s HTMLRewriter pass calls this once per unique payload, inserting the result immediately before
  * the first `<mochi-hydratable-island>` referencing it, and marks blocks reused by two or more islands `data-shared` so
  * the dev toolbar can flag real deduplication without re-counting refs across the DOM.
  *
@@ -72,7 +72,7 @@ export function renderIslandPropsScript(id: string, json: string, emitCount: num
 
 /**
  * Insert one island's props block immediately before `el`, the first `<mochi-hydratable-island>` referencing it.
- * `ComponentRegistry`'s HTMLRewriter pass calls this for every island in document order: `propsById` maps a ref id to
+ * `RegistryCore`'s HTMLRewriter pass calls this for every island in document order: `propsById` maps a ref id to
  * its payload and emit count, while `emitted` records ids already written so islands sharing a byte-identical payload
  * reuse the one block. An island with no `props-ref`, or a ref absent from the registry, is left untouched.
  */

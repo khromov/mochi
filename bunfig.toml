@@ -3,7 +3,7 @@
 # bug: inside a `bun test` process, a second Bun.build() fails with "EISDIR
 # reading file" on a node_modules file the test process already loaded
 # through the symlink store. Plain `bun run` processes and the hoisted layout
-# are both unaffected. See ComponentRegistry.ts's formatBuildMessages for the
+# are both unaffected. See compiler/formatBuildMessages.ts in packages/mochi for the
 # detection/fix hint if this ever reappears.
 [install]
 linker = "hoisted"

@@ -6,7 +6,7 @@ import { logger } from '../utils/log';
 // A `--omit=dev` install: the package resolves to nothing usable. Per-file process isolation keeps this mock local.
 mock.module('oxc-minify', () => ({}));
 
-const { ComponentRegistry } = await import('./ComponentRegistry');
+const { RegistryCore } = await import('../runtime/registryCore');
 
 const FIXTURE_DIR = path.join(import.meta.dir, '..', '__fixtures__', 'debug-bar-bundles');
 const PAGE_A = path.join(FIXTURE_DIR, 'PageA.svelte');
@@ -31,14 +31,14 @@ describe('manifest miss on an oxc build without oxc-minify installed', () => {
 
   test("rebuilds the client bundle with Bun's minifier and warns once", async () => {
     // Built with Bun since oxc can't load here, then labelled as an oxc build to stand in for one made on a dev machine.
-    const builder = new ComponentRegistry({ development: false, debugBar: false, outDir });
+    const builder = new RegistryCore({ development: false, debugBar: false, outDir });
     await builder.compileAll([PAGE_A]);
     const manifestPath = path.join(outDir, 'manifest.json');
-    await Bun.write(manifestPath, JSON.stringify({ ...builder.toManifest(), minifier: 'oxc' }));
+    await Bun.write(manifestPath, JSON.stringify({ ...(await builder.compiler()).toManifest(), minifier: 'oxc' }));
 
     const warn = spyOn(logger, 'warn').mockImplementation(() => {});
     try {
-      const restored = await ComponentRegistry.fromManifest(manifestPath, false);
+      const restored = await RegistryCore.fromManifest(manifestPath, false);
       expect(restored.minifier).toBe('oxc');
       await restored.compileAll([PAGE_B]);
       await restored.compileAll([PAGE_B], { force: true });

@@ -21,7 +21,7 @@ export interface HeavyBarrel {
 const BARREL_USED_RATIO = 0.05;
 
 // Strip Bun's `node_modules/` / `.bun/<id>/node_modules/` prefixes, mirroring
-// ComponentRegistry.cleanInputPath, so paths normalize to `<pkg>/<...>`.
+// `cleanInputs` in bundleInputPaths.ts, so paths normalize to `<pkg>/<...>`.
 const NODE_MODULES_PREFIX = /^(?:\.\.\/)*node_modules\/(?:\.bun\/[^/]+\/node_modules\/)?/;
 
 function packageOf(file: string): string {

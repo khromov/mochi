@@ -1,25 +1,34 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { RegistryCore } from './registryCore';
 import type { StandaloneBuild } from './standalone';
-import { ComponentRegistry } from '../compiler/ComponentRegistry';
+import { RegistryCompiler } from '../compiler/RegistryCompiler';
+import { resetSvelteCompilerCache } from '../compiler/svelteCompilerBackend';
 import { manifestArtifacts } from '../cli/compile';
 import { build } from '../cli/build';
 import { Mochi } from '../Mochi';
+import { logger } from '../utils/log';
 import type { MochiManifest } from '../types';
 
 const PKG_ROOT = path.join(import.meta.dir, '..', '..');
 const ORIGINAL_CWD = process.cwd();
 
 let root: string;
+let manifestPath: string;
 
-beforeAll(() => {
+beforeAll(async () => {
   root = mkdtempSync(path.join(PKG_ROOT, '.mochi-registry-core-'));
   mkdirSync(path.join(root, 'src'), { recursive: true });
   writeFileSync(path.join(root, 'src', 'Page.svelte'), '<script>let { name } = $props();</script>\n<h1>hello {name}</h1>\n<style>h1 { color: red; }</style>\n');
   writeFileSync(path.join(root, 'src', 'Late.svelte'), '<p>late</p>\n');
+  writeFileSync(path.join(root, 'src', 'Styled.svelte'), '<p class="styled">styled</p>\n<style>.styled { color: blue; }</style>\n');
+  // Not at the default path, so only a registry told about it can pick it up.
+  writeFileSync(path.join(root, 'custom.svelte.config.js'), "export default { compilerOptions: { cssHash: () => 'mochi-custom-hash' } };\n");
   process.chdir(root);
+  const outDir = path.join(root, '.mochi-manifest');
+  await build({ routes: { '/': Mochi.page('./src/Page.svelte') }, outDir, publicDir: './public', resources: false });
+  manifestPath = path.join(outDir, 'manifest.json');
 });
 
 afterAll(() => {
@@ -28,34 +37,71 @@ afterAll(() => {
 });
 
 describe('RegistryCore', () => {
-  // A manifest-restored registry becomes a ComponentRegistry in place on a miss, which is only sound while the subclass
-  // adds methods and no instance state.
-  test('ComponentRegistry declares no instance fields of its own', async () => {
-    const core = Object.keys(new RegistryCore({ development: false, outDir: path.join(root, '.mochi-core') })).sort();
-    const full = Object.keys(new ComponentRegistry({ development: false, outDir: path.join(root, '.mochi-core') })).sort();
-    expect(full).toEqual(core);
-    // `#private` members are invisible to `Object.keys`, and a swapped-in object lacks their brand.
-    const source = await Bun.file(path.join(import.meta.dir, '..', 'compiler', 'ComponentRegistry.ts')).text();
-    expect(source).not.toMatch(/^\s+(?:async\s+|get\s+|set\s+|\*\s*)?#\w+/m);
-  });
-
-  test('a miss loads the compiler and upgrades the registry in place', async () => {
-    const registry = new RegistryCore({ development: false, outDir: path.join(root, '.mochi-upgrade') });
-    expect(registry).not.toBeInstanceOf(ComponentRegistry);
+  test('a miss creates the compiler, which writes into the core state', async () => {
+    const registry = new RegistryCore({ development: false, outDir: path.join(root, '.mochi-miss-compiles') });
     await registry.compile('./src/Late.svelte');
-    expect(registry).toBeInstanceOf(ComponentRegistry);
+    const compiler = await registry.compiler();
+    expect(compiler).toBeInstanceOf(RegistryCompiler);
+    expect(compiler.core).toBe(registry);
+    expect(compiler.state).toBe(registry.state);
     expect((await registry.renderComponent('./src/Late.svelte')).body).toContain('<p>late</p>');
   });
 
-  test('a compiled binary reports a miss instead of compiling', async () => {
-    const registry = new RegistryCore({ development: false, outDir: path.join(root, '.mochi-miss') });
+  test('concurrent misses share one compiler load', async () => {
+    const create = spyOn(RegistryCompiler, 'create');
+    try {
+      const registry = new RegistryCore({ development: false, outDir: path.join(root, '.mochi-concurrent') });
+      const [first, second] = await Promise.all([registry.compiler(), registry.compiler(), registry.compile('./src/Late.svelte'), registry.compile('./src/Styled.svelte')]);
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(first).toBe(second);
+      expect(registry.isCompiled('./src/Late.svelte') && registry.isCompiled('./src/Styled.svelte')).toBe(true);
+    } finally {
+      create.mockRestore();
+    }
+  });
+
+  test('a failed compiler load fails every waiting miss, and the next miss retries', async () => {
+    const create = spyOn(RegistryCompiler, 'create');
+    try {
+      create.mockImplementationOnce(() => Promise.reject(new Error('compiler load failed')));
+      const registry = new RegistryCore({ development: false, outDir: path.join(root, '.mochi-load-failure') });
+      const settled = await Promise.allSettled([registry.compile('./src/Late.svelte'), registry.compile('./src/Styled.svelte')]);
+      expect(settled.map((s) => (s.status === 'rejected' ? String(s.reason) : s.status))).toEqual(['Error: compiler load failed', 'Error: compiler load failed']);
+      expect(create).toHaveBeenCalledTimes(1);
+      await registry.compile('./src/Late.svelte');
+      expect(create).toHaveBeenCalledTimes(2);
+      expect((await registry.renderComponent('./src/Late.svelte')).body).toContain('<p>late</p>');
+    } finally {
+      create.mockRestore();
+    }
+  });
+
+  test('a manifest miss names the missing component even when the compiler fails to load', async () => {
+    const create = spyOn(RegistryCompiler, 'create').mockImplementation(() => Promise.reject(new Error('compiler load failed')));
+    const warn = spyOn(logger, 'warn');
+    try {
+      const registry = await RegistryCore.fromManifest(manifestPath);
+      await expect(registry.compile('./src/Late.svelte')).rejects.toThrow('compiler load failed');
+      const warned = warn.mock.calls.map(([message]) => String(message)).find((m) => m.includes('missing from the prebuilt manifest'));
+      expect(warned).toContain('src/Late.svelte');
+    } finally {
+      create.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  test('a compiled binary refuses a miss instead of compiling', async () => {
+    const create = spyOn(RegistryCompiler, 'create');
+    const registry = await RegistryCore.fromManifest(manifestPath);
     (globalThis as { MOCHI_STANDALONE?: true }).MOCHI_STANDALONE = true;
     try {
-      await expect(registry.compile('./src/Late.svelte')).rejects.toThrow("is not in this binary's prebuilt manifest");
+      await expect(registry.compile('./src/Late.svelte')).rejects.toThrow("is not in this binary's prebuilt manifest, and a compiled binary has no Svelte compiler");
+      await expect(registry.compiler()).rejects.toThrow('The Svelte compiler is not part of a compiled binary');
+      expect(create).not.toHaveBeenCalled();
     } finally {
       delete (globalThis as { MOCHI_STANDALONE?: true }).MOCHI_STANDALONE;
+      create.mockRestore();
     }
-    expect(registry).not.toBeInstanceOf(ComponentRegistry);
   });
 
   test('fromStandalone serves a build from embedded tables without reading the out-dir', async () => {
@@ -77,18 +123,66 @@ describe('RegistryCore', () => {
     expect(result.body).toContain('hello binary');
     expect(result.cssUrls).toHaveLength(1);
     expect(registry.getClientFile(result.cssUrls[0]!)).toContain('color');
-    expect(registry.serverIslandClientJs).toBe(embedded.text['server-island.js']!);
+    expect(registry.state.serverIslandClientJs).toBe(embedded.text['server-island.js']!);
   });
 
   test('a manifest-restored registry compiles a miss and keeps serving what it restored', async () => {
-    const outDir = path.join(root, '.mochi-restored');
-    await build({ routes: { '/': Mochi.page('./src/Page.svelte') }, outDir, publicDir: './public', resources: false });
-    const registry = await RegistryCore.fromManifest(path.join(outDir, 'manifest.json'));
-    expect(registry).not.toBeInstanceOf(ComponentRegistry);
+    const registry = await RegistryCore.fromManifest(manifestPath);
+    const restoredFiles = [...registry.getClientFiles().keys()];
+    const serverIslandJs = registry.state.serverIslandClientJs;
+    const before = await registry.renderComponent('./src/Page.svelte', { name: 'before' });
+
     await registry.compile('./src/Late.svelte');
-    expect(registry).toBeInstanceOf(ComponentRegistry);
+
     expect((await registry.renderComponent('./src/Late.svelte')).body).toContain('<p>late</p>');
-    expect((await registry.renderComponent('./src/Page.svelte', { name: 'still' })).body).toContain('hello still');
+    const after = await registry.renderComponent('./src/Page.svelte', { name: 'still' });
+    expect(after.body).toContain('hello still');
+    expect(after.cssUrls).toEqual(before.cssUrls);
+    expect(registry.getClientFile(after.cssUrls[0]!)).toContain('color');
+    expect(restoredFiles.filter((url) => registry.getClientFile(url) === undefined)).toEqual([]);
+    expect(registry.state.serverIslandClientJs).toBe(serverIslandJs!);
+    expect(registry.loadedFromManifest).toBe(true);
+  });
+
+  test('a manifest miss honours the svelte.config.js the server was given', async () => {
+    const plain = await RegistryCore.fromManifest(manifestPath);
+    expect((await plain.renderComponent('./src/Styled.svelte')).body).not.toContain('mochi-custom-hash');
+
+    const configured = await RegistryCore.fromManifest(manifestPath, false, { svelteConfigPath: path.join(root, 'custom.svelte.config.js') });
+    expect((await configured.renderComponent('./src/Styled.svelte')).body).toContain('class="styled mochi-custom-hash"');
+  });
+
+  test('a manifest miss whose svelte.config.js fails to load compiles with default settings and says so once', async () => {
+    const broken = path.join(root, 'broken.svelte.config.js');
+    writeFileSync(broken, "import 'mochi-dev-only-preprocessor';\nexport default { compilerOptions: { cssHash: () => 'never-applied' } };\n");
+    const error = spyOn(logger, 'error');
+    try {
+      const registry = await RegistryCore.fromManifest(manifestPath, false, { svelteConfigPath: broken });
+      await Promise.all([registry.compile('./src/Late.svelte'), registry.compile('./src/Styled.svelte')]);
+      expect((await registry.renderComponent('./src/Styled.svelte')).body).not.toContain('never-applied');
+      const logged = error.mock.calls.map(([message]) => String(message)).filter((m) => m.includes('broken.svelte.config.js'));
+      expect(logged).toHaveLength(1);
+      expect(logged[0]).toContain('mochi-dev-only-preprocessor');
+    } finally {
+      error.mockRestore();
+    }
+
+    // Only a manifest miss falls back; a registry that compiles everything still refuses a config it can't load.
+    const compiling = new RegistryCore({ development: false, outDir: path.join(root, '.mochi-broken-config'), svelteConfigPath: broken });
+    await expect(compiling.compile('./src/Late.svelte')).rejects.toThrow('mochi-dev-only-preprocessor');
+  });
+
+  test('a manifest miss compiles with the configured compiler backend', async () => {
+    resetSvelteCompilerCache();
+    const info = spyOn(logger, 'info');
+    try {
+      const registry = await RegistryCore.fromManifest(manifestPath, false, { svelteCompiler: 'rsvelte' });
+      expect((await registry.renderComponent('./src/Late.svelte')).body).toContain('<p>late</p>');
+      expect(info.mock.calls.some(([message]) => String(message).startsWith('Svelte compiler: rsvelte@'))).toBe(true);
+    } finally {
+      info.mockRestore();
+      resetSvelteCompilerCache();
+    }
   });
 
   test('fromStandalone names an artifact the binary is missing', async () => {

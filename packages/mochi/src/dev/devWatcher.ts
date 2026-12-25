@@ -3,7 +3,7 @@ import { existsSync } from 'fs';
 import path from 'node:path';
 import chokidar from 'chokidar';
 import debounce from '../vendor/debounce/index';
-import type { ComponentRegistry } from '../compiler/ComponentRegistry';
+import type { RegistryCompiler } from '../compiler/RegistryCompiler';
 import { resetPrerenderEvaluationCache } from '../compiler/prerenderModules';
 import { resolveOutDir } from '../compiler/resolveOutDir';
 import { mochiEvents } from '../events';
@@ -89,7 +89,7 @@ export function reachedModuleChurnThreshold(count: number, threshold = 10): bool
 }
 
 export interface DevWatcherDeps {
-  registry: ComponentRegistry;
+  compiler: RegistryCompiler;
   server: Server<undefined>;
   options: MochiServeOptions;
   liveReloadClients: Set<ServerWebSocket<MochiWsData>>;
@@ -126,7 +126,7 @@ export interface DevWatcherDeps {
  */
 export function startDevWatcher(deps: DevWatcherDeps): Promise<void> {
   const {
-    registry,
+    compiler,
     server,
     options,
     liveReloadClients,
@@ -153,6 +153,7 @@ export function startDevWatcher(deps: DevWatcherDeps): Promise<void> {
     securityHeaderDefaults,
     trustedOrigins,
   } = deps;
+  const registry = compiler.core;
 
   const liveReloadHandler = (req: Request, srv: Server<undefined>): Response => {
     const url = buildPublicUrl(req, options.proxy);
@@ -223,12 +224,12 @@ export function startDevWatcher(deps: DevWatcherDeps): Promise<void> {
       let failed = false;
       try {
         if (structural) {
-          const count = registry.getPrerenderModules().length;
+          const count = compiler.getPrerenderModules().length;
           if (count > 0) {
             logger.info(`Rebuilding ${count} prerendered module${count === 1 ? '' : 's'} — their inputs are not in the import graph`);
           }
         }
-        summary = await registry.recompileChanged(filename, { withPrerenderModules: structural });
+        summary = await compiler.recompileChanged(filename, { withPrerenderModules: structural });
         const resolved = path.resolve(filename);
         if (routeComponentPaths.has(resolved) && !summary.pages.has(resolved)) {
           await registry.compile(resolved, { force: true });
@@ -268,7 +269,7 @@ export function startDevWatcher(deps: DevWatcherDeps): Promise<void> {
       mochiEvents.emit('recompile:start', { trigger: 'css', path: filename, pageCount: 0 });
       const start = performance.now();
       try {
-        await registry.rebundleImportedCss();
+        await compiler.rebundleImportedCss();
       } catch (e) {
         logger.warn(`CSS rebundle failed: ${e instanceof Error ? e.message : e}`);
       }
@@ -650,7 +651,7 @@ export function startDevWatcher(deps: DevWatcherDeps): Promise<void> {
         // A server-entry module can also be inlined into page SSR bundles, so recompile any dependent page here —
         // before the reload below — so the browser fetches fresh HTML in one reload instead of a stale bundle then a
         // second reload. No-ops when no page depends on the file.
-        summary = await registry.recompileChanged(filename);
+        summary = await compiler.recompileChanged(filename);
       } catch (e) {
         failed = true;
         logger.warn(`Entry rebuild failed: ${e instanceof Error ? e.message : e}`);
@@ -763,7 +764,7 @@ export function startDevWatcher(deps: DevWatcherDeps): Promise<void> {
       }
       if (event === 'unlink' && filePath.endsWith('.svelte')) {
         evictPreprocessCacheEntry(path.resolve(filePath));
-        registry.compileCache.evict(path.resolve(filePath));
+        compiler.compileCache.evict(path.resolve(filePath));
         registry.evict(path.resolve(filePath));
       }
       if (triggerShellReload && shellPath && path.resolve(filePath) === shellPath) {
@@ -787,7 +788,7 @@ export function startDevWatcher(deps: DevWatcherDeps): Promise<void> {
     });
 
   // Watch svelte.config.js separately so edits during dev pick up without a restart.
-  const svelteConfigPath = path.resolve('svelte.config.js');
+  const svelteConfigPath = registry.options.svelteConfigPath ?? path.resolve('svelte.config.js');
   const reloadSvelteConfig = debounce(() => {
     reloadChain = reloadChain.then(async () => {
       resetPrerenderEvaluationCache();
@@ -796,11 +797,11 @@ export function startDevWatcher(deps: DevWatcherDeps): Promise<void> {
       const start = performance.now();
       let summary: { pages: Set<string>; clientBundleCount: number } = { pages: new Set(), clientBundleCount: 0 };
       try {
-        registry.svelteConfig = await loadSvelteConfig(undefined, { reload: true, tempDir: outDir });
+        compiler.svelteConfig = await loadSvelteConfig(svelteConfigPath, { reload: true, tempDir: outDir });
         // A config reload can change compiler options, markdown/mdsvex config, or user preprocessors, but only the
         // first is in the cache fingerprint — so an explicit reset keeps the rest from serving old-config output.
-        registry.compileCache.reset();
-        summary = await registry.recompileAll();
+        compiler.compileCache.reset();
+        summary = await compiler.recompileAll();
       } catch (e) {
         logger.warn(`Svelte config reload failed: ${e instanceof Error ? e.message : e}`);
       }
