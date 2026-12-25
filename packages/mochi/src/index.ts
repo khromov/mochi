@@ -26,15 +26,15 @@ export { MochiCache } from './cache/cache';
 export type { MochiCacheOptions, CacheResult, CacheStatus, Storage, SweepOptions, SweepResult } from './cache/cache';
 export { requestCache, requestMemo, getRequestCache } from './runtime/requestCache';
 export type { MochiRequestCache, RequestMemoOptions } from './runtime/requestCache';
-export { MemoryStorage, FileStorage, SqlStorage, isBlobRef, readBlobRef } from './cache/cache-storage';
-export type { FileStorageOptions, MemoryStorageOptions, SqlStorageOptions, BlobRef } from './cache/cache-storage';
+export { MemoryStorage, FileStorage, SqliteStorage, PostgresStorage, isBlobRef, readBlobRef } from './cache/cache-storage';
+export type { FileStorageOptions, MemoryStorageOptions, SqliteStorageOptions, PostgresStorageOptions, BlobRef } from './cache/cache-storage';
 export { getImageUrl, getImageAttrs, getImage, getImagePlaceholder, imagePlaceholder, warmImagePlaceholder, invalidateImage } from './image/imageApi';
 export type { ResolvedImage, ImageAttrs } from './image/imageApi';
 export { reloadDeferredIsland, reloadDeferredIslandAll } from './islands/deferInvalidation';
 export { deferReloadState, DeferReloadState } from './islands/deferReloadState.svelte';
 export type { DeferredIslandChange } from './islands/deferInvalidation';
 export type { MochiDirectives, MochiDeferOptions, MochiDeferVisibleOptions, MochiHydrateVisibleOptions, MochiClientOnlyVisibleOptions } from './islands/directives';
-export type { MochiImageOptions, ImageSize, InvalidateImageOptions, ImageFormat, ImageFit, ImportedImage, ImportedImageFormat } from './image/types';
+export type { MochiImageOptions, MochiImageStorage, ImageSize, InvalidateImageOptions, ImageFormat, ImageFit, ImportedImage, ImportedImageFormat } from './image/types';
 export { IMAGE_FILE_FILTER } from './compiler/imageAssetLoader';
 export { EmailError } from './email/types';
 export type {
@@ -223,6 +223,8 @@ export type {
   HttpMethod,
   MochiServeOptions,
   MochiWorkerOptions,
+  MochiQueueSettings,
+  MochiCronSettings,
   MochiWarmupOptions,
   MochiRouteValue,
   MochiWsConfig,

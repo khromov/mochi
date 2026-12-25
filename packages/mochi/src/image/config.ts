@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto';
 import { getMochiConfig } from '../mochiConfig';
 import { ImageCache } from './imageCache';
+import { MemoryStorage } from '../cache/cache-storage';
+import { sqlStorageFor } from '../cache/sql-storage';
+import { isValidStorage, type MochiStorage } from '../migrations/storage';
 import type { Storage } from '../cache/cache';
-import type { ImageFormat, ImageSize, MochiImageOptions, ResolvedImageOptions, ResolvedImageSize } from './types';
+import type { ImageFormat, ImageSize, MochiImageOptions, MochiImageStorage, ResolvedImageOptions, ResolvedImageSize } from './types';
 
 const ALL_FORMATS: ImageFormat[] = ['webp', 'jpeg', 'png', 'avif'];
 const DEFAULT_INPUT_FORMATS = ['jpeg', 'png', 'webp', 'avif', 'gif'];
@@ -119,7 +122,12 @@ export function resolveImageOptions(opts: MochiImageOptions | undefined): Resolv
 interface ImageRuntime {
   options: ResolvedImageOptions;
   cache: ImageCache;
+  /** The storage this runtime made on a database, which it therefore has to close. */
+  appStorage?: ReturnType<typeof sqlStorageFor>;
 }
+
+/** Keeps image entries apart from the app's own caches in the same table. */
+const IMAGE_CACHE_NAMESPACE = 'mochi-image';
 
 // Pinned on globalThis like `__mochi_config__`: compiled Svelte components each get their own bundled copy of this
 // module yet must share one cache instance and the endpoint handler's resolved config.
@@ -131,6 +139,7 @@ export function getImageRuntime(): ImageRuntime {
   if (!runtime) {
     const { options } = getMochiConfig();
     const resolved = resolveImageOptions(options.image as MochiImageOptions | undefined);
+    const { storage, owned } = imageStorage(resolved.storage ?? options.storage, resolved.timeToEvict);
     runtime = {
       options: resolved,
       cache: new ImageCache({
@@ -138,20 +147,65 @@ export function getImageRuntime(): ImageRuntime {
         minTimeToStale: resolved.timeToStale,
         maxTimeToLive: resolved.timeToEvict,
         sizes: resolved.sizes,
-        storage: resolved.storage,
+        storage,
       }),
+      appStorage: owned,
     };
     g[GLOBAL_KEY] = runtime;
   }
   return runtime;
 }
 
+/**
+ * The backend for an `image.storage` choice, or for the app's database when there is none. `undefined` leaves the cache
+ * to make its own file backend. The image sweeper drives every backend's sweep, hence no timer on the ones made here.
+ */
+export function imageStorage(choice: MochiImageStorage | undefined, timeToEvict: number): { storage?: Storage; owned?: ReturnType<typeof sqlStorageFor> } {
+  if (choice === undefined || choice === 'file') {
+    return {};
+  }
+  const maxAge = Math.max(timeToEvict, 1);
+  if (choice === 'memory') {
+    return { storage: new MemoryStorage({ maxAge }) };
+  }
+  if (typeof (choice as Storage | null)?.getItem === 'function') {
+    return { storage: choice as Storage };
+  }
+  if (!isValidStorage(choice)) {
+    throw new Error("image: `storage` must be { type: 'sqlite', path }, { type: 'postgres', url }, 'memory', 'file', or a Storage.");
+  }
+  const owned = sqlStorageFor(choice, { namespace: IMAGE_CACHE_NAMESPACE, maxAge, purgeInterval: 0 });
+  return { storage: owned, owned };
+}
+
+/** Release the database client a database-backed image cache holds, on shutdown; the next use builds a new runtime. */
+export async function closeImageRuntime(): Promise<void> {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const runtime = g[GLOBAL_KEY] as ImageRuntime | undefined;
+  if (!runtime?.appStorage) {
+    return;
+  }
+  delete g[GLOBAL_KEY];
+  runtime.cache.dispose();
+  await runtime.appStorage.dispose();
+}
+
 // Each is baked into the cache instance, its sweeper, or the endpoint route at boot, so a dev entry reload can't apply it.
 const BOOT_ONLY_FIELDS = ['enabled', 'cacheDir', 'storage', 'timeToStale', 'timeToEvict', 'sweepIntervalMs'] as const;
 
-// The entry builds a new storage instance on every reload, so only a different backend class counts as a change.
-function storageClass(storage: Storage | undefined): string | undefined {
-  return storage?.constructor?.name;
+// The entry builds a new storage instance on every reload, so only a different kind of backend counts as a change.
+function storageClass(storage: MochiImageStorage | undefined): string | undefined {
+  if (storage === undefined || typeof storage === 'string') {
+    return storage;
+  }
+  if (typeof (storage as Storage | null)?.getItem === 'function') {
+    return (storage as Storage).constructor?.name;
+  }
+  if (!isValidStorage(storage)) {
+    return 'invalid';
+  }
+  const database = storage as MochiStorage;
+  return database.type === 'sqlite' ? `sqlite:${database.path}` : `postgres:${database.url}`;
 }
 
 // Changed boot-only fields keep their boot values, so minted URLs stay consistent with the running cache and endpoint.

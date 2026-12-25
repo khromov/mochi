@@ -180,7 +180,7 @@ warmImagePlaceholder(src); // fire-and-forget compute
 
 ### Caching & TTL
 
-Mochi stores the original's encoded bytes and its stale-while-revalidate timers on disk (`cacheDir`), so the cache survives restarts. There is one TTL — the original's — and variants follow it:
+Mochi stores the original's encoded bytes and its stale-while-revalidate timers in the app's `storage` database, or on disk (`cacheDir`) when the app has none, so the cache survives restarts. There is one TTL — the original's — and variants follow it:
 
 ```ts
 await Mochi.serve({
@@ -200,23 +200,26 @@ A background janitor reclaims entries past `timeToEvict` every `sweepIntervalMs`
 
 Served images carry an `ETag` and a `Cache-Control` derived from the cache window (`public, max-age=<timeToStale>, stale-while-revalidate=<timeToEvict − timeToStale>`). In development no `Cache-Control` is sent, so edits and `invalidateImage()` calls always show up on the next request.
 
-### Custom cache storage
+### Cache storage
 
-Mochi backs the image cache with `FileStorage` under `cacheDir` by default. Pass `storage` to swap in a different backend, for example `MemoryStorage` — the only other built-in one; anything else (SQLite, Postgres, Redis, …) means implementing `Storage` yourself. See [Persistence](/docs/persistence/) for how this compares to other Mochi features.
+<VersionNote since="0.10.0" message="From 0.10.0 the image cache defaults to the app's storage database, and storage also takes a database, 'memory' or 'file'. Before that it takes only a Storage object and the default is always FileStorage under cacheDir." />
+
+`storage` sets where the cache lives. It takes a database in the same form as the app's `storage`, `'memory'`, `'file'`, or a `Storage` object of your own:
 
 ```ts
-import { MemoryStorage } from 'mochi-framework';
-
-await Mochi.serve({
-  image: {
-    storage: new MemoryStorage({ maxAge: 86_400_000 }), // must be >= timeToEvict
-    timeToStale: 14_400_000,
-    timeToEvict: 86_400_000,
-    sizes: { thumbnail: { width: 200, height: 200 } },
-  },
-  routes,
-});
+image: {} // the app's `storage` database, or 'file' without one
+image: { storage: { type: 'sqlite', path: '.db/images.sqlite' } }
+image: { storage: 'file' } // files under `cacheDir`
+image: { storage: 'memory' }
 ```
+
+In a database, the cache uses the [`mochi_cache` table](/docs/cache/#sqlite-and-postgres-storage) under the `mochi-image` namespace, shared by every instance on that database, and `cacheDir` is unused. Anything that is not built in (Redis, …) means implementing `Storage` yourself and passing the object. See [Persistence](/docs/persistence/) for how this compares to other Mochi features.
+
+<Callout type="info">
+
+**A database is the slower place for images.** The bytes take about 1.3 times their size, backups carry them, and every cached image request reads the whole original back from the database, not only the variant it serves: with large originals that is several milliseconds per request, and megabytes over the network on Postgres. `storage: 'file'` keeps images on disk next to a `storage` database.
+
+</Callout>
 
 <Callout type="warning">
 
@@ -239,25 +242,25 @@ await invalidateImage(src, { hard: true }); // mark expired: next request blocks
 
 Configure under `Mochi.serve({ image: { … } })`. Every option is optional.
 
-| Option                 | Default                 | Notes                                                                     |
-| ---------------------- | ----------------------- | ------------------------------------------------------------------------- |
-| `sizes`                | `{}`                    | Named transform recipes                                                   |
-| `enabled`              | `true`                  | `false` unmounts the endpoint; URL helpers then return the raw source URL |
-| `cacheDir`             | `./.mochi/image-cache`  | Must not be under `publicDir`; ignored when `storage` is set              |
-| `storage`              | `FileStorage(cacheDir)` | Override the cache backend                                                |
-| `defaultFormat`        | `webp`                  | Used when a size omits `format`                                           |
-| `defaultQuality`       | `80`                    | Used when a size omits `quality`                                          |
-| `outputFormats`        | all four                | Allowed output formats                                                    |
-| `allowedHosts`         | any public host         | Exact host or `*.example.com`                                             |
-| `blockPrivateNetworks` | `true`                  | Reject private/loopback/link-local addresses                              |
-| `fetchTimeoutMs`       | `10_000`                | Upstream fetch timeout, incl. the wait for a fetch slot                   |
-| `maxResponseBytes`     | `20 MB`                 | Hard source-size cap                                                      |
-| `maxConcurrentFetches` | `8`                     | Remote source fetches in flight per process; one host gets at most half   |
-| `maxPixels`            | `50_000_000`            | Decompression-bomb guard                                                  |
-| `timeToStale`          | `14_400_000`            | Cache time-to-stale (ms); variants follow it                              |
-| `timeToEvict`          | `86_400_000`            | Cache time-to-evict (ms); variants follow it                              |
-| `sweepIntervalMs`      | `3_600_000`             | Background cache-janitor interval; `0` disables                           |
-| `compressPayload`      | `true`                  | Deflate the encrypted URL payload                                         |
+| Option                 | Default                            | Notes                                                                                 |
+| ---------------------- | ---------------------------------- | ------------------------------------------------------------------------------------- |
+| `sizes`                | `{}`                               | Named transform recipes                                                               |
+| `enabled`              | `true`                             | `false` unmounts the endpoint; URL helpers then return the raw source URL             |
+| `cacheDir`             | `./.mochi/image-cache`             | Must not be under `publicDir`; unused with a `storage` database or a `storage` option |
+| `storage`              | the app's `storage`, else `'file'` | A `{ type, path \| url }` database, `'memory'`, `'file'`, or a `Storage`              |
+| `defaultFormat`        | `webp`                             | Used when a size omits `format`                                                       |
+| `defaultQuality`       | `80`                               | Used when a size omits `quality`                                                      |
+| `outputFormats`        | all four                           | Allowed output formats                                                                |
+| `allowedHosts`         | any public host                    | Exact host or `*.example.com`                                                         |
+| `blockPrivateNetworks` | `true`                             | Reject private/loopback/link-local addresses                                          |
+| `fetchTimeoutMs`       | `10_000`                           | Upstream fetch timeout, incl. the wait for a fetch slot                               |
+| `maxResponseBytes`     | `20 MB`                            | Hard source-size cap                                                                  |
+| `maxConcurrentFetches` | `8`                                | Remote source fetches in flight per process; one host gets at most half               |
+| `maxPixels`            | `50_000_000`                       | Decompression-bomb guard                                                              |
+| `timeToStale`          | `14_400_000`                       | Cache time-to-stale (ms); variants follow it                                          |
+| `timeToEvict`          | `86_400_000`                       | Cache time-to-evict (ms); variants follow it                                          |
+| `sweepIntervalMs`      | `3_600_000`                        | Background cache-janitor interval; `0` disables                                       |
+| `compressPayload`      | `true`                             | Deflate the encrypted URL payload                                                     |
 
 <Callout type="danger">
 

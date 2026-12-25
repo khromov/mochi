@@ -2,6 +2,7 @@ import { MochiCache, mochiEvents, logger } from 'mochi-framework';
 import { delay } from '../../components/sourceUtils';
 
 export const slowClock = new MochiCache({
+  namespace: 'cache-events-demo',
   minTimeToStale: 3_000,
   maxTimeToLive: 10_000,
 });

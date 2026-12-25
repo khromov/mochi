@@ -5,7 +5,7 @@ import { mochiEvents } from './events';
 import { resetStartupMilestones } from './lifecycle';
 import { startTestPostgres, type TestPostgres } from './__fixtures__/postgres/startTestPostgres';
 
-// Exercises the `{ postgres: url }` storage path — bun-boss's postgres backend over Bun.SQL on the wire — against an
+// Exercises the `{ type: 'postgres', url: url }` storage path — bun-boss's postgres backend over Bun.SQL on the wire — against an
 // in-process PGlite Postgres, proving the mochi_queue schema installs and jobs round-trip. Memory/sqlite have coverage
 // in queue.test.ts; this closes the Postgres gap.
 describe('Mochi queue on postgres storage', () => {
@@ -26,7 +26,7 @@ describe('Mochi queue on postgres storage', () => {
       resolveDone = r;
     });
 
-    await startQueueRuntime({ postgres: pg.url });
+    await startQueueRuntime({ type: 'postgres', url: pg.url });
     await mountQueues([
       {
         name: 'pg-jobs',

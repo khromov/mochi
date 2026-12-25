@@ -183,11 +183,30 @@ function exerciseBinary(mode: CompileMode): void {
     });
 
     test("applies the framework's internal migrations to the app's database at boot and to another before first use", async () => {
-      const internal = [{ name: 'mochi_cache' }, { name: 'mochi_captcha_nonces' }];
+      const internal = [{ name: 'mochi_cache' }, { name: 'mochi_captcha_nonces' }, { name: 'mochi_rate_limit' }];
+      const sharedTables = [
+        { name: 'mochi_cache' },
+        { name: 'mochi_captcha_nonces' },
+        { name: 'mochi_migrations_internal' },
+        { name: 'mochi_rate_limit_bans' },
+        { name: 'mochi_rate_limit_hits' },
+        { name: 'mochi_rate_limit_violations' },
+      ];
       expect(await (await fetch(`${running.base}/framework-tables`)).json()).toEqual({
         cached: ['app', 'other'],
-        app: { internal, tables: [...internal, { name: 'mochi_migrations' }, { name: 'mochi_migrations_internal' }] },
-        other: { internal, tables: [...internal, { name: 'mochi_migrations_internal' }] },
+        app: {
+          internal,
+          tables: [
+            { name: 'mochi_cache' },
+            { name: 'mochi_captcha_nonces' },
+            { name: 'mochi_migrations' },
+            { name: 'mochi_migrations_internal' },
+            { name: 'mochi_rate_limit_bans' },
+            { name: 'mochi_rate_limit_hits' },
+            { name: 'mochi_rate_limit_violations' },
+          ],
+        },
+        other: { internal, tables: sharedTables },
       });
     });
 

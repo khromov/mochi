@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { MemoryStorage } from './cache-storage';
+import { AppCacheStorage } from './app-storage';
 import { mochiEvents } from '../events';
 
 export type CacheStatus = 'fresh' | 'stale' | 'expired' | 'miss';
@@ -38,19 +38,17 @@ export interface Storage {
   /** Optional list of all stored keys, in no particular order, for observability (e.g. the dev debug bar). `FileStorage` and `MemoryStorage` both implement it. */
   keys?(): string[] | Promise<string[]>;
   /**
-   * Optional teardown, to be awaited. Every built-in storage stops its background sweep; `SqlStorage` also releases
-   * its database client and rejects calls made afterwards.
+   * Optional teardown, to be awaited. Every built-in storage stops its background sweep; `SqliteStorage` and
+   * `PostgresStorage` also release their database client and reject calls made afterwards.
    */
   dispose?(): void | Promise<void>;
 }
 
-export interface MochiCacheOptions {
+interface MochiCacheCommonOptions {
   /** Age (ms) after which a cached value is served stale and revalidated in the background. */
   minTimeToStale?: number;
   /** Age (ms) after which a cached value is discarded and recomputed synchronously. */
   maxTimeToLive?: number;
-  /** Custom storage backend. Defaults to in-memory Map-based storage. */
-  storage?: Storage;
   /** Serialize a cache entry before it is written to storage. Defaults to identity. */
   serialize?: (entry: unknown) => unknown;
   /** Deserialize a cache entry read back from storage. Defaults to identity. */
@@ -69,6 +67,26 @@ export interface MochiCacheOptions {
    */
   crossProcessInflight?: boolean;
 }
+
+/** A cache on a storage of its own. */
+interface MochiCacheOwnStorage {
+  /** Where entries live: `MemoryStorage`, `FileStorage`, `SqliteStorage`, `PostgresStorage`, or your own `Storage`. */
+  storage: Storage;
+  namespace?: never;
+}
+
+/** A cache that follows the app. */
+interface MochiCacheAppStorage {
+  storage?: undefined;
+  /**
+   * The cache's keyspace. Without a `storage` the cache follows the app: its entries go in the app's `storage`
+   * database, where every such cache shares one table, once `Mochi.serve()` or `Mochi.worker()` has started with one,
+   * and in memory before that and in an app without one.
+   */
+  namespace: string;
+}
+
+export type MochiCacheOptions = MochiCacheCommonOptions & (MochiCacheOwnStorage | MochiCacheAppStorage);
 
 export interface CacheResult<T> {
   value: T;
@@ -103,6 +121,16 @@ function withTimeout<T>(work: Promise<T>, ms: number, key: string): Promise<T> {
   return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
 }
 
+function defaultStorage(namespace: unknown, maxTimeToLive: number): Storage {
+  if (typeof namespace !== 'string' || namespace.trim().length === 0 || namespace.includes('\0')) {
+    throw new Error(
+      "MochiCache: a cache without a `storage` of its own needs a `namespace`, for example new MochiCache({ namespace: 'products' }). It is the cache's keyspace in the app's storage database. To keep a cache in memory regardless, pass storage: new MemoryStorage().",
+    );
+  }
+  // Entries past maxTimeToLive are never served, so that is when the database may drop them; 0 means "never serve".
+  return new AppCacheStorage(namespace, Math.max(maxTimeToLive, 1));
+}
+
 export class MochiCache {
   private storage: Storage;
   private minTimeToStale: number;
@@ -114,10 +142,13 @@ export class MochiCache {
   private inflight = new Map<string, Promise<unknown>>();
   private generations = new Map<string, KeyGeneration>();
 
-  constructor(options: MochiCacheOptions = {}) {
-    this.storage = options.storage ?? new MemoryStorage();
-    this.minTimeToStale = options.minTimeToStale ?? 5_000;
-    this.maxTimeToLive = options.maxTimeToLive ?? 600_000;
+  constructor(options: MochiCacheOptions) {
+    this.minTimeToStale = options?.minTimeToStale ?? 5_000;
+    this.maxTimeToLive = options?.maxTimeToLive ?? 600_000;
+    this.storage = options?.storage ?? defaultStorage(options?.namespace, this.maxTimeToLive);
+    if (options?.storage && options.namespace !== undefined) {
+      throw new Error('MochiCache: `namespace` only applies to a cache without a `storage` of its own. Set the namespace on the storage instead, where it has one.');
+    }
     this.serialize = options.serialize ?? identity;
     this.deserialize = options.deserialize ?? identity;
     this.inflightTimeout = options.inflightTimeout ?? 3_600_000;

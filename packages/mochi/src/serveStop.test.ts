@@ -28,8 +28,7 @@ describe('Mochi.stop()', () => {
       logger: { enabled: false },
       outDir,
       routes: {},
-      queueStorage: { sqlite: path.join(outDir, 'queue.sqlite') },
-      queues: [jobs],
+      queue: { storage: { type: 'sqlite', path: path.join(outDir, 'queue.sqlite') }, queues: [jobs] },
       shutdownTimeout: 0,
       eventHooks: {
         'mochi:shutdown': ({ signal }) => {

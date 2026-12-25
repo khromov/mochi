@@ -61,7 +61,7 @@ Windows Firewall asks about every new executable that listens on all interfaces;
 
 `--exclude` drops bun-boss, or nodemailer and the CSS inliner, for a smaller binary. The build refuses to exclude a feature the entry configures, and `Mochi.email()` or `queue.add()` throw naming the flag.
 
-Mochi's own [internal migrations](/docs/database-migrations/#how-migrations-work) are part of the binary, whatever `--exclude` says. With `storage`, it creates `mochi_cache` and `mochi_captcha_nonces` at boot, before it applies the embedded `migrations/`. A `SqlStorage` or `captcha.storage` that points at another database gets them on first use. Nothing extra needs to be embedded or shipped next to the binary.
+Mochi's own [internal migrations](/docs/database-migrations/#how-migrations-work) are part of the binary, whatever `--exclude` says. With `storage`, it creates `mochi_cache`, `mochi_captcha_nonces` and the `mochi_rate_limit_*` tables at boot, before it applies the embedded `migrations/`. A `SqliteStorage`, `PostgresStorage`, `captcha.storage`, `rateLimit.storage` or `image.storage` that points at another database gets them on first use. Nothing extra needs to be embedded or shipped next to the binary.
 
 <Callout type="warning">
 

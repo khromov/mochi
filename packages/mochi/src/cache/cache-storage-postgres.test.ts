@@ -2,12 +2,20 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { MochiCache } from './cache';
-import { FileStorage, SqlStorage, isBlobRef, type SqlStorageOptions } from './cache-storage';
+import { FileStorage, PostgresStorage, isBlobRef, type PostgresStorageOptions } from './cache-storage';
 import { sqlBackendStats, sqlCacheTuning } from './sql-backend';
 import { sqlClientTuning } from '../utils/sqlClient';
 import { sweepBatchSql } from './sql-storage';
 import { startTestPostgres, type TestPostgres } from '../__fixtures__/postgres/startTestPostgres';
 import { startStartupCapture, startTcpProxy, type TcpProxy } from '../__fixtures__/postgres/tcpProxy';
+import {
+  expectArraySubclassStoredAsArray,
+  expectMissAndHitAgree,
+  expectStoredAsWritten,
+  expectUnstorableReportedNotCached,
+  expectUnsupportedValuesRefused,
+  expectViewsStoreOwnBytes,
+} from '../__fixtures__/cache/storedValues';
 import { mochiEvents } from '../events';
 import { runMigrations } from '../migrations/runner';
 import { runStartupMigrations } from '../migrations/startup';
@@ -19,7 +27,7 @@ const root = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-pgcache-
 const tuningDefaults = { ...sqlCacheTuning };
 const clientTuningDefaults = { ...sqlClientTuning };
 let pg: TestPostgres;
-const created: SqlStorage[] = [];
+const created: PostgresStorage[] = [];
 const proxies: TcpProxy[] = [];
 
 beforeAll(async () => {
@@ -64,9 +72,9 @@ afterAll(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function makeStorage(options: Omit<SqlStorageOptions, 'storage'> & { url?: string } = {}): SqlStorage {
+function makeStorage(options: Partial<PostgresStorageOptions> = {}): PostgresStorage {
   const { url, ...rest } = options;
-  const storage = new SqlStorage({ storage: { type: 'postgres', url: url ?? pg.url }, purgeInterval: 0, ...rest });
+  const storage = new PostgresStorage({ url: url ?? pg.url, purgeInterval: 0, ...rest });
   created.push(storage);
   return storage;
 }
@@ -82,20 +90,22 @@ async function tablesIn(schema: string): Promise<string[]> {
   return result.rows.map((row) => row.tablename);
 }
 
-describe('SqlStorage validation & core operations', () => {
+describe('PostgresStorage validation & core operations', () => {
   test('rejects invalid URLs, namespaces, maxAge, purgeInterval, and unknown options synchronously', async () => {
-    expect(() => new SqlStorage({ storage: { type: 'postgres', url: '' } })).toThrow(/SqlStorage/);
-    expect(() => new SqlStorage({ storage: { type: 'postgres', url: 'mysql://localhost/db' } })).toThrow(/SqlStorage/);
-    expect(() => new SqlStorage({ storage: { type: 'postgres', url: 'postgres://localhost/db\0' } })).toThrow(/SqlStorage/);
-    expect(() => new SqlStorage({ storage: { type: 'mysql', url: 'mysql://localhost/db' } as never })).toThrow(/`storage` must be/);
-    expect(() => new SqlStorage({ url: pg.url } as never)).toThrow(/unknown option "url"/);
-    expect(() => new SqlStorage({ storage: { type: 'postgres', url: pg.url }, namespace: '' })).toThrow(/namespace/);
-    expect(() => new SqlStorage({ storage: { type: 'postgres', url: pg.url }, namespace: '   ' })).toThrow(/namespace/);
-    expect(() => new SqlStorage({ storage: { type: 'postgres', url: pg.url }, maxAge: Number.NaN })).toThrow(/maxAge/);
-    expect(() => new SqlStorage({ storage: { type: 'postgres', url: pg.url }, maxAge: 0 })).toThrow(/maxAge/);
-    expect(() => new SqlStorage({ storage: { type: 'postgres', url: pg.url }, purgeInterval: Number.NaN })).toThrow(/purgeInterval/);
-    expect(() => new SqlStorage({ storage: { type: 'postgres', url: pg.url }, purgeInterval: Number.POSITIVE_INFINITY })).toThrow(/purgeInterval/);
-    expect(() => new SqlStorage({ storage: { type: 'postgres', url: pg.url }, extraOption: true } as never)).toThrow(/unknown option "extraOption"/);
+    expect(() => new PostgresStorage({ url: '' })).toThrow(/PostgresStorage/);
+    expect(() => new PostgresStorage({ url: 'mysql://localhost/db' })).toThrow(/PostgresStorage/);
+    expect(() => new PostgresStorage({ url: 'postgres://localhost/db\0' })).toThrow(/PostgresStorage/);
+    expect(() => new PostgresStorage({} as never)).toThrow(/`url` must be/);
+    expect(() => new PostgresStorage(undefined as never)).toThrow(/expected an options object with `url`/);
+    // The shape it had while one class served both databases.
+    expect(() => new PostgresStorage({ storage: { type: 'postgres', url: pg.url } } as never)).toThrow(/unknown option "storage"/);
+    expect(() => new PostgresStorage({ url: pg.url, namespace: '' })).toThrow(/namespace/);
+    expect(() => new PostgresStorage({ url: pg.url, namespace: '   ' })).toThrow(/namespace/);
+    expect(() => new PostgresStorage({ url: pg.url, maxAge: Number.NaN })).toThrow(/maxAge/);
+    expect(() => new PostgresStorage({ url: pg.url, maxAge: 0 })).toThrow(/maxAge/);
+    expect(() => new PostgresStorage({ url: pg.url, purgeInterval: Number.NaN })).toThrow(/purgeInterval/);
+    expect(() => new PostgresStorage({ url: pg.url, purgeInterval: Number.POSITIVE_INFINITY })).toThrow(/purgeInterval/);
+    expect(() => new PostgresStorage({ url: pg.url, extraOption: true } as never)).toThrow(/unknown option "extraOption"/);
 
     // Trims trailing newline on URLs (common in mounted secret files) and rejects NaN timestamps in sweep().
     const trimmed = makeStorage({ url: `  ${pg.url}\n` });
@@ -180,54 +190,50 @@ describe('SqlStorage validation & core operations', () => {
     }
   });
 
-  test('a Uint8Array inside a class instance round-trips exactly as on FileStorage', async () => {
-    class Asset {
-      constructor(
-        public name: string,
-        public bytes: Uint8Array,
-      ) {}
-    }
-    const file = new FileStorage({ directory: path.join(root, 'class-instances'), purgeInterval: 0 });
+  test('a Date, Map, Set, BigInt and every other supported type reads back as it was written', async () => {
+    await expectStoredAsWritten(makeStorage());
+  });
+
+  test('a value that cannot be represented fails the write and names where it is', async () => {
+    await expectUnsupportedValuesRefused(makeStorage(), 'PostgresStorage');
+  });
+
+  test('an array subclass, such as a database result, is stored and reads back as a plain array', async () => {
+    await expectArraySubclassStoredAsArray(makeStorage());
+  });
+
+  test('a view over part of a buffer is stored as its own bytes', async () => {
+    await expectViewsStoreOwnBytes(makeStorage());
+  });
+
+  test('a cache returns the same value on a miss and on a hit', async () => {
+    await expectMissAndHitAgree(makeStorage());
+  });
+
+  test('a cache returns a value it cannot store, reports it, and never serves it from the cache', async () => {
+    await expectUnstorableReportedNotCached(makeStorage(), 'PostgresStorage');
+  });
+
+  test('a value reads back from Postgres exactly as it does from FileStorage', async () => {
+    const file = new FileStorage({ directory: path.join(root, 'same-as-file'), purgeInterval: 0 });
     const storage = makeStorage();
-    const value = {
-      value: { asset: new Asset('logo', new Uint8Array([1, 2, 3])), list: [new Asset('icon', Buffer.from([4, 5]))], when: new Date(0), tags: new Map([['a', 1]]) },
-      createdAt: 1,
-    };
+    const value = { value: { asset: { name: 'logo', bytes: new Uint8Array([1, 2, 3]) }, list: [Buffer.from([4, 5])], when: new Date(0), tags: new Map([['a', 1]]) }, createdAt: 1 };
     try {
       await file.setItem('k', value);
       await storage.setItem('k', value);
-      const fromFile = await file.getItem('k');
-      const fromPostgres = (await storage.getItem('k')) as { value: { asset: { name: string; bytes: unknown } } };
-      expect(fromPostgres.value.asset.bytes).toBeInstanceOf(Uint8Array);
-      expect(Array.from(fromPostgres.value.asset.bytes as Uint8Array)).toEqual([1, 2, 3]);
-      expect(fromPostgres).toEqual(fromFile as never);
+      const fromPostgres = (await storage.getItem('k')) as typeof value;
+      expect(fromPostgres.value.asset.bytes).toStrictEqual(new Uint8Array([1, 2, 3]));
+      expect(fromPostgres).toStrictEqual((await file.getItem('k')) as typeof value);
     } finally {
       file.dispose();
     }
   });
 
-  test('a Date, or any value with toJSON, is stored as JSON.stringify would store it', async () => {
-    class Money {
-      constructor(private readonly cents: number) {}
-      toJSON(): string {
-        return `${this.cents / 100} EUR`;
-      }
-    }
+  test('a row in another form, such as the JSON envelope of a pre-release build, is a miss', async () => {
     const storage = makeStorage();
-    await storage.setItem('k', {
-      at: new Date(0),
-      url: new URL('https://example.com/a?b=1'),
-      price: new Money(1250),
-      list: [new Date(1)],
-      bytes: Buffer.from('hi'),
-    });
-    expect(await storage.getItem('k')).toEqual({
-      at: '1970-01-01T00:00:00.000Z',
-      url: 'https://example.com/a?b=1',
-      price: '12.5 EUR',
-      list: ['1970-01-01T00:00:00.001Z'],
-      bytes: new Uint8Array([104, 105]),
-    });
+    await storage.setItem('k', { value: 1, createdAt: 0 });
+    await pg.query(`UPDATE mochi_cache SET value = '{"__mochiValue":{"value":"old","createdAt":0}}' WHERE key_json = '"k"'`);
+    expect(await storage.getItem('k')).toBeNull();
   });
 
   test('a corrupt JSON row surfaces as a read error and MochiCache degrades to a miss', async () => {
@@ -284,7 +290,7 @@ describe('SqlStorage validation & core operations', () => {
     const storage = makeStorage({ maxAge: 1_000 });
     await storage.setItem('seed', { value: 0, createdAt: 0 });
     await pg.query(
-      `INSERT INTO mochi_cache (namespace, key_hash, key_json, value, written_at) SELECT 'default', 'h' || i, '"old-' || i || '"', '{"__mochiValue":1}', i FROM generate_series(1, 45) i`,
+      `INSERT INTO mochi_cache (namespace, key_hash, key_json, value, written_at) SELECT 'default', 'h' || i, '"old-' || i || '"', '[1]', i FROM generate_series(1, 45) i`,
     );
 
     // Another task sees the table shrink step by step: the delete is several statements, not one.
@@ -304,7 +310,7 @@ describe('SqlStorage validation & core operations', () => {
     expect(await storage.keys()).toEqual(['seed']);
 
     await pg.query(
-      `INSERT INTO mochi_cache (namespace, key_hash, key_json, value, written_at) SELECT 'default', 'h' || i, '"old-' || i || '"', '{"__mochiValue":1}', i FROM generate_series(1, 25) i`,
+      `INSERT INTO mochi_cache (namespace, key_hash, key_json, value, written_at) SELECT 'default', 'h' || i, '"old-' || i || '"', '[1]', i FROM generate_series(1, 25) i`,
     );
     const reported = await storage.sweep(Date.now(), { reportKeys: true });
     expect(reported.removed).toBe(25);
@@ -319,7 +325,7 @@ describe('SqlStorage validation & core operations', () => {
     // a delete that leaves it free to walk the namespace once per batch takes minutes instead of milliseconds.
     await pg.query('ANALYZE mochi_cache');
     await pg.query(
-      `INSERT INTO mochi_cache (namespace, key_hash, key_json, value, written_at) SELECT 'backlog', 'h' || i, '"old-' || i || '"', '{"__mochiValue":1}', i FROM generate_series(1, 40000) i`,
+      `INSERT INTO mochi_cache (namespace, key_hash, key_json, value, written_at) SELECT 'backlog', 'h' || i, '"old-' || i || '"', '[1]', i FROM generate_series(1, 40000) i`,
     );
 
     const plan = await pg.query<{ 'QUERY PLAN': string }>(
@@ -357,7 +363,7 @@ describe('SqlStorage validation & core operations', () => {
   });
 });
 
-describe('MochiCache with SqlStorage (SWR & multi-replica coalescing)', () => {
+describe('MochiCache with PostgresStorage (SWR & multi-replica coalescing)', () => {
   test('supports fresh, stale-while-revalidate, markStale, peek, and cross-process inflight deferral', async () => {
     const storageA = makeStorage();
     const storageB = makeStorage();
@@ -399,12 +405,19 @@ describe('MochiCache with SqlStorage (SWR & multi-replica coalescing)', () => {
   });
 });
 
-describe('SqlStorage schema', () => {
+describe('PostgresStorage schema', () => {
   test("gets its table from the framework's internal migrations, applied once to its database before first use", async () => {
     const stores = Array.from({ length: 6 }, (_, i) => makeStorage({ namespace: `replica-${i % 2}` }));
     await Promise.all(stores.map((s, i) => s.setItem(`k-${i}`, { value: i, createdAt: i })));
 
-    expect(await tablesIn('public')).toEqual(['mochi_cache', 'mochi_captcha_nonces', 'mochi_migrations_internal']);
+    expect(await tablesIn('public')).toEqual([
+      'mochi_cache',
+      'mochi_captcha_nonces',
+      'mochi_migrations_internal',
+      'mochi_rate_limit_bans',
+      'mochi_rate_limit_hits',
+      'mochi_rate_limit_violations',
+    ]);
     const schemas = await pg.query<{ nspname: string }>(`SELECT nspname FROM pg_namespace WHERE nspname = 'mochi_cache'`);
     expect(schemas.rows).toEqual([]);
 
@@ -412,6 +425,7 @@ describe('SqlStorage schema', () => {
     expect(tracked.rows.map((row) => ({ id: row.id, name: row.name }))).toEqual([
       { id: 1, name: 'mochi_cache' },
       { id: 2, name: 'mochi_captcha_nonces' },
+      { id: 3, name: 'mochi_rate_limit' },
     ]);
     expect(tracked.rows.every((row) => /^[0-9a-f]{64}$/.test(row.hash))).toBe(true);
 
@@ -421,27 +435,19 @@ describe('SqlStorage schema', () => {
     expect(locks.rows[0]!.n).toBe(0);
   });
 
-  test('startup migrations for Mochi.serve({ storage }) create the table, and a storage without one of its own uses that database', async () => {
+  test('startup migrations for Mochi.serve({ storage }) create the tables', async () => {
     const appStorage = { type: 'postgres', url: pg.url } as const;
-    expect((await runStartupMigrations(appStorage)).map((m) => m.filename)).toEqual(['1_mochi_cache.sql', '2_mochi_captcha_nonces.sql']);
-    expect(await tablesIn('public')).toEqual(['mochi_cache', 'mochi_captcha_nonces', 'mochi_migrations_internal']);
-
-    // The boot run above recorded the app's storage, which is what a storage without its own falls back to.
-    const appStorageSlot = pinGlobal<{ storage?: unknown }>('__mochi_app_storage__', () => ({}));
-    try {
-      const storage = new SqlStorage({ purgeInterval: 0 });
-      created.push(storage);
-      await storage.setItem('k', { value: 1, createdAt: 0 });
-      expect((await pg.query<{ n: number }>('SELECT count(*)::int AS n FROM public.mochi_cache')).rows[0]!.n).toBe(1);
-    } finally {
-      appStorageSlot.storage = undefined;
-    }
-
-    const orphan = new SqlStorage({ purgeInterval: 0 });
-    created.push(orphan);
-    await expect(orphan.getItem('k')).rejects.toThrow(
-      'SqlStorage: no `storage` was given, and neither `Mochi.serve()` nor `Mochi.worker()` has a `storage` database to default to.',
-    );
+    expect((await runStartupMigrations(appStorage)).map((m) => m.filename)).toEqual(['1_mochi_cache.sql', '2_mochi_captcha_nonces.sql', '3_mochi_rate_limit.sql']);
+    expect(await tablesIn('public')).toEqual([
+      'mochi_cache',
+      'mochi_captcha_nonces',
+      'mochi_migrations_internal',
+      'mochi_rate_limit_bans',
+      'mochi_rate_limit_hits',
+      'mochi_rate_limit_violations',
+    ]);
+    // The boot run recorded the app's storage, which the rest of this file must not inherit.
+    pinGlobal<{ storage?: unknown }>('__mochi_app_storage__', () => ({})).storage = undefined;
   });
 
   test('works for a role that may create tables in its schema but not schemas in the database', async () => {
@@ -499,12 +505,20 @@ describe('SqlStorage schema', () => {
     await storage.setItem('after-mig', { value: 'ok', createdAt: 1 });
     expect(await storage.getItem('after-mig')).toEqual({ value: 'ok', createdAt: 1 });
 
-    expect(await tablesIn('public')).toEqual(['mochi_cache', 'mochi_captcha_nonces', 'mochi_migrations', 'mochi_migrations_internal']);
+    expect(await tablesIn('public')).toEqual([
+      'mochi_cache',
+      'mochi_captcha_nonces',
+      'mochi_migrations',
+      'mochi_migrations_internal',
+      'mochi_rate_limit_bans',
+      'mochi_rate_limit_hits',
+      'mochi_rate_limit_violations',
+    ]);
     expect(await tablesIn('custom_app')).toEqual(['items']);
   });
 });
 
-describe('SqlStorage connections', () => {
+describe('PostgresStorage connections', () => {
   test('one small pool per database is shared by every instance and namespace, and stays bounded across dev reloads', async () => {
     const { proxy, url } = makeProxy();
 
@@ -516,7 +530,7 @@ describe('SqlStorage connections', () => {
 
     // Each dev reload re-evaluates the module holding the storage; nothing ever disposes the previous copy.
     for (let reload = 0; reload < 12; reload++) {
-      const copy = new SqlStorage({ storage: { type: 'postgres', url }, namespace: 'hmr', maxAge: 60_000, purgeInterval: 60_000 });
+      const copy = new PostgresStorage({ url, namespace: 'hmr', maxAge: 60_000, purgeInterval: 60_000 });
       created.push(copy);
       await Promise.all(Array.from({ length: 8 }, (_, i) => copy.setItem(`k${i}`, { value: reload, createdAt: 0 })));
       expect(proxy.open()).toBeLessThanOrEqual(sqlClientTuning.poolMax);

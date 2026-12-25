@@ -17,8 +17,6 @@ export const sqlCacheTuning = {
   sweepBatchSize: 1_000,
 };
 
-const LABEL = 'SqlStorage';
-
 /** A `sweep` is a write whose own failure does not count against the backend: slow maintenance must not switch foreground caching off. */
 export type OpKind = 'read' | 'write' | 'sweep';
 
@@ -157,8 +155,8 @@ class FailureGate {
 }
 
 /**
- * The cache's policy on one database, shared by every `SqlStorage` instance and namespace on it: statement limits and
- * the circuit breaker, on top of the client the framework's features share.
+ * The cache's policy on one database, shared by every `SqliteStorage` / `PostgresStorage` instance and namespace on it:
+ * statement limits and the circuit breaker, on top of the client the framework's features share.
  */
 class SqlBackend {
   private refs = 0;
@@ -166,9 +164,12 @@ class SqlBackend {
   private limitsFor?: Promise<SqlConnection>;
   private readyFor?: Promise<SqlConnection>;
   private readonly client: SqlClientHandle;
-  private readonly gate = new FailureGate(LABEL);
+  private readonly gate: FailureGate;
+  private readonly label: string;
 
   constructor(private readonly target: SqlTarget) {
+    this.label = target.type === 'sqlite' ? 'SqliteStorage' : 'PostgresStorage';
+    this.gate = new FailureGate(this.label);
     this.limits = defaultLimits(target.type);
     this.client = acquireSqlClient(target);
   }
@@ -195,7 +196,7 @@ class SqlBackend {
   /** `afterOpening` runs only for a call that had to wait for the database to open, and may throw to abandon it. */
   async run<T>(kind: OpKind, op: SqlOp<T>, afterOpening?: () => void): Promise<T> {
     if (this.refs <= 0) {
-      throw new Error(`${LABEL}: the database client was released.`);
+      throw new Error(`${this.label}: the database client was released.`);
     }
     const probe = this.gate.admit(kind);
     let connected = false;
@@ -219,7 +220,7 @@ class SqlBackend {
       const { statementTimeoutMs } = this.limits;
       const result = await this.client.statement(connecting, (connection) => op(connection.sql, connection.qualify(CACHE_TABLE), connection.type), {
         waitMs: statementTimeoutMs,
-        timeoutError: () => new SqlCacheTimeoutError(`${LABEL}: statement exceeded ${statementTimeoutMs}ms`),
+        timeoutError: () => new SqlCacheTimeoutError(`${this.label}: statement exceeded ${statementTimeoutMs}ms`),
       });
       this.gate.settle(kind, probe, 'ok');
       return result;

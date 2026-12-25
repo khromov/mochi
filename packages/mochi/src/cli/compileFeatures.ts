@@ -30,7 +30,7 @@ export interface MochiBuildFlags {
 
 // Mirrors the boot-time checks in Mochi.serve(), so a binary that would refuse to start is never produced.
 const FEATURE_USE: Record<MochiCompileFeature, { what: string; inUse: (options: Partial<MochiServeOptions>) => boolean }> = {
-  queues: { what: 'Mochi.serve({ queues, cron })', inUse: (o) => (o.queues?.length ?? 0) > 0 || (o.cron?.length ?? 0) > 0 },
+  queues: { what: 'Mochi.serve({ queue, cron })', inUse: (o) => (o.queue?.queues?.length ?? 0) > 0 || (o.cron?.jobs?.length ?? 0) > 0 },
   email: { what: 'Mochi.serve({ email })', inUse: (o) => o.email !== undefined },
 };
 

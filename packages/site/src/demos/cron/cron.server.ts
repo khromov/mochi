@@ -16,8 +16,8 @@ function broadcast(message: string): void {
   }
 }
 
-// The site rides the default `cronStorage: 'memory'`, so the demo writes no file into the working dir; set
-// `Mochi.serve({ cronStorage })` to make the schedule durable across restarts and multiple nodes.
+// The site sets no `storage` database, so cron rides the 'memory' default and the demo writes no file into the
+// working dir; set `Mochi.serve({ cron: { storage } })` to make the schedule durable across restarts and nodes.
 export const activityLog = Mochi.cron('demo-activity-log', '* * * * *', (run) => {
   const entry: CronLogEntry = { seq: ++seq, at: Date.now(), scheduledTime: run.scheduledTime };
   log.push(entry);

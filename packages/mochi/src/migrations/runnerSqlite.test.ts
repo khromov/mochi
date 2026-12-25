@@ -294,12 +294,19 @@ describe('ensureInternalMigrations', () => {
     const storage = { type: 'sqlite', path: path.join(root, 'internal.db') } as const;
     const first = ensureInternalMigrations(storage);
     expect(ensureInternalMigrations({ type: 'sqlite', path: `${root}/./internal.db` })).toBe(first);
-    expect((await first).map((m) => m.filename)).toEqual(['1_mochi_cache.sql', '2_mochi_captcha_nonces.sql']);
+    expect((await first).map((m) => m.filename)).toEqual(['1_mochi_cache.sql', '2_mochi_captcha_nonces.sql', '3_mochi_rate_limit.sql']);
 
     const sql = new SQL({ adapter: 'sqlite', filename: storage.path });
     try {
       const tables = (await sql.unsafe("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")) as { name: string }[];
-      expect(tables.map((row) => row.name)).toEqual(['mochi_cache', 'mochi_captcha_nonces', 'mochi_migrations_internal']);
+      expect(tables.map((row) => row.name)).toEqual([
+        'mochi_cache',
+        'mochi_captcha_nonces',
+        'mochi_migrations_internal',
+        'mochi_rate_limit_bans',
+        'mochi_rate_limit_hits',
+        'mochi_rate_limit_violations',
+      ]);
     } finally {
       await sql.close();
     }

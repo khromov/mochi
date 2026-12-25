@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
-import { Mochi, MochiCache, MochiHttpError, SqlStorage, appPath, fail, redirect, success } from 'mochi-framework';
+import { Mochi, MochiCache, MochiHttpError, SqliteStorage, appPath, fail, redirect, success } from 'mochi-framework';
 import noteText from './content/note.txt' with { type: 'text' };
 
 let lastHtml = '';
@@ -20,9 +20,9 @@ const frameworkTables = (file: string) => {
     db.close();
   }
 };
-const appCache = new MochiCache({ storage: new SqlStorage({ namespace: 'fixture' }) });
+const appCache = new MochiCache({ namespace: 'fixture' });
 // Another database gets the framework's tables on first use rather than at boot.
-const otherCache = new MochiCache({ storage: new SqlStorage({ storage: { type: 'sqlite', path: '.db/other.sqlite' }, namespace: 'fixture' }) });
+const otherCache = new MochiCache({ storage: new SqliteStorage({ path: '.db/other.sqlite', namespace: 'fixture' }) });
 const workerNote = (worker: Worker) =>
   new Promise<Response>((resolve) => {
     worker.onmessage = (event: MessageEvent<string>) => {

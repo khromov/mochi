@@ -84,9 +84,14 @@ describe('client bundles resolve the virtual module, not utils/env.ts', () => {
     expect(out).toContain('var isBrowser = true');
   });
 
-  test('client bundles stub SqlStorage without pulling server modules', async () => {
-    const out = await buildProbe('sql-cache-stubs', false, `import { SqlStorage } from 'mochi-framework';\nglobalThis.__sqlCacheStubs = [SqlStorage];\n`);
-    expect(out).toContain('SqlStorage');
+  test('client bundles stub SqliteStorage and PostgresStorage without pulling server modules', async () => {
+    const out = await buildProbe(
+      'sql-cache-stubs',
+      false,
+      `import { SqliteStorage, PostgresStorage } from 'mochi-framework';\nglobalThis.__sqlCacheStubs = [SqliteStorage, PostgresStorage];\n`,
+    );
+    expect(out).toContain('SqliteStorage');
+    expect(out).toContain('PostgresStorage');
     // Taken from the server modules themselves, so these cannot go stale and pass for nothing.
     expect(INTERNAL_MIGRATIONS.sqlite[0]!.contents).toContain(CACHE_TABLE);
     expect(out).not.toContain(CACHE_TABLE);

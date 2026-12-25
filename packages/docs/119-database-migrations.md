@@ -15,7 +15,7 @@ description: 'Forward-only .sql migrations for SQLite and Postgres, applied auto
 
 <VersionNote since="0.10.0" message="The storage option and the migrations runner ship in 0.10.0." />
 
-Mochi ships with a built-in migrations manager for your Postgres or SQLite tables. Declare your app database with the `storage` option and Mochi applies pending `.sql` migrations against it on startup. A failed migration fails the boot — `startOnFail: true` is the escape hatch that boots anyway and logs the error.
+Mochi ships with a built-in migrations manager for your Postgres or SQLite tables. Declare your app database with the `storage` option and Mochi applies pending `.sql` migrations against it on startup. A failed migration fails the boot — `startOnFail: true` is the escape hatch that boots anyway and logs the error. It covers migrations only: [queues](/docs/queues/) and [scheduled jobs](/docs/scheduled-jobs/) connect to their database at boot, so while they use the app database, which is their default, a database that is down still fails the boot.
 
 <PersistenceTable feature="migrations" />
 
@@ -50,7 +50,7 @@ Migrations live in `migrations/sqlite/` or `migrations/postgres/` at the project
 - Mochi keeps track of the migrations that have already run and never reapplies them.
 - Startup migrations run once per boot — in development, restart the dev server after adding a new `.sql` file.
 
-Two tracking tables appear in your database: `mochi_migrations` records your applied migrations, and `mochi_migrations_internal` records Mochi's own, applied before yours. Leave both to Mochi. The internal set creates the tables Mochi's features use, `mochi_cache` for the [`SqlStorage` cache storage](/docs/cache/#sql-storage) and `mochi_captcha_nonces` for [captcha](/docs/captcha/#replay-protection), whether or not the app uses them.
+Two tracking tables appear in your database: `mochi_migrations` records your applied migrations, and `mochi_migrations_internal` records Mochi's own, applied before yours. Leave both to Mochi. The internal set creates the tables Mochi's features use, `mochi_cache` for [caches](/docs/cache/#where-entries-live), `mochi_captcha_nonces` for [captcha](/docs/captcha/#replay-protection) and three `mochi_rate_limit_*` tables for [rate limiting](/docs/rate-limiting/#storage), whether or not the app uses them. Queues and scheduled jobs keep their state in this database too unless given their own; they create their tables themselves, the first time they run (`mochi_queue` and `mochi_cron`). A SQLite `storage` database ends up in WAL mode: caches, the image cache and the rate limiter each switch it the first time they use it.
 
 A feature pointed at a database other than `storage` (a cache storage with its own `storage`, or `captcha.storage`) applies the same internal set to that database, with the same runner, before its first use.
 

@@ -3,7 +3,7 @@ import { RENDERER_VERSION, renderOgCard, type OgSubject } from './render.ts';
 
 const IS_DOCKER = process.env.MOCHI_DOCKER === 'true';
 
-const cache = new MochiCache({ minTimeToStale: 86_400_000, maxTimeToLive: 604_800_000 });
+const cache = new MochiCache({ namespace: 'og-images', minTimeToStale: 86_400_000, maxTimeToLive: 604_800_000 });
 
 export function ogCacheKey({ kind, title, date }: OgSubject): string {
   return new Bun.CryptoHasher('sha256')

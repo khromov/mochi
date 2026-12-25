@@ -4,6 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MochiCache } from './cache';
 import { FileStorage, isBlobRef, readBlobRef, type BlobRef } from './cache-storage';
+import {
+  expectArraySubclassStoredAsArray,
+  expectMissAndHitAgree,
+  expectStoredAsWritten,
+  expectUnstorableReportedNotCached,
+  expectUnsupportedValuesRefused,
+  expectViewsStoreOwnBytes,
+} from '../__fixtures__/cache/storedValues';
 import { mochiEvents } from '../events';
 
 const wait = Bun.sleep;
@@ -137,28 +145,43 @@ describe('FileStorage', () => {
     expect(sweeps).toBe(0);
   });
 
-  test('a Date, or any value with toJSON, is stored as JSON.stringify would store it', async () => {
-    class Money {
-      constructor(private readonly cents: number) {}
-      toJSON(): string {
-        return `${this.cents / 100} EUR`;
-      }
-    }
-    const storage = makeStorage();
-    await storage.setItem('k', {
-      at: new Date(0),
-      url: new URL('https://example.com/a?b=1'),
-      price: new Money(1250),
-      list: [new Date(1)],
-      bytes: Buffer.from('hi'),
-    });
-    expect(await storage.getItem('k')).toEqual({
-      at: '1970-01-01T00:00:00.000Z',
-      url: 'https://example.com/a?b=1',
-      price: '12.5 EUR',
-      list: ['1970-01-01T00:00:00.001Z'],
-      bytes: new Uint8Array([104, 105]),
-    });
+  test('a Date, Map, Set, BigInt and every other supported type reads back as it was written', async () => {
+    await expectStoredAsWritten(makeStorage());
+  });
+
+  test('a value that cannot be represented fails the write and names where it is', async () => {
+    await expectUnsupportedValuesRefused(makeStorage(), 'FileStorage');
+    await expectUnsupportedValuesRefused(makeStorage({ offloadBinary: true }), 'FileStorage');
+  });
+
+  test('an array subclass, such as a database result, is stored and reads back as a plain array', async () => {
+    await expectArraySubclassStoredAsArray(makeStorage());
+  });
+
+  test('a view over part of a buffer is stored as its own bytes', async () => {
+    await expectViewsStoreOwnBytes(makeStorage());
+  });
+
+  test('a cache returns the same value on a miss and on a hit', async () => {
+    await expectMissAndHitAgree(makeStorage());
+  });
+
+  test('a cache returns a value it cannot store, reports it, and never serves it from the cache', async () => {
+    await expectUnstorableReportedNotCached(makeStorage(), 'FileStorage');
+  });
+
+  test('a file in the form 0.9 wrote is a miss the next write replaces, and is left out of keys()', async () => {
+    const storage = makeStorage({ maxAge: 50 });
+    await storage.setItem('new', { value: 1, createdAt: 0 });
+    await Bun.write(storage.pathForKey('old'), JSON.stringify({ __mochiKey: 'old', __mochiValue: { value: { at: '1970-01-01T00:00:00.000Z' }, createdAt: Date.now() } }));
+    expect(await storage.getItem('old')).toBeNull();
+    expect(await storage.keys()).toEqual(['new']);
+    expect(await storage.count()).toBe(2);
+
+    const cache = new MochiCache({ storage });
+    expect(await cache.fetchWithStatus('old', () => ({ at: new Date(0) }))).toEqual({ value: { at: new Date(0) }, status: 'miss' });
+    expect(await cache.fetchWithStatus<unknown>('old', () => 'recomputed')).toEqual({ value: { at: new Date(0) }, status: 'fresh' });
+    expect((await storage.keys()).toSorted()).toEqual(['new', 'old']);
   });
 
   test('sweep removes files older than maxAge and keeps fresh ones', async () => {
@@ -591,17 +614,29 @@ describe('FileStorage binary inline (offloadBinary off, the default)', () => {
   });
 });
 
-describe('FileStorage blob sentinels in cached data', () => {
-  test('a __mochiBlob field in cached data reads back as plain data, not a BlobRef', async () => {
-    const storage = makeStorage();
-    const escape = { __mochiBlob: `${'../'.repeat(16)}etc/passwd`, bytes: 1 };
-    const sibling = { __mochiBlob: `${'a'.repeat(64)}.json`, bytes: 1 };
-    await storage.setItem('profile', { value: { escape, sibling }, createdAt: 0 });
+describe('FileStorage blob pointers and cached data', () => {
+  test('cached data shaped like a blob pointer reads back as plain data, not a BlobRef', async () => {
+    const storage = makeStorage({ offloadBinary: true });
+    const blobPath = `${'a'.repeat(64)}/${'b'.repeat(64)}.bin`;
+    const value = {
+      current: { path: blobPath, bytes: 1 },
+      former: { __mochiBlob: blobPath, bytes: 1 },
+      binary: { __mochiBinary: 'aGk=' },
+      tagged: ['MochiBlob', { path: blobPath, bytes: 1 }],
+    };
+    await storage.setItem('profile', { value, createdAt: 0 });
 
-    const raw = (await storage.getItem('profile')) as { value: { escape: unknown; sibling: unknown } };
-    expect(isBlobRef(raw.value.escape)).toBe(false);
-    expect(isBlobRef(raw.value.sibling)).toBe(false);
-    expect(raw.value).toEqual({ escape, sibling });
+    const raw = (await storage.getItem('profile')) as { value: typeof value };
+    expect(raw.value).toStrictEqual(value);
+    expect(Object.values(raw.value).some(isBlobRef)).toBe(false);
+  });
+
+  test('a stored pointer that names no blob file of the cache is a read error, not a path to follow', async () => {
+    const storage = makeStorage();
+    await storage.setItem('k', { value: 1, createdAt: 0 });
+    const tampered = `{"__mochiKey":"k","__mochiDevalue":[{"value":1},["MochiBlob",2],{"path":3,"bytes":4},"${'../'.repeat(16)}etc/passwd",1]}`;
+    await Bun.write(storage.pathForKey('k'), tampered);
+    await expect(storage.getItem('k')).rejects.toThrow('does not name a blob file of this cache');
   });
 
   test('a BlobRef outside the storage directory round-trips verbatim', async () => {

@@ -2,7 +2,7 @@ export type PersistenceStatus = 'yes' | 'no' | 'planned';
 
 export interface Cell {
   status: PersistenceStatus;
-  /** Marks the backend a feature uses when you configure nothing. */
+  /** Marks the backend a feature uses when you configure nothing, not even an app `storage` database. */
   isDefault?: boolean;
 }
 
@@ -61,8 +61,8 @@ export const persistenceRows: PersistenceRow[] = [
     href: '/docs/images/',
     memory: { status: 'yes' },
     file: { status: 'yes', isDefault: true },
-    sqlite: { status: 'no' },
-    postgres: { status: 'no' },
+    sqlite: { status: 'yes' },
+    postgres: { status: 'yes' },
   },
   {
     key: 'rate-limiting',

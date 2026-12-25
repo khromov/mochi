@@ -43,7 +43,7 @@
       {/each}
     </div>
     <p class="footnote">
-      <span class="star" aria-hidden="true">*</span> default{#if hasPlanned}
+      <span class="star" aria-hidden="true">*</span> default without a <code>storage</code> database{#if hasPlanned}
         · clock = planned{/if} — see <a href="/docs/persistence/">Persistence</a> for all features.
     </p>
   </div>
@@ -87,7 +87,7 @@
     </table>
 
     <p class="legend">
-      <span><span class="star" aria-hidden="true">*</span> default backend</span>
+      <span><span class="star" aria-hidden="true">*</span> default without a <code>storage</code> database</span>
       <span><Clock class="legend-icon planned" size={15} aria-hidden="true" /> planned, not available yet</span>
     </p>
 

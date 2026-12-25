@@ -12,9 +12,9 @@ afterEach(() => {
 test('a binary without queues refuses to boot with queues or cron declared', async () => {
   flags.MOCHI_EXCLUDE_QUEUES = true;
   const queue = Mochi.queue('jobs', { process: async () => {} });
-  await expect(Mochi.serve({ port: 0, routes: {}, queues: [queue] })).rejects.toThrow('compiled without (--exclude queues');
+  await expect(Mochi.serve({ port: 0, routes: {}, queue: { queues: [queue] } })).rejects.toThrow('compiled without (--exclude queues');
   const job = Mochi.cron('tick', '* * * * *', async () => {});
-  await expect(Mochi.serve({ port: 0, routes: {}, cron: [job] })).rejects.toThrow('compiled without (--exclude queues');
+  await expect(Mochi.serve({ port: 0, routes: {}, cron: { jobs: [job] } })).rejects.toThrow('compiled without (--exclude queues');
 });
 
 test('a binary without queues fails a standalone producer with the same message', async () => {

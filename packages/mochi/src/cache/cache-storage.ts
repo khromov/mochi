@@ -3,7 +3,17 @@ import { mkdirSync, rmSync, type Dirent } from 'node:fs';
 import { mkdir, open, readdir, rename, rm, stat, unlink, type FileHandle } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import type { Storage, SweepOptions, SweepResult } from './cache';
-import { assertMaxAge, assertPurgeInterval, assertPurgeOnInit, clampTimerMs, jsonForm } from './storage-common';
+import {
+  assertMaxAge,
+  assertPurgeInterval,
+  assertPurgeOnInit,
+  clampTimerMs,
+  decodeValue,
+  encodeValue,
+  isEncodedValue,
+  type ValueReducers,
+  type ValueRevivers,
+} from './storage-common';
 import { mochiEvents } from '../events';
 import { registerPressureResponder } from '../runtime/memoryPressure';
 import { pinGlobal } from '../utils/globalState';
@@ -21,12 +31,9 @@ interface SweeperOwner {
 // mtime; pinned so duplicate bundled framework copies share one registry.
 const sweeperOwners = pinGlobal('__mochi_cache_sweeper_owners__', () => new Map<string, SweeperOwner>());
 
-/**
- * On-disk sentinel written in place of a binary field: a pointer (relative to the
- * storage directory) to the offloaded blob file, plus its byte length.
- */
+/** What is stored in place of an offloaded binary field: the blob file's path relative to the storage directory, plus its byte length. */
 interface BlobPointer {
-  __mochiBlob: string;
+  path: string;
   bytes: number;
 }
 
@@ -54,36 +61,21 @@ function isBinary(value: unknown): value is Uint8Array {
   return value instanceof Uint8Array;
 }
 
-// The only shape `encodeBlobs` writes (`<sha256(key)>/<sha256(bytes)>.bin`); anything else is cached user data that
-// happens to use the key, and must not become a path `readBlobRef` would follow out of the cache directory.
+// The only path a blob is written at (`<sha256(key)>/<sha256(bytes)>.bin`), so nothing else is ever followed by `readBlobRef`.
 const BLOB_REL_PATH = /^[0-9a-f]{64}[\\/][0-9a-f]{64}\.bin$/;
 
-function isBlobPointer(value: unknown): value is BlobPointer {
-  const rel = typeof value === 'object' && value !== null ? (value as { __mochiBlob?: unknown }).__mochiBlob : undefined;
-  return typeof rel === 'string' && BLOB_REL_PATH.test(rel);
-}
-
-/** On-disk sentinel for a binary field when offloading is off: the bytes inlined as base64. */
-interface InlineBinary {
-  __mochiBinary: string;
-}
-
-function isInlineBinary(value: unknown): value is InlineBinary {
-  return typeof value === 'object' && value !== null && typeof (value as { __mochiBinary?: unknown }).__mochiBinary === 'string' && Object.keys(value).length === 1;
-}
-
 /**
- * On-disk wrapper written by `FileStorage`: the plaintext cache key alongside the blob-encoded value. Files are named
+ * On-disk wrapper written by `FileStorage`: the plaintext cache key alongside the encoded value. Files are named
  * `sha256(key)`, so storing the key is the only way `keys()` can enumerate them for the dev debug bar. A file lacking the
  * wrapper — corrupt, foreign, or written by an older version — reads as a miss and is overwritten by the next recompute.
  */
 interface KeyedEnvelope {
   __mochiKey: string;
-  __mochiValue: unknown;
+  __mochiDevalue: number | unknown[];
 }
 
 function isKeyedEnvelope(value: unknown): value is KeyedEnvelope {
-  return typeof value === 'object' && value !== null && '__mochiValue' in value && typeof (value as KeyedEnvelope).__mochiKey === 'string';
+  return typeof value === 'object' && value !== null && typeof (value as KeyedEnvelope).__mochiKey === 'string' && isEncodedValue((value as KeyedEnvelope).__mochiDevalue);
 }
 
 export interface MemoryStorageOptions {
@@ -289,8 +281,11 @@ const ORPHAN_BLOB_GRACE_MS = 10_000;
  * stale-while-revalidate, making this a drop-in for `MemoryStorage`; the sweep removes only files past `maxAge`, which
  * the cache would recompute anyway, so a still-servable entry survives.
  *
- * Binary fields (`Uint8Array`/`Buffer`) anywhere in a value round-trip transparently, inlined as base64 by default and
- * returned as `Uint8Array`. With `offloadBinary: true` each binary is written to its own file in a `<sha256(key)>/`
+ * Values are stored in devalue's form, so a `Date`, `Map`, `Set`, `BigInt` or typed array reads back as itself, and a
+ * value devalue cannot represent, such as a class instance, fails the write.
+ *
+ * Binary fields (`Uint8Array`/`Buffer`) anywhere in a value are inlined as base64 by default and returned as
+ * `Uint8Array`. With `offloadBinary: true` each binary is written to its own file in a `<sha256(key)>/`
  * folder and replaced by a pointer, letting a value carry large image bytes without base64 bloat; `getItem` then returns
  * those fields as lazy {@link BlobRef}s, keeping metadata reads cheap. Deleting a key removes its blob folder with it,
  * and pointers already on disk always decode, so flipping the flag leaves existing entries intact.
@@ -342,14 +337,14 @@ export class FileStorage implements Storage {
     if (!isKeyedEnvelope(parsed)) {
       return null;
     }
-    return this.decodeBlobs(parsed.__mochiValue);
+    return decodeValue(parsed.__mochiDevalue, this.revivers) ?? null;
   }
 
   async setItem(key: string, value: unknown): Promise<void> {
     const hash = this.hashKey(key);
     const path = join(this.directory, `${hash}.json`);
     const blobs: { relPath: string; data: Uint8Array }[] = [];
-    const json = this.encodeBlobs(value, hash, blobs);
+    const encoded = encodeValue('FileStorage', value, this.reducers(hash, blobs));
     // Offloaded blobs are written first, each a durable write plus rename, so a reader seeing the JSON always sees the
     // blobs it points at. Names are content-addressed, so an identical file already on disk needs no rewrite. Unlike
     // `Bun.write`, `open` won't create `<hash>/`, hence the up-front mkdir.
@@ -370,8 +365,8 @@ export class FileStorage implements Storage {
     // A fsynced temp file renamed into place is atomic on the same filesystem, so a concurrent `getItem` can't read a
     // half-written file and a crash can't leave a torn one; the directory fsync carries the rename through a crash too.
     const tmp = `${path}.${randomUUID()}.tmp`;
-    const envelope: KeyedEnvelope = { __mochiKey: key, __mochiValue: json };
-    await writeFileDurable(tmp, new TextEncoder().encode(JSON.stringify(envelope)));
+    // The encoded value is JSON text already, so it goes into the envelope as it is instead of as a string inside one.
+    await writeFileDurable(tmp, new TextEncoder().encode(`{"__mochiKey":${JSON.stringify(key)},"__mochiDevalue":${encoded}}`));
     await renameWithRetry(tmp, path);
     await fsyncDir(this.directory);
   }
@@ -562,64 +557,39 @@ export class FileStorage implements Storage {
     return this.pathFor(key);
   }
 
-  // Deep-clones `value`, replacing binary fields with on-disk pointers and pushing their bytes onto `blobs`, leaving the
-  // input untouched. An existing BlobRef — one re-persisted by `markStale` — re-points at its current blob file, or is
-  // kept verbatim when that file is not one of this directory's blobs. Fresh
-  // binaries are content-addressed by `sha256(bytes)`, so a filename always implies its bytes: a rewrite lands in a new
-  // file that a live lazy BlobRef can't be reading, and identical bytes dedupe. Superseded blobs are reclaimed with the
-  // whole entry folder by `removeItem` or the sweep.
-  private encodeBlobs(value: unknown, hash: string, blobs: { relPath: string; data: Uint8Array }[]): unknown {
-    if (isBinary(value)) {
-      if (!this.offloadBinary) {
-        return { __mochiBinary: Buffer.from(value).toString('base64') } satisfies InlineBinary;
-      }
-      const digest = new Bun.CryptoHasher('sha256').update(value).digest('hex');
-      const relPath = `${hash}/${digest}.bin`;
-      blobs.push({ relPath, data: value });
-      return { __mochiBlob: relPath, bytes: value.byteLength } satisfies BlobPointer;
-    }
-    if (isBlobRef(value)) {
-      const relPath = relative(this.directory, value.path);
-      if (BLOB_REL_PATH.test(relPath)) {
-        return { __mochiBlob: relPath, bytes: value.bytes } satisfies BlobPointer;
-      }
-    }
-    const json = jsonForm(value);
-    if (Array.isArray(json)) {
-      return json.map((v) => this.encodeBlobs(v, hash, blobs));
-    }
-    if (json !== null && typeof json === 'object') {
-      const out: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(json as Record<string, unknown>)) {
-        Object.defineProperty(out, k, { value: this.encodeBlobs(v, hash, blobs), enumerable: true, writable: true, configurable: true });
-      }
-      return out;
-    }
-    return json;
+  // Binary fields become pointers to blob files, with their bytes pushed onto `blobs`. An existing BlobRef — one
+  // re-persisted by `markStale` — re-points at its current blob file, or is stored as the plain object it is when that
+  // file is not one of this directory's blobs. Fresh binaries are content-addressed by `sha256(bytes)`, so a filename
+  // always implies its bytes: a rewrite lands in a new file that a live lazy BlobRef can't be reading, and identical
+  // bytes dedupe. Superseded blobs are reclaimed with the whole entry folder by `removeItem` or the sweep.
+  private reducers(hash: string, blobs: { relPath: string; data: Uint8Array }[]): ValueReducers {
+    return {
+      MochiBlob: (value) => {
+        if (this.offloadBinary && isBinary(value)) {
+          const digest = new Bun.CryptoHasher('sha256').update(value).digest('hex');
+          const relPath = `${hash}/${digest}.bin`;
+          blobs.push({ relPath, data: value });
+          return { path: relPath, bytes: value.byteLength } satisfies BlobPointer;
+        }
+        if (isBlobRef(value)) {
+          const relPath = relative(this.directory, value.path);
+          return BLOB_REL_PATH.test(relPath) && ({ path: relPath, bytes: value.bytes } satisfies BlobPointer);
+        }
+        return false;
+      },
+    };
   }
 
-  // Inverse of `encodeBlobs`: turn on-disk pointers back into lazy BlobRefs and
-  // inlined base64 back into bytes. Both sentinels are self-describing, so entries
-  // written under either `offloadBinary` setting decode regardless of the flag.
-  private decodeBlobs(value: unknown): unknown {
-    if (isBlobPointer(value)) {
-      return { __mochiBlobRef: true, path: join(this.directory, value.__mochiBlob), bytes: value.bytes } satisfies BlobRef;
-    }
-    if (isInlineBinary(value)) {
-      return new Uint8Array(Buffer.from(value.__mochiBinary, 'base64'));
-    }
-    if (Array.isArray(value)) {
-      return value.map((v) => this.decodeBlobs(v));
-    }
-    if (value !== null && typeof value === 'object') {
-      const out: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-        Object.defineProperty(out, k, { value: this.decodeBlobs(v), enumerable: true, writable: true, configurable: true });
+  // A pointer is its own type in the stored form, which cached data cannot produce, so entries written under either
+  // `offloadBinary` setting decode regardless of the flag.
+  private readonly revivers: ValueRevivers = {
+    MochiBlob: (pointer: BlobPointer) => {
+      if (!BLOB_REL_PATH.test(pointer.path)) {
+        throw new Error('FileStorage: a stored blob pointer does not name a blob file of this cache.');
       }
-      return out;
-    }
-    return value;
-  }
+      return { __mochiBlobRef: true, path: join(this.directory, pointer.path), bytes: pointer.bytes } satisfies BlobRef;
+    },
+  };
 
   private startSweeper(intervalMs: number): void {
     const run = async (): Promise<void> => {
@@ -649,5 +619,5 @@ export class FileStorage implements Storage {
   }
 }
 
-export { SqlStorage } from './sql-storage';
-export type { SqlStorageOptions } from './sql-storage';
+export { SqliteStorage, PostgresStorage } from './sql-storage';
+export type { SqliteStorageOptions, PostgresStorageOptions } from './sql-storage';

@@ -3,7 +3,7 @@ import type { MochiRouteValue, MochiQueueConfig } from 'mochi-framework';
 import { enqueueNotification, notificationQueue, queueStatus, QUEUE_NAME } from './queue.server';
 import { randomUsername } from './usernames';
 
-// Mounted in the site's Mochi.serve({ queues }) call — see src/routes.ts.
+// Mounted in the site's Mochi.serve({ queue: { queues } }) call — see src/routes.ts.
 export const queues: MochiQueueConfig[] = [notificationQueue];
 
 // Every open stream re-serializes the snapshot on each queue event and is never timed out, so one client must not be able to open them without limit.

@@ -12,7 +12,7 @@ export interface SupportEmailJob {
   id: number;
 }
 
-// Jobs live in the durable queue store (`queueStorage: { sqlite }` in index.ts), so an email queued before a crash or
+// Jobs live in the durable queue store (`queue.storage` in index.ts), so an email queued before a crash or
 // restart is retried from there — the submissions table only tracks delivery status for the admin panel.
 export const supportEmailQueue = Mochi.queue<SupportEmailJob>(SUPPORT_EMAIL_QUEUE, {
   concurrency: 2,

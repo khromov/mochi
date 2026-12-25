@@ -282,6 +282,13 @@ describe('new extension points', () => {
     expect(applyFilter('captcha:solveBudgetMs', 60_000, { options: {}, bits: 19 })).toBe(60_000);
   });
 
+  test('queue:postgresPoolSize returns its default unchanged when no filter is registered, and can size each pool', () => {
+    expect(applyFilter('queue:postgresPoolSize', 4, { runtime: 'queue' })).toBe(4);
+    initExtensions({ filters: { 'queue:postgresPoolSize': (size, { runtime }) => (runtime === 'cron' ? 1 : size * 2) } });
+    expect(applyFilter('queue:postgresPoolSize', 4, { runtime: 'queue' })).toBe(8);
+    expect(applyFilter('queue:postgresPoolSize', 2, { runtime: 'cron' })).toBe(1);
+  });
+
   test('the cache filters return their defaults unchanged when no filter is registered', () => {
     expect(applyFilter('cache:postgresPoolSize', 4, { host: 'db.internal', database: 'app' })).toBe(4);
     expect(applyFilter('cache:statementTimeoutMs', 5_000, { storage: 'postgres' })).toBe(5_000);

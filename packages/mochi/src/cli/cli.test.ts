@@ -250,9 +250,9 @@ describe('assertExcludedFeaturesUnused', () => {
   });
 
   it('refuses to exclude queues while the entry declares queues or cron jobs', () => {
-    expect(() => assertExcludedFeaturesUnused(['queues'], options({ cron: [{}] }))).toThrow('--exclude queues');
-    expect(() => assertExcludedFeaturesUnused(['queues'], options({ queues: [{}] }))).toThrow('--exclude queues');
-    expect(() => assertExcludedFeaturesUnused(['queues', 'email'], options({ queues: [], cron: [] }))).not.toThrow();
+    expect(() => assertExcludedFeaturesUnused(['queues'], options({ cron: { jobs: [{}] } }))).toThrow('--exclude queues');
+    expect(() => assertExcludedFeaturesUnused(['queues'], options({ queue: { queues: [{}] } }))).toThrow('--exclude queues');
+    expect(() => assertExcludedFeaturesUnused(['queues', 'email'], options({ queue: { queues: [] }, cron: { jobs: [] } }))).not.toThrow();
     expect(() => assertExcludedFeaturesUnused(['email'], null)).not.toThrow();
   });
 });

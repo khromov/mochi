@@ -20,7 +20,7 @@ Offload work that should not block a response — sending email, encoding media,
 
 <PersistenceTable feature="queues" />
 
-`Mochi.queue(name, …)` returns a descriptor that is both the declaration and the producer handle. Mount it in the `Mochi.serve({ queues })` array to start its worker; call `.add()` on it from anywhere:
+`Mochi.queue(name, …)` returns a descriptor that is both the declaration and the producer handle. Mount it in the `Mochi.serve({ queue: { queues } })` array to start its worker; call `.add()` on it from anywhere:
 
 ```ts
 import { Mochi } from 'mochi-framework';
@@ -35,7 +35,7 @@ export const emails = Mochi.queue<{ to: string }>('emails', {
 
 await Mochi.serve({
   routes: {/* … */},
-  queues: [emails],
+  queue: { queues: [emails] },
 });
 
 // from a page action, an API route, anywhere:
@@ -106,7 +106,7 @@ A script whose only job is _enqueueing_ — an external scheduler, a CLI backfil
 import { Mochi } from 'mochi-framework';
 
 const emails = Mochi.queue<{ to: string }>('emails', {
-  storage: { postgres: process.env.DATABASE_URL! },
+  storage: { type: 'postgres', url: process.env.DATABASE_URL! },
 });
 
 await emails.addBulk(jobs);
@@ -115,13 +115,13 @@ await emails.stop();
 
 - A producer declaring no options simply ensures the queue exists. Declared options are enforced like everywhere else — [config is code-authoritative](#storage) — and a descriptor-form [`deadLetter`](#dead-letter-queues) is created with its link intact even when the producer runs first on fresh storage. To consume without a server, see [standalone workers](#standalone-workers).
 - `queue.stop()` stops that queue in this process — its worker deregisters after in-flight jobs finish, and the shared runtime closes once the last active queue stops. [`Mochi.stop()`](#mochistop) remains the whole-app teardown; under `Mochi.serve()` queues stop with the server.
-- Your app has **one queue storage**. Declare it on the descriptor (`storage`), app-wide via the serve-level [`queueStorage`](#storage) option, or both when they agree — conflicting declarations are a boot error. Standalone, a descriptor without `storage` throws on `add()`.
-- `Mochi.serve()` inherits the descriptors' storage when `queueStorage` is unset, and a serve on the same storage adopts an already-connected standalone runtime — on a different storage it refuses to start.
+- Your app has **one queue storage**. Declare it on the descriptor (`storage`), app-wide via the serve-level [`queue.storage`](#storage) option, or both when they agree — conflicting declarations are a boot error. Standalone, a descriptor without `storage` throws on `add()`.
+- `Mochi.serve()` inherits the descriptors' storage when `queue.storage` is unset, and falls back to the app's `storage` database when no descriptor declares one, and a serve on the same storage adopts an already-connected standalone runtime — on a different storage it refuses to start.
 - `mochi:queuesMounted` fires only under `Mochi.serve()`. For a standalone producer, readiness is the first `add()` resolving.
 
 ### Standalone workers
 
-`Mochi.worker()` is the consuming counterpart: a process that polls and runs `process` without serving HTTP. `start()` connects to the app's queue storage — from the descriptors, or the worker's own `queueStorage` option — ensures the queues exist, and begins polling:
+`Mochi.worker()` is the consuming counterpart: a process that polls and runs `process` without serving HTTP. `start()` connects to the app's queue storage — from the descriptors, the worker's own `queue.storage` option, or its `storage` database — ensures the queues exist, and begins polling:
 
 ```ts
 // worker.ts — a standalone worker script
@@ -130,7 +130,7 @@ import { emails } from './queues';
 
 consoleLogger();
 
-const worker = Mochi.worker({ queues: [emails] });
+const worker = Mochi.worker({ queue: { queues: [emails] } });
 await worker.start();
 
 process.on('SIGINT', async () => {
@@ -143,7 +143,7 @@ process.on('SIGTERM', async () => {
 });
 ```
 
-Queue config follows the same rule as every other path — [code is authoritative](#storage): a worker creates missing queues with their full declared config ([`deadLetter`](#dead-letter-queues) links included, targets first) and refuses to start when storage disagrees; `Mochi.worker({ queueConfig: 'sync' })` writes the declared config to storage instead. `worker.stop()` deregisters the worker's queues (waiting for in-flight jobs) while the runtime stays up for producing; `Mochi.stop()` tears the runtime down.
+Queue config follows the same rule as every other path — [code is authoritative](#storage): a worker creates missing queues with their full declared config ([`deadLetter`](#dead-letter-queues) links included, targets first) and refuses to start when storage disagrees; `Mochi.worker({ queue: { config: 'sync' } })` writes the declared config to storage instead. `worker.stop()` deregisters the worker's queues (waiting for in-flight jobs) while the runtime stays up for producing; `Mochi.stop()` tears the runtime down.
 
 <Callout type="info">
 
@@ -166,38 +166,45 @@ Mochi-owned settings (`concurrency`, `pollingIntervalSeconds`, and the per-job s
 
 ### Storage
 
-One store serves every queue — declared app-wide via the serve-level `queueStorage` option, or inherited from a [`storage`](#standalone-producers) declared on the descriptors:
+<VersionNote since="0.10.0" message="Queues default to the app's storage database from 0.10.0, when the storage option ships. Before that the default is always memory." />
+
+One store serves every queue. By default it is the app's [`storage`](/docs/database-migrations/) database, and memory when the app has none. To use another, set `storage` in the serve-level `queue` option, or a [`storage`](#standalone-producers) on the descriptors. It takes a database in the same form as the app's `storage`, `'memory'`, or a PGlite instance:
 
 ```ts
 await Mochi.serve({
-  queues: [/* … */],
-  queueStorage: 'memory', // the default
-  // queueStorage: { sqlite: '.db/queue.sqlite' },
-  // queueStorage: { postgres: process.env.DATABASE_URL },
-  // queueStorage: { pglite: await PGlite.create('.db/queue-pglite') },
+  queue: {
+    queues: [/* … */],
+    // Default: the `storage` database, or 'memory' without one.
+    // storage: 'memory',
+    // storage: { type: 'sqlite', path: '.db/queue.sqlite' },
+    // storage: { type: 'postgres', url: process.env.DATABASE_URL },
+    // storage: { pglite: await PGlite.create('.db/queue-pglite') },
+  },
 });
 ```
 
-| Storage                | Survives restarts | Scope                                            |
-| ---------------------- | ----------------- | ------------------------------------------------ |
-| `'memory'`             | no                | single process                                   |
-| `{ sqlite: path }`     | yes               | single process, one durable file                 |
-| `{ postgres: url }`    | yes               | shared — multiple processes can work one backlog |
-| `{ pglite: instance }` | yes (on-disk)     | single process, embedded in-process Postgres     |
+| Storage                     | Survives restarts | Scope                                            |
+| --------------------------- | ----------------- | ------------------------------------------------ |
+| `'memory'`                  | no                | single process                                   |
+| `{ type: 'sqlite', path }`  | yes               | single process, one durable file                 |
+| `{ type: 'postgres', url }` | yes               | shared — multiple processes can work one backlog |
+| `{ pglite: instance }`      | yes (on-disk)     | single process, embedded in-process Postgres     |
 
 See [Persistence](/docs/persistence/) for how queue storage compares to the other stateful Mochi features.
 
-Postgres storage installs its tables into a dedicated `mochi_queue` schema on first start, away from your application's tables. The schema name is fixed, so every app sharing one database shares one queue namespace — give each app its own database to keep their queues apart.
+Postgres storage installs its tables into a dedicated `mochi_queue` schema on first start, away from your application's tables, so the role needs `CREATE` on the database that once. On SQLite the tables carry `mochi_queue.` as a name prefix instead. The schema name is fixed, so every app sharing one database shares one queue namespace — give each app its own database to keep their queues apart.
+
+On Postgres the queues share a pool of at most 4 connections; the [`queue:postgresPoolSize`](/docs/extensions/#queuepostgrespoolsize) filter changes that. Running a job holds no connection, only fetching and settling it does.
 
 On durable storage, **declared config is authoritative and storage is a cache of it**. At every boot — `Mochi.serve()`, `Mochi.worker()`, and standalone producers alike — each declared queue is created with its full config if missing, and verified field-by-field against storage if present. A mismatch is a boot error naming the queue, the fields, and both values; an option you leave undeclared is expected to hold its bun-boss default. A declaration with no persisted options at all (`Mochi.queue(name, { storage })`) only asserts the queue exists.
 
 To change a queue's config, change the code — then let one deploy write it through:
 
 ```ts
-await Mochi.serve({ queues, queueConfig: 'sync' }); // or MOCHI_QUEUE_SYNC=1 in the environment
+await Mochi.serve({ queue: { queues, config: 'sync' } }); // or MOCHI_QUEUE_SYNC=1 in the environment
 ```
 
-`'sync'` replaces the mismatch error with a repair: the declared config is written to storage and every changed field is logged. `MOCHI_QUEUE_SYNC=1` forces sync process-wide (standalone producers included) and wins over the option — set it on the one deploy that migrates, or leave `queueConfig: 'sync'` on permanently for code-always-wins. The mismatch error also prints a ready-to-paste `Mochi.boss().updateQueue(…)` call for migrating by hand.
+`'sync'` replaces the mismatch error with a repair: the declared config is written to storage and every changed field is logged. `MOCHI_QUEUE_SYNC=1` forces sync process-wide (standalone producers included) and wins over the option — set it on the one deploy that migrates, or leave `config: 'sync'` on permanently for code-always-wins. The mismatch error also prints a ready-to-paste `Mochi.boss().updateQueue(…)` call for migrating by hand.
 
 <Callout type="warning">
 
@@ -207,7 +214,7 @@ await Mochi.serve({ queues, queueConfig: 'sync' }); // or MOCHI_QUEUE_SYNC=1 in 
 
 ### PGlite
 
-`{ pglite: instance }` is the one storage that takes a live instance instead of a config string. Mochi recommends `{ postgres: url }` for production; PGlite — full Postgres compiled to WASM, running in your process with no server — covers dev and test environments while exercising the same Postgres storage path, including the `mochi_queue` schema, so jobs behave the way they will in production:
+`{ pglite: instance }` is the one storage that takes a live instance instead of a config string. Mochi recommends `{ type: 'postgres', url }` for production; PGlite — full Postgres compiled to WASM, running in your process with no server — covers dev and test environments while exercising the same Postgres storage path, including the `mochi_queue` schema, so jobs behave the way they will in production:
 
 ```ts
 import { PGlite } from '@electric-sql/pglite';
@@ -215,8 +222,7 @@ import { PGlite } from '@electric-sql/pglite';
 const db = await PGlite.create('.db/queue-pglite'); // or PGlite.create() for a throwaway in-memory store
 
 await Mochi.serve({
-  queues: [/* … */],
-  queueStorage: { pglite: db },
+  queue: { queues: [/* … */], storage: { pglite: db } },
 });
 ```
 
@@ -247,7 +253,7 @@ Point `deadLetter` at another queue and a terminally failed job is copied there 
 export const webhooksDlq = Mochi.queue('webhooks-dlq');
 export const webhooks = Mochi.queue('webhooks', { process: deliverWebhook, retryLimit: 3, deadLetter: webhooksDlq });
 
-await Mochi.serve({ queues: [webhooks, webhooksDlq] });
+await Mochi.serve({ queue: { queues: [webhooks, webhooksDlq] } });
 ```
 
 A descriptor-form target does not need to be in the `queues` array — it is ensured in storage either way, but only mounted (worker started, handle resolvable) where it is declared. The string form (`deadLetter: 'webhooks-dlq'`) still works when the target is declared in the same array or already exists in storage. A dead-letter _loop_ (A→B→A) cannot be created from scratch — each target must exist before its referrer — though an existing loop that matches the declaration passes.
@@ -307,33 +313,35 @@ When a queue's backlog crosses the warning threshold (`warningQueueSize`, defaul
 
 ### Dev mode & hot reload
 
-`Mochi.serve({ queues })` starts the queue runtime once, so the dev route hot-reload watcher cannot spawn a duplicate consumer. The trade-off: **changes to a queue's `process` function or options do not hot-reload**. Restart the dev server to apply them.
+`Mochi.serve({ queue: { queues } })` starts the queue runtime once, so the dev route hot-reload watcher cannot spawn a duplicate consumer. The trade-off: **changes to a queue's `process` function or options do not hot-reload**. Restart the dev server to apply them.
 
 ### Shutdown
 
-Queues close gracefully on `SIGTERM`/`SIGINT`. In-flight jobs get up to `queueShutdownTimeout` (default 10 seconds) to finish; a job still running after that is failed and follows its queue's retry policy from the store. Raise it for handlers that legitimately run longer than 10s, so a job in flight at shutdown finishes instead of being re-run:
+Queues close gracefully on `SIGTERM`/`SIGINT`. In-flight jobs get up to `queue.shutdownTimeout` (default 10 seconds) to finish; a job still running after that is failed and follows its queue's retry policy from the store. Raise it for handlers that legitimately run longer than 10s, so a job in flight at shutdown finishes instead of being re-run:
 
 ```ts
-Mochi.serve({ queues, queueShutdownTimeout: 60_000 }); // or Mochi.worker({ queues, queueShutdownTimeout })
+Mochi.serve({ queue: { queues, shutdownTimeout: 60_000 } }); // Mochi.worker({ queue }) takes the same object
 ```
 
-<VersionNote since="0.10.0" message="queueShutdownTimeout was added in 0.10.0; before it, the queue graceful-drain window was fixed at 10s." />
+<VersionNote since="0.10.0" message="queue.shutdownTimeout was added in 0.10.0; before it, the queue graceful-drain window was fixed at 10s." />
 
-It is distinct from `shutdownTimeout`, which bounds the HTTP-server drain. For a worker process with an HTTP port (health checks, metrics), use `Mochi.serve({ queues })` with no `routes` — [`Mochi.worker()`](#standalone-workers) is the serverless alternative:
+It is distinct from `shutdownTimeout`, which bounds the HTTP-server drain. For a worker process with an HTTP port (health checks, metrics), use `Mochi.serve({ queue })` with no `routes` — [`Mochi.worker()`](#standalone-workers) is the serverless alternative:
 
 ```ts
 // worker.ts — run with `bun worker.ts`
 import { Mochi } from 'mochi-framework';
 
 await Mochi.serve({
-  queueStorage: { postgres: process.env.DATABASE_URL },
-  queues: [
-    Mochi.queue('emails', {
-      process: async (job) => {
-        await sendEmail(job.data.to);
-      },
-    }),
-  ],
+  queue: {
+    storage: { type: 'postgres', url: process.env.DATABASE_URL },
+    queues: [
+      Mochi.queue('emails', {
+        process: async (job) => {
+          await sendEmail(job.data.to);
+        },
+      }),
+    ],
+  },
 });
 ```
 
