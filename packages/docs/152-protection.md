@@ -34,6 +34,24 @@ await Mochi.serve({
 
 That alone protects **every** route — pages, APIs, WebSockets, SSE, and unmatched URLs handled by your `fetch` fallback.
 
+### Slide to confirm
+
+The default `mode: 'auto'` needs no human action, so an automated crawler that runs a real browser passes it. `mode: 'slide'` makes the visitor drag the [captcha slider](/docs/captcha/) first:
+
+```ts
+protection: { enabled: true, mode: 'slide' },
+```
+
+Nothing runs until the visitor slides, with a mouse, touch, or the right arrow key. The widget then solves the proof-of-work, submits it, and reloads into the page. There is no button to press. If the page stays open past the captcha's `maxAgeMs` (15 minutes), it reloads for a new challenge as soon as its tab is visible.
+
+In this mode the verify endpoint also refuses a token younger than one second. The widget holds a faster solution back until then, so a quick visitor waits a moment instead of being refused. The floor is fixed: `captcha.minAgeMs` does not change it.
+
+<Callout type="warning">
+
+**The server cannot see the slide.** It checks only the token's age and the proof-of-work. A script written for your site can wait a second, solve the proof-of-work without sliding, or drag the handle itself. Slide mode stops crawlers that only load pages; it does not prove humanity and does not replace rate limiting.
+
+</Callout>
+
 ### Choosing what to protect
 
 `protect()` is an optional callback that runs on every request; return `true` to protect a resource. It receives `{ kind, path, url, request }`, so branching on route kind or path prefix is one line:
@@ -66,6 +84,7 @@ A browser calling a protected API from an already-cleared page carries the cooki
 protection: {
   enabled: true,
   protect: ({ path }) => path.startsWith('/members'),
+  mode: 'slide',                  // wait for the visitor to slide; default 'auto'
   bits: 19,                       // PoW difficulty; default 19
   maxAgeMs: 4 * 60 * 60 * 1000,   // clearance lifetime; default 4 hours
   maxAttempts: 5,                 // failed tries before the widget gives up; default 5
@@ -76,6 +95,7 @@ protection: {
 },
 ```
 
+- **`mode`** — `'auto'` solves on its own, `'slide'` waits for the visitor to [slide](#slide-to-confirm). Default: `'auto'`.
 - **`bits`** — proof-of-work difficulty in leading zero bits; each extra bit doubles the expected work. Default: 19.
 - **`maxAgeMs`** — how long a passed verification lasts. The clearance is a sealed `{ iat }` token in the clearance cookie (`HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` on https); both the cookie's `Max-Age` and the server-side check use this value. It's keyed off `MOCHI_KEY`, so clearances survive restarts and work across instances.
 - **`maxAttempts`** — after this many failed verification attempts the widget stops retrying and shows a terminal message instead (the `exhaustedLabel` prop on `<MochiCaptchaAuto />`). The count lives in `sessionStorage`, so closing the tab resets it. Default: 5.
@@ -86,7 +106,21 @@ protection: {
 
 ### Customizing the interstitial
 
-Point `page` at your own Svelte component. It renders through your app's HTML shell, receives `MochiProtectionPageProps` — `{ token, bits, solveBudgetMs, verifyUrl, maxAttempts }` — and only has to spread them onto `<MochiCaptchaAuto />`, which does the solving and submitting.
+Point `page` at your own Svelte component. It renders through your app's HTML shell, receives `MochiProtectionPageProps` — `{ token, bits, solveBudgetMs, verifyUrl, maxAttempts, mode, tokenMaxAgeMs }` — and only has to spread them onto `<MochiCaptchaAuto />`, which does the solving and submitting.
+
+```svelte
+<script lang="ts">
+  import { MochiCaptchaAuto } from 'mochi-framework/components';
+  import type { MochiProtectionPageProps } from 'mochi-framework';
+
+  let props: MochiProtectionPageProps = $props();
+</script>
+
+<h1>{props.mode === 'slide' ? 'Slide to enter' : 'One moment…'}</h1>
+<MochiCaptchaAuto mochi:hydrate {...props} label="Slide to enter" />
+```
+
+With `mode="slide"` the widget shows the slider, and `label` sets its hint and accessible name. A page that passes the props one by one must include `mode` and `tokenMaxAgeMs`: without `mode` the widget solves on its own, and the endpoint refuses a solution that takes less than a second. The slider reads the captcha's [CSS custom properties](/docs/captcha/#theming).
 
 The built-in default below is a great natural starting point — copy it and restyle. This is the component's live source, read from the installed `mochi-framework`:
 
@@ -119,7 +153,7 @@ const res = await fetch(`${base}/_mochi/protection/verify`, { method: 'POST', bo
 const cookie = res.headers.get('Set-Cookie'); // send this on protected requests
 ```
 
-Lower `captcha: { bits: 8 }` in the test server so the solve takes milliseconds. Mind that the verify endpoint refuses tokens minted below the protection difficulty — if you set `protection.bits` above the captcha default, mint with `mintCaptcha({ bits })` to match.
+Lower `captcha: { bits: 8 }` in the test server so the solve takes milliseconds. Mind that the verify endpoint refuses tokens minted below the protection difficulty — if you set `protection.bits` above the captcha default, mint with `mintCaptcha({ bits })` to match. With `mode: 'slide'`, wait at least a second between minting and posting.
 
 <SeeItInAction
 demos={[
@@ -136,6 +170,7 @@ demos={[
 | `DEFAULT_PROTECTION_MAX_ATTEMPTS`                 | Default verification attempt cut-off (5)      |
 | `MochiProtectionOptions`                          | The `Mochi.serve({ protection })` option type |
 | `MochiProtectionContext` / `MochiProtectionKind`  | What `protect()` receives                     |
+| `MochiProtectionMode`                             | `'auto' \| 'slide'`                           |
 | `MochiProtectionPageProps`                        | Props a custom `page` component receives      |
 | `PROTECTION_SHELL_COMPONENT`                      | Absolute path of the built-in interstitial    |
-| `MochiCaptchaAuto` (`mochi-framework/components`) | The auto-solving widget the interstitial uses |
+| `MochiCaptchaAuto` (`mochi-framework/components`) | The widget the interstitial uses, either mode |

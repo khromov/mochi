@@ -1,10 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { logger, isDev } from 'mochi-framework';
-  import { CAPTCHA_STEPS, DEFAULT_CAPTCHA_SOLVE_BUDGET_MS, CAPTCHA_SOLVE_SLICE_MS, chainInput, sha256Hex, solvePowSlice } from './pow';
+  import type { MochiProtectionMode } from '../protection/types';
+  import MochiCaptcha from './MochiCaptcha.svelte';
+  import { CAPTCHA_STEPS, DEFAULT_CAPTCHA_SOLVE_BUDGET_MS, CAPTCHA_SOLVE_SLICE_MS, PROTECTION_SLIDE_MIN_AGE_MS, chainInput, sha256Hex, solvePowSlice } from './pow';
 
   const PROGRESS_AFTER_MS = 2000;
   const PROGRESS_INTERVAL_MS = 1000;
+  const STALE_CHECK_INTERVAL_MS = 5000;
 
   let {
     token = '',
@@ -12,6 +15,9 @@
     solveBudgetMs = DEFAULT_CAPTCHA_SOLVE_BUDGET_MS,
     verifyUrl = '',
     maxAttempts = 5,
+    mode = 'auto',
+    tokenMaxAgeMs = Infinity,
+    label = 'Slide to confirm',
     solvingLabel = 'Verifying your browser…',
     verifiedLabel = 'Verified — loading the page…',
     errorLabel = 'Verification failed',
@@ -24,6 +30,9 @@
     solveBudgetMs?: number;
     verifyUrl?: string;
     maxAttempts?: number;
+    mode?: MochiProtectionMode;
+    tokenMaxAgeMs?: number;
+    label?: string;
     solvingLabel?: string;
     verifiedLabel?: string;
     errorLabel?: string;
@@ -32,7 +41,7 @@
     noscriptLabel?: string;
   } = $props();
 
-  let phase = $state<'solving' | 'submitting' | 'verified' | 'error' | 'exhausted'>('solving');
+  let phase = $state<'idle' | 'solving' | 'submitting' | 'verified' | 'error' | 'exhausted'>('solving');
   let error = $state<string | null>(null);
   // A configuration mistake can't be retried into working, so it gets no retry
   // affordance.
@@ -79,6 +88,14 @@
     }
   }
 
+  function countFailure() {
+    const attempts = readAttempts() + 1;
+    writeAttempts(attempts);
+    if (attempts >= maxAttempts) {
+      phase = 'exhausted';
+    }
+  }
+
   function failWith(detail: string, retryable = true) {
     cancelSolve();
     phase = 'error';
@@ -87,11 +104,7 @@
     progressAttempts = null;
     logger.error(`captcha: ${detail}`);
     if (retryable) {
-      const attempts = readAttempts() + 1;
-      writeAttempts(attempts);
-      if (attempts >= maxAttempts) {
-        phase = 'exhausted';
-      }
+      countFailure();
     }
   }
 
@@ -125,10 +138,56 @@
     if (readAttempts() >= maxAttempts) {
       phase = 'exhausted';
     } else if (validateProps()) {
-      startSolve();
+      if (mode === 'slide') {
+        awaitSlide();
+      } else {
+        startSolve();
+      }
     }
     return cancelSolve;
   });
+
+  let staleAt = Infinity;
+  let minAgeReached: Promise<void> | undefined;
+
+  function awaitSlide() {
+    phase = 'idle';
+    staleAt = Date.now() + tokenMaxAgeMs;
+    minAgeReached = new Promise((resolve) => setTimeout(resolve, PROTECTION_SLIDE_MIN_AGE_MS));
+  }
+
+  // Swaps an expired token for a new one before the visitor slides, instead of having the server refuse it after.
+  function reloadIfStale() {
+    if (Date.now() >= staleAt && !document.hidden && navigator.onLine) {
+      location.reload();
+    }
+  }
+
+  $effect(() => {
+    if (phase !== 'idle') {
+      return;
+    }
+    const timer = setInterval(reloadIfStale, STALE_CHECK_INTERVAL_MS);
+    document.addEventListener('visibilitychange', reloadIfStale);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', reloadIfStale);
+    };
+  });
+
+  async function submitSlide(powNonce: string) {
+    phase = 'submitting';
+    const mine = generation;
+    await minAgeReached;
+    if (generation === mine) {
+      await submit(powNonce, mine);
+    }
+  }
+
+  function onSlideFail() {
+    phase = 'idle';
+    countFailure();
+  }
 
   // The retry reloads rather than resuming: the failed token may be consumed or
   // expired server-side, and a fresh document carries a fresh challenge.
@@ -244,6 +303,19 @@
       <div class="box error-box">
         <span class="status" role="alert"><small>{error}</small></span>
       </div>
+    {:else if mode === 'slide'}
+      <MochiCaptcha
+        {token}
+        {bits}
+        {solveBudgetMs}
+        {label}
+        verifyingLabel={solvingLabel}
+        verifiedLabel={phase === 'verified' ? verifiedLabel : solvingLabel}
+        errorLabel="{errorLabel} — {retryLabel}"
+        onslide={() => (phase = 'solving')}
+        onsolve={submitSlide}
+        onfail={onSlideFail}
+      />
     {:else}
       <div class="box">
         <span class="spinner" class:done={phase === 'verified'} aria-hidden="true"></span>

@@ -1,3 +1,4 @@
+import { PROTECTION_SLIDE_MIN_AGE_MS } from '../captcha/pow';
 import type { MochiProtectionOptions, ResolvedProtectionOptions } from './types';
 
 /** Four hours: long enough that real visitors rarely re-solve, short enough that a leaked clearance goes stale the same afternoon. */
@@ -16,6 +17,10 @@ export function resolveProtectionOptions(opts: MochiProtectionOptions, fallbackB
   const bits = opts.bits ?? fallbackBits;
   if (!Number.isInteger(bits) || bits < 1 || bits > 32) {
     throw new Error(`Protection: bits must be an integer between 1 and 32, got ${bits}`);
+  }
+  const mode = opts.mode ?? 'auto';
+  if (mode !== 'auto' && mode !== 'slide') {
+    throw new Error(`Protection: mode must be 'auto' or 'slide', got ${JSON.stringify(mode)}`);
   }
   const maxAgeMs = opts.maxAgeMs ?? DEFAULT_PROTECTION_MAX_AGE_MS;
   if (!Number.isFinite(maxAgeMs) || maxAgeMs <= 0) {
@@ -36,7 +41,9 @@ export function resolveProtectionOptions(opts: MochiProtectionOptions, fallbackB
   return {
     enabled: opts.enabled,
     protect: opts.protect,
+    mode,
     bits,
+    minAgeMs: mode === 'slide' ? PROTECTION_SLIDE_MIN_AGE_MS : 0,
     maxAgeMs,
     page: opts.page,
     blockedMessage: opts.blockedMessage,

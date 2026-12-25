@@ -1,0 +1,147 @@
+import { Browser, type BrowserPage, type BrowserWindow, type HTMLElement } from 'happy-dom';
+
+const HANDLE = 44;
+const TRACK_WIDTH = 344;
+const SLIDE_PX = TRACK_WIDTH - HANDLE;
+
+export interface VisitorOptions {
+  /** Edits the served interstitial before it loads, to reach states that otherwise take minutes. */
+  rewriteHtml?: (html: string) => string;
+  /** Answers the verify POST in the server's place. */
+  refuseVerify?: boolean;
+}
+
+/** A browser tab running the interstitial's real client bundle against a real server. */
+export class Visitor {
+  verifyPosts = 0;
+  readonly options: VisitorOptions;
+  private readonly browser: Browser;
+  private readonly page: BrowserPage;
+  private sessionStorage: BrowserWindow['sessionStorage'] | undefined;
+
+  constructor(base: string, options: VisitorOptions = {}) {
+    this.options = options;
+    this.browser = new Browser({
+      settings: {
+        enableJavaScriptEvaluation: true,
+        suppressInsecureJavaScriptEnvironmentWarning: true,
+        navigation: {
+          beforeContentCallback: (window) => {
+            stubLayout(window);
+            // happy-dom starts each document with empty session storage, where a real tab keeps it across reloads.
+            this.sessionStorage ??= window.sessionStorage;
+            Object.defineProperty(window, 'sessionStorage', { configurable: true, value: this.sessionStorage });
+          },
+        },
+        fetch: {
+          // Browsers send Origin on a same-origin POST and happy-dom doesn't, so CSRF would refuse the verify request.
+          requestHeaders: [{ url: /\/protection\/verify/, headers: { Origin: base } }],
+          interceptor: {
+            beforeAsyncRequest: async ({ request, window }) => {
+              if (!request.url.includes('/protection/verify')) {
+                return undefined;
+              }
+              this.verifyPosts++;
+              return this.options.refuseVerify ? new window.Response('{"error":"refused"}', { status: 403 }) : undefined;
+            },
+            afterAsyncResponse: async ({ response, window }) => {
+              if (!this.options.rewriteHtml || !response.headers.get('Content-Type')?.includes('text/html')) {
+                return undefined;
+              }
+              const html = this.options.rewriteHtml(await response.text());
+              return new window.Response(html, { status: response.status, headers: response.headers });
+            },
+          },
+        },
+      },
+    });
+    this.page = this.browser.newPage();
+  }
+
+  async open(url: string): Promise<void> {
+    await this.page.goto(url);
+  }
+
+  get window(): BrowserWindow {
+    return this.page.mainFrame.window;
+  }
+
+  /** Empty while a navigation swaps the document. */
+  html(): string {
+    return this.window?.document?.body?.innerHTML ?? '';
+  }
+
+  text(selector: string): string | undefined {
+    return this.window?.document?.querySelector(selector)?.textContent?.replace(/\s+/g, ' ').trim();
+  }
+
+  async waitForText(selector: string, want: string, timeoutMs = 10_000): Promise<void> {
+    await this.waitUntil(() => this.text(selector)?.includes(want) === true, `"${want}" in ${selector}`, timeoutMs);
+  }
+
+  async waitUntil(predicate: () => boolean, what: string, timeoutMs = 10_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (!predicate()) {
+      if (Date.now() > deadline) {
+        throw new Error(`Timed out waiting for ${what}; the page shows: ${this.text('body')}`);
+      }
+      await Bun.sleep(5);
+    }
+  }
+
+  slideWithKeyboard(): void {
+    for (let i = 0; i < 10; i++) {
+      this.handle().dispatchEvent(new this.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    }
+  }
+
+  slideWithPointer(pointerType: 'mouse' | 'touch', distance = SLIDE_PX): void {
+    const send = (type: string, clientX: number) =>
+      this.handle().dispatchEvent(new this.window.PointerEvent(type, { pointerId: 1, pointerType, clientX, bubbles: true, cancelable: true }));
+    send('pointerdown', 0);
+    send('pointermove', distance / 2);
+    send('pointermove', distance);
+    send('pointerup', distance);
+  }
+
+  clickRetry(): void {
+    (this.window.document.querySelector('button.error-box') as HTMLElement).click();
+  }
+
+  /** What a tab switch, a wake-up or a restored tab delivers. */
+  changeVisibility(hidden: boolean): void {
+    Object.defineProperty(this.window.document, 'hidden', { configurable: true, value: hidden });
+    this.window.document.dispatchEvent(new this.window.Event('visibilitychange'));
+  }
+
+  async close(): Promise<void> {
+    await this.browser.close();
+  }
+
+  private handle() {
+    const handle = this.window.document.querySelector('[role="slider"]');
+    if (!handle) {
+      throw new Error(`No slider; the page shows: ${this.text('body')}`);
+    }
+    return handle;
+  }
+}
+
+/** happy-dom does no layout, and the slider measures its track to know where the end is. */
+function stubLayout(window: BrowserWindow): void {
+  Object.defineProperty(window.HTMLElement.prototype, 'clientWidth', {
+    configurable: true,
+    get(this: Element) {
+      return this.classList.contains('track') ? TRACK_WIDTH : 0;
+    },
+  });
+  class ImmediateResizeObserver {
+    constructor(private readonly callback: () => void) {}
+    observe() {
+      this.callback();
+    }
+    unobserve() {}
+    disconnect() {}
+  }
+  Object.assign(window, { ResizeObserver: ImmediateResizeObserver });
+}

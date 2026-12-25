@@ -1946,7 +1946,7 @@ export class Mochi {
           return jsonError(400, 'Expected form data');
         }
         // minBits stops a token minted for an easier captcha (a low-bits form) being redeemed for clearance.
-        const result = await verifyCaptcha(formData, { minAgeMs: 0, minBits: protectionOptions.bits });
+        const result = await verifyCaptcha(formData, { minAgeMs: protectionOptions.minAgeMs, minBits: protectionOptions.bits });
         let response: Response;
         if (result.ok) {
           ctx.cookies.set(protectionOptions.cookieName, mintClearanceToken(protectionOptions.bits), {

@@ -37,7 +37,7 @@ describe('isHnRequest', () => {
   });
 });
 
-const INTERSTITIAL = 'validating your browser';
+const INTERSTITIAL = 'One quick check before the page loads';
 const ISLAND = /component-name="([^"]+)"[^>]*signed-props="([^"]+)"/;
 
 // The scaffolded template runs this file too, possibly against a release without protection mode.
@@ -46,6 +46,7 @@ describe.skipIf(!('PROTECTION_CLEARANCE_COOKIE' in mochi))('served routes', () =
   let server: Server<undefined>;
   let outDir: string;
   let base: string;
+  let cookie: string;
 
   beforeAll(async () => {
     const item = { id: 1, type: 'story', by: 'pg', time: 1, title: 'Stub story', kids: [2] };
@@ -82,6 +83,7 @@ describe.skipIf(!('PROTECTION_CLEARANCE_COOKIE' in mochi))('served routes', () =
       captcha: { bits: 8 },
     });
     base = `http://localhost:${server.port}`;
+    cookie = await clearance();
   }, 60_000);
 
   afterAll(() => {
@@ -90,12 +92,17 @@ describe.skipIf(!('PROTECTION_CLEARANCE_COOKIE' in mochi))('served routes', () =
     rmSync(outDir, { recursive: true, force: true });
   });
 
-  async function clearance(): Promise<string> {
-    const fields = mochi.solveCaptcha(mochi.mintCaptcha());
+  function verify(fields: ReturnType<typeof mochi.solveCaptcha>): Promise<Response> {
     const body = new FormData();
     body.set('captcha_token', fields.captcha_token);
     body.set('captcha_pow', fields.captcha_pow);
-    const res = await fetch(`${base}/_mochi/protection/verify/`, { method: 'POST', body, headers: { origin: base } });
+    return fetch(`${base}/_mochi/protection/verify/`, { method: 'POST', body, headers: { origin: base } });
+  }
+
+  async function clearance(): Promise<string> {
+    const fields = mochi.solveCaptcha(mochi.mintCaptcha());
+    await Bun.sleep(1_100); // slide mode refuses a token younger than one second
+    const res = await verify(fields);
     expect(res.status).toBe(200);
     return res.headers.get('Set-Cookie')!.split(';')[0]!;
   }
@@ -112,16 +119,20 @@ describe.skipIf(!('PROTECTION_CLEARANCE_COOKIE' in mochi))('served routes', () =
     expect(html).toContain(INTERSTITIAL);
     expect(html).not.toContain('Stub story');
 
-    const cleared = await fetch(base + route, { headers: { cookie: await clearance() } });
+    const cleared = await fetch(base + route, { headers: { cookie } });
     expect(cleared.status).toBe(200);
     expect(await cleared.text()).not.toContain(INTERSTITIAL);
+  });
+
+  test('a solution faster than a person can slide is refused', async () => {
+    const res = await verify(mochi.solveCaptcha(mochi.mintCaptcha()));
+    expect(res.status).toBe(403);
   });
 
   test.each([
     ['/hn/item/1/', 'Stub comment'],
     ['/hn/user/pg/', 'Stub story'],
   ])('an island URL minted by %s cannot be replayed without clearance', async (route, content) => {
-    const cookie = await clearance();
     const url = islandUrl(await (await fetch(base + route, { headers: { cookie } })).text());
     for (const variant of [url, url.replace('/island/H', '/island/%48')]) {
       const blocked = await fetch(variant);
