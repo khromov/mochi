@@ -2,7 +2,7 @@ import type { Server } from 'bun';
 import type { RegistryCore, RenderResult } from '../runtime/registryCore';
 import { mintCaptcha } from '../captcha/captcha';
 import { getCaptchaRuntime } from '../captcha/config';
-import { PROTECTION_CHECK_PARAM } from '../captcha/pow';
+import { PROTECTION_CHECK_PARAM, PROTECTION_COOKIE_LOST_STATUS } from '../captcha/pow';
 import { requestContext, type MochiRequestContext } from '../runtime/requestContext';
 import { finalizeCookieHeaders, type MochiCookieJar } from '../runtime/cookies';
 import { getClientAddress, type MochiProxyOptions } from '../runtime/proxy';
@@ -143,8 +143,7 @@ export function createProtectionRuntime(deps: {
   };
 
   let secureOverHttpLogged = false;
-  /** 204 when a reload will get through, 403 when no cookie arrived, 409 when one arrived but does not count. */
-  const checkResponse = ({ cookies, request, url }: ProtectionGateInput, cleared: boolean): Response => {
+  const checkResponse = ({ cookies, request, url }: ProtectionGateInput): Response => {
     const lost = !cookies.has(options.cookieName);
     if (lost && !secureOverHttpLogged && url.protocol === 'https:' && request.headers.get('referer')?.startsWith('http:')) {
       secureOverHttpLogged = true;
@@ -152,7 +151,7 @@ export function createProtectionRuntime(deps: {
         `Protection: a visitor opened ${url.pathname} over http://, but your \`proxy\` option says the site is ${url.origin}. That makes the clearance cookie Secure, browsers drop a Secure cookie on an http:// page, and the visitor cannot get in. Open the site over https://, or set \`proxy.origin\` to the address you really use.`,
       );
     }
-    return new Response(null, { status: cleared ? 204 : lost ? 403 : 409, headers: { 'Cache-Control': 'no-store' } });
+    return new Response(null, { status: lost ? PROTECTION_COOKIE_LOST_STATUS : 204, headers: { 'Cache-Control': 'no-store' } });
   };
 
   const gate: ProtectionGate = async (input) => {
@@ -160,10 +159,11 @@ export function createProtectionRuntime(deps: {
       return undefined;
     }
     const { kind, url, route, request } = input;
-    const isCleared = () => hasValidClearance(input.cookies.get(options.cookieName), options.maxAgeMs, options.bits, options.mode);
+    // HEAD only, because a GET that shows no page would tell another website, which can open it, that this visitor passed the check.
+    const isCheck = request.method === 'HEAD' && url.searchParams.has(PROTECTION_CHECK_PARAM);
     // Before protect(), which could pass this fetch() and still block the page load it stands for.
-    if ((kind === 'page' || kind === 'fallback') && url.searchParams.has(PROTECTION_CHECK_PARAM)) {
-      return finalizeCookieHeaders(checkResponse(input, isCleared()), input.cookies);
+    if (isCheck && (kind === 'page' || kind === 'fallback')) {
+      return checkResponse(input);
     }
     // The cast ties `kind` to its params, which TypeScript cannot follow through `input`.
     const ctx = { kind, route, params: extractParams(request), url, request } as MochiProtectionContext;
@@ -172,7 +172,7 @@ export function createProtectionRuntime(deps: {
     }
     // Reading through the jar marks it accessed, so finalizeCookieHeaders varies
     // this and every cleared response on Cookie — shared caches stay honest.
-    if (isCleared()) {
+    if (hasValidClearance(input.cookies.get(options.cookieName), options.maxAgeMs, options.bits, options.mode)) {
       return undefined;
     }
     return finalizeCookieHeaders(await blockedResponse(input, ctx), input.cookies);

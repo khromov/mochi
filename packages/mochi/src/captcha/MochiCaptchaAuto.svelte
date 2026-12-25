@@ -8,6 +8,7 @@
     DEFAULT_CAPTCHA_SOLVE_BUDGET_MS,
     CAPTCHA_SOLVE_SLICE_MS,
     PROTECTION_CHECK_PARAM,
+    PROTECTION_COOKIE_LOST_STATUS,
     PROTECTION_SLIDE_MIN_AGE_MS,
     chainInput,
     sha256Hex,
@@ -17,7 +18,9 @@
   const PROGRESS_AFTER_MS = 2000;
   const PROGRESS_INTERVAL_MS = 1000;
   const STALE_CHECK_INTERVAL_MS = 5000;
+  const CHECK_TIMEOUT_MS = 5000;
   const RELOAD_GRACE_MS = 1000;
+  const CLOCK_ROUNDING_MS = 100;
 
   let {
     token = '',
@@ -97,19 +100,21 @@
 
   const readAttempts = () => readStored(ATTEMPTS_KEY);
 
-  // Only the next interstitial can tell whether a reload worked: one that led straight back here was a failed attempt.
-  function settleLastReload() {
+  const isReload = () => (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined)?.type === 'reload';
+
+  // Only the next interstitial can tell whether a reload worked: if it did, the failures before it are forgiven.
+  function lastReloadFailed(): boolean {
     const reloadedAt = readStored(RELOADED_AT_KEY);
     if (reloadedAt === 0) {
-      return;
+      return false;
     }
     writeStored(RELOADED_AT_KEY, 0);
-    const navigatedAt = Date.now() - performance.now();
-    if (navigatedAt - reloadedAt < RELOAD_GRACE_MS) {
-      countFailure();
-    } else {
-      writeStored(ATTEMPTS_KEY, 0);
+    const navigatedAfterMs = Date.now() - performance.now() - reloadedAt;
+    if (navigatedAfterMs > -CLOCK_ROUNDING_MS && navigatedAfterMs < RELOAD_GRACE_MS) {
+      return true;
     }
+    writeStored(ATTEMPTS_KEY, 0);
+    return false;
   }
 
   function cancelSolve() {
@@ -167,8 +172,9 @@
 
   onMount(() => {
     mounted = true;
-    settleLastReload();
-    if (readAttempts() >= maxAttempts) {
+    if (lastReloadFailed()) {
+      failWith('Verified, but the page is still blocked after the reload — do all instances use the same MOCHI_KEY?');
+    } else if (readAttempts() >= maxAttempts) {
       phase = 'exhausted';
     } else if (validateProps()) {
       if (mode === 'slide') {
@@ -313,33 +319,32 @@
       failWith(detail ?? `Verification endpoint answered ${res.status}`);
       return;
     }
-    await reloadIfCleared(mine);
+    await reloadUnlessCookieLost(mine);
   }
 
   // Asks at this page's own URL, because a proxy can drop the cookie on some paths and keep it on others.
-  async function reloadIfCleared(mine: number) {
-    let status: number;
-    try {
-      ({ status } = await fetch(`${location.origin}${location.pathname}?${PROTECTION_CHECK_PARAM}`, { cache: 'no-store' }));
-    } catch (e) {
-      if (generation === mine) {
-        failWith(`Could not check for the clearance cookie — ${causeOf(e)}`);
-      }
-      return;
-    }
+  async function reloadUnlessCookieLost(mine: number) {
+    const url = `${location.origin}${location.pathname}?${PROTECTION_CHECK_PARAM}`;
+    const status = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) }).then(
+      (res) => res.status,
+      () => null,
+    );
     if (generation !== mine) {
       return;
     }
-    if (status === 403) {
+    if (status === PROTECTION_COOKIE_LOST_STATUS) {
       phase = 'cookies';
       logger.error('captcha: verified, but the clearance cookie did not come back — the browser or a proxy dropped it');
-    } else if (status >= 400) {
-      failWith(status === 409 ? 'The server refused the clearance cookie it just set — do all instances use the same MOCHI_KEY?' : `Clearance check answered ${status}`);
-    } else {
-      phase = 'verified';
-      writeStored(RELOADED_AT_KEY, Date.now());
-      location.reload();
+      return;
     }
+    writeStored(RELOADED_AT_KEY, Date.now());
+    // Without storage the next page cannot notice that this reload failed, so a page that is a reload itself waits for a click.
+    if (readStored(RELOADED_AT_KEY) === 0 && isReload()) {
+      failWith('Verified, but this browser has no storage to notice a reload loop');
+      return;
+    }
+    phase = 'verified';
+    location.reload();
   }
 </script>
 
@@ -349,17 +354,22 @@
       <div class="box error-box">
         <span class="status" role="alert">{exhaustedLabel}</span>
       </div>
-    {:else if phase === 'cookies' && window.self !== window.top}
-      <a class="box error-box" href={location.href} target="_blank">
-        <span class="status" role="alert">{embeddedLabel}</span>
-      </a>
     {:else if phase === 'cookies'}
-      <button type="button" class="box error-box" onclick={retry}>
-        <span class="status" role="alert">
-          {cookiesLabel}
-          <u>{retryLabel}</u>
-        </span>
-      </button>
+      <!-- Around the control: an alert inside it leaves the control without an accessible name. -->
+      <div role="alert">
+        {#if window.self === window.top}
+          <button type="button" class="box error-box" onclick={retry}>
+            <span class="status">
+              {cookiesLabel}
+              <u>{retryLabel}</u>
+            </span>
+          </button>
+        {:else}
+          <a class="box error-box" href={location.href} target="_blank">
+            <span class="status">{embeddedLabel}</span>
+          </a>
+        {/if}
+      </div>
     {:else if phase === 'error' && errorRetryable}
       <button type="button" class="box error-box" onclick={retry}>
         <span class="status" role="alert">

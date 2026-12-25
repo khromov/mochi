@@ -29,6 +29,7 @@ export class Visitor {
   private readonly page: BrowserPage;
   private sessionStorage: BrowserWindow['sessionStorage'] | undefined;
   private navigatedAt = 0;
+  private navigationType: 'navigate' | 'reload' = 'navigate';
 
   constructor(base: string, options: VisitorOptions = {}) {
     this.options = options;
@@ -55,8 +56,10 @@ export class Visitor {
               },
             });
             // happy-dom counts from the start of the process, where a browser counts from the navigation.
-            const { navigatedAt } = this;
-            Object.defineProperty(window, 'performance', { configurable: true, value: { now: () => Date.now() - navigatedAt } });
+            const { navigatedAt, navigationType: type } = this;
+            const performance = { now: () => Date.now() - navigatedAt, getEntriesByType: () => [{ type }] };
+            Object.defineProperty(window, 'performance', { configurable: true, value: performance });
+            this.navigationType = 'reload';
             // happy-dom's top window is another object than `self` even outside an iframe.
             Object.defineProperty(window, 'top', { configurable: true, value: this.options.framed ? {} : window.self });
           },
@@ -95,6 +98,7 @@ export class Visitor {
   }
 
   async open(url: string): Promise<void> {
+    this.navigationType = 'navigate';
     await this.page.goto(url);
   }
 

@@ -149,7 +149,7 @@ Do you see the message although your browser allows cookies? Then look for one o
 | `proxy.origin` starts with `https://`, but you open the site with `http://`. Browsers do not keep the cookie then. | `proxy.origin` is `https://shop.example`, and you open `http://192.168.1.20:3333` on your phone | Open the `https://` address, or set `proxy.origin` to the address that you open |
 | A proxy or CDN in front of your app removes the cookie.                                                            | An nginx rule with `proxy_hide_header Set-Cookie`                                               | Let `Set-Cookie` and `Cookie` through                                           |
 
-The first mistake also prints a warning in the server log. In production, the visitor sees "Verification failed" for it instead.
+For the first mistake, the server log names the two addresses that do not match. In production, the visitor sees "Verification failed — Try again" instead of the message about cookies.
 
 On a page inside an iframe on another website, browsers never send the cookie, so allowing cookies does not help. The visitor gets a link instead: "This page can't check your browser inside another website. Open it in its own tab." (`embeddedLabel`). If other websites may show a page of yours, do not protect that page:
 
@@ -160,6 +160,8 @@ protection: {
   protect: ({ route }) => route !== '/widget',
 },
 ```
+
+This opens only the page itself. If the page needs files from `publicDir`, an API or a server island, do not protect those either.
 
 ### Options
 

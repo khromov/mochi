@@ -56,11 +56,23 @@ describe('a verified visitor whose clearance cookie gets lost', () => {
     return visitor;
   }
 
-  function startProxy(edit: { request?: (url: URL, headers: Headers) => void; response?: (headers: Headers) => void }): string {
+  interface ProxyRules {
+    request?: (url: URL, headers: Headers) => void;
+    response?: (headers: Headers) => void;
+    /** Answers the widget's question about the cookie in the server's place. */
+    check?: () => Response | Promise<Response>;
+  }
+
+  function startProxy(edit: ProxyRules): string {
     proxy = Bun.serve({
       port: 0,
+      // Bun would close an unanswered request after ten seconds, which hides a missing timeout in the widget.
+      idleTimeout: 0,
       async fetch(req) {
         const url = new URL(req.url);
+        if (edit.check && url.search) {
+          return edit.check();
+        }
         const headers = new Headers(req.headers);
         edit.request?.(url, headers);
         const upstream = await fetch(base + url.pathname + url.search, { method: req.method, headers, body: await req.arrayBuffer(), decompress: false });
@@ -82,7 +94,9 @@ describe('a verified visitor whose clearance cookie gets lost', () => {
     await Bun.sleep(LOOP_WATCH_MS);
     expect(tab.pageLoads).toBe(1);
     expect(tab.verifyPosts).toBe(1);
-    expect(tab.window.document.querySelector('button .status')!.getAttribute('role')).toBe('alert');
+    // An alert inside the button would leave the button without an accessible name.
+    expect(tab.window.document.querySelector('[role="alert"] > button.error-box')).not.toBeNull();
+    expect(tab.window.document.querySelector('button [role="alert"]')).toBeNull();
 
     // As often as they like: a visitor still looking for the setting must not run out of attempts.
     for (let click = 1; click <= MAX_ATTEMPTS + 1; click++) {
@@ -99,7 +113,7 @@ describe('a verified visitor whose clearance cookie gets lost', () => {
   test('inside an iframe, gets a link to open the page in its own tab', async () => {
     const tab = await visit({ blockCookies: true, framed: true });
     await tab.waitForText(STATUS, "This page can't check your browser inside another website. Open it in its own tab.");
-    const link = tab.window.document.querySelector('a.error-box')!;
+    const link = tab.window.document.querySelector('[role="alert"] > a.error-box')!;
     expect(link.getAttribute('href')).toBe(`${base}/members`);
     expect(link.getAttribute('target')).toBe('_blank');
     expect(tab.pageLoads).toBe(1);
@@ -122,18 +136,57 @@ describe('a verified visitor whose clearance cookie gets lost', () => {
     expect(tab.pageLoads).toBe(2);
   });
 
-  test('runs out of attempts when the cookie arrives at the check but not at the reload', async () => {
-    const tab = await visit({}, startProxy({ request: (url, headers) => void (url.search || headers.delete('cookie')) }));
+  const failedReloads: Array<[string, (url: URL, headers: Headers) => void]> = [
+    ['arrives at the check but not at the reload', (url, headers) => void (url.search || headers.delete('cookie'))],
+    ['comes back, but the server does not accept it', (_url, headers) => void (headers.has('cookie') && headers.set('cookie', '_mochi_clearance=garbage'))],
+  ];
+  for (const blockStorage of [false, true]) {
+    test.each(failedReloads)(`gets a retry after one reload when the cookie %s, ${blockStorage ? 'without' : 'with'} storage`, async (_name, request) => {
+      const tab = await visit({ blockStorage }, startProxy({ request }));
+      await tab.waitForText(STATUS, 'Verification failed — Try again');
+      await Bun.sleep(LOOP_WATCH_MS);
+      expect(tab.pageLoads).toBe(2);
+    });
+  }
+
+  test('runs out of attempts when every retry fails', async () => {
+    const tab = await visit({}, startProxy({ request: failedReloads[0]![1] }));
+    for (let failures = 1; failures < MAX_ATTEMPTS; failures++) {
+      await tab.waitUntil(() => tab.verifyPosts === failures && tab.text(STATUS)?.includes('Try again') === true, 'the retry');
+      tab.clickRetry();
+    }
     await tab.waitForText(STATUS, "We couldn't verify your browser.");
-    await Bun.sleep(LOOP_WATCH_MS);
-    expect(tab.pageLoads).toBe(MAX_ATTEMPTS + 1);
   });
 
-  test('gets a retry, and no advice about cookies, when the server refuses the cookie that came back', async () => {
-    const tab = await visit({}, startProxy({ request: (_url, headers) => void (headers.has('cookie') && headers.set('cookie', '_mochi_clearance=garbage')) }));
-    await tab.waitForText(STATUS, 'Verification failed — Try again');
-    await Bun.sleep(LOOP_WATCH_MS);
-    expect(tab.pageLoads).toBe(1);
+  test.each([400, 403, 502])('gets in without a click, every time, when something else answers the check with %i', async (status) => {
+    const tab = await visit({}, startProxy({ check: () => new Response(null, { status }) }));
+    for (let visits = 1; visits <= MAX_ATTEMPTS + 2; visits++) {
+      await tab.waitForText(PAGE, 'cleared: members');
+      expect(tab.pageLoads).toBe(2 * visits);
+      await Bun.sleep(1_100);
+      tab.forgetCookies();
+      await tab.open(tab.window.location.href);
+    }
+  });
+
+  test('gets in when the check is never answered', async () => {
+    const tab = await visit({}, startProxy({ check: () => new Promise(() => {}) }));
+    await tab.waitForText(PAGE, 'cleared: members', 15_000);
+    expect(tab.pageLoads).toBe(2);
+  });
+
+  test.each([
+    ['another frame reloaded after this one started to load', 1_000],
+    ['the clock was set back', 3_600_000],
+  ])('does not lose an attempt when %s', async (_name, aheadMs) => {
+    const tab = await visit();
+    await tab.waitForText(PAGE, 'cleared: members');
+    tab.window.sessionStorage.setItem('mochi-protection-reloaded-at', String(Date.now() + aheadMs));
+    tab.window.sessionStorage.setItem('mochi-protection-attempts', String(MAX_ATTEMPTS - 1));
+    tab.forgetCookies();
+    await tab.open(`${base}/members`);
+    await tab.waitForText(PAGE, 'cleared: members');
+    expect(tab.window.sessionStorage.getItem('mochi-protection-attempts')).toBeNull();
   });
 
   test('getting in forgives the failed attempts before it', async () => {
