@@ -100,6 +100,7 @@ import {
   CRON_JITTER_MS,
 } from './queue';
 import { pinGlobal } from './utils/globalState';
+import { canonicalizeCwd } from './utils/canonicalCwd';
 import { excludedFeatureError } from './utils/excludedFeature';
 import { isValidStorage } from './migrations/storage';
 import { runStartupMigrations } from './migrations/startup';
@@ -435,6 +436,7 @@ export class Mochi {
     };
   }
 
+  /** Start the app's server. On Windows it first moves `process.cwd()` to the real path of the directory it starts in. */
   static async serve(options: MochiServeOptions): Promise<Server<undefined>> {
     // Reject before initMochiConfig pins the process singleton, so a bad `bun` passthrough fails fast without wedging it.
     if (options.bun && typeof options.bun === 'object') {
@@ -542,6 +544,9 @@ export class Mochi {
     if (standalone && development) {
       throw new Error('Mochi.serve(): development mode compiles components on the fly, and a compiled binary has no Svelte compiler. Run the app with `bun` for development.');
     }
+    // After validation, so a rejected call leaves the cwd alone: `bun src/index.ts` from `c:\github\…` never passes
+    // through the CLI. Paths the app resolved before this are rebased onto the real path where Mochi keys on them.
+    canonicalizeCwd();
     // Published before initExtensions so an extension's `mochi:init` hook reads the resolved mode rather than the env
     // seed, and before setLogLevel so a configured `logger.level` can't swallow the env-mismatch warning.
     setDevelopment(development, { warnOnEnvMismatch: true });
@@ -1080,7 +1085,7 @@ export class Mochi {
           }
           const html = renderShell(result, {
             debugInfo: result.debugBarData ? { ...result.debugBarData, liveReloadEnabled, ...serverDebugInfo } : undefined,
-            pageEntry: liveReloadEnabled ? path.resolve(componentPath) : undefined,
+            pageEntry: liveReloadEnabled ? sourcePath(componentPath) : undefined,
           });
           const response = new Response(html, {
             status: statusOverride,

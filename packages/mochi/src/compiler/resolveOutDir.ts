@@ -1,5 +1,6 @@
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
+import { onRealCwd } from '../utils/canonicalCwd';
 
 /**
  * Absolute, symlink-free spelling of a build out-dir. Bun's resolver canonicalises symlinks and caches what it finds
@@ -8,7 +9,7 @@ import path from 'node:path';
  * The out-dir need not exist yet: the deepest existing ancestor is canonicalised and the rest appended.
  */
 export function resolveOutDir(outDir: string): string {
-  const abs = path.resolve(outDir);
+  const abs = onRealCwd(path.resolve(outDir));
   const missing: string[] = [];
   let existing = abs;
   for (;;) {

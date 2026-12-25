@@ -36,6 +36,7 @@ One block per version: every breaking change, who it affects, and what to do abo
 - `Mochi.serve()` without a `development` option now starts in production unless `NODE_ENV=development` is set; it used to default to development. Set `NODE_ENV=development` in your dev script, or pass `development: true`.
 - An app that relied on the old default now runs in production wherever `NODE_ENV` is not `development`, including under `bun test`, which sets `NODE_ENV=test`. There, form POSTs get 403 until `proxy.origin` or `proxy.hostHeader` is set. Set `proxy.origin` before deploying, and pass `development: true` in tests that rely on development behaviour.
 - A prebuilt manifest from an earlier release is rejected. Re-run the build before deploying.
+- On Windows, `Mochi.serve()` and `build()` move `process.cwd()` to the real path of the directory they start in. An app started from a `subst` drive or through a junction now resolves `..` and drive-rooted paths (`/data/app.db`) from that real path. Keep such paths inside the project, or start the app from its real path.
 - Mochi refuses to start when `MOCHI_KEY` decodes to no bytes or only zero bytes (`MOCHI_KEY=""` passed through `docker --env-file`, a placeholder like `x`), or when a `serverIsland:secretKey` filter returns such a Buffer. Generate a key with `bunx mochi-framework generate-key`.
 
 ## Errors

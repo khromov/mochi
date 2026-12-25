@@ -48,16 +48,16 @@ $env:PORT = 3000; .\.mochi\server.exe
 
 Windows Firewall asks about every new executable that listens on all interfaces; set `hostname: '127.0.0.1'` in `Mochi.serve()` for a local-only server that doesn't ask. The minimal template's server reads `HOST` and, when it is set, listens only on that address, e.g. `HOST=127.0.0.1`. Write `Worker` paths with forward slashes, since `--aot` can't follow `.\src\worker.ts` and warns that it may be missing. `appPath()` keys match case-sensitively on Linux and macOS; a Windows binary also finds a mis-cased key, and warns with the right casing.
 
-| Flag                   | Default         | Description                                                                                                |
-| ---------------------- | --------------- | ---------------------------------------------------------------------------------------------------------- |
-| `--outfile <path>`     | `.mochi/server` | Where to write the executable; `.exe` is added for Windows targets.                                        |
-| `--target <target>`    | this machine    | Cross-compile, e.g. `bun-linux-arm64`.                                                                     |
-| `--aot`                | off             | Compile to machine code with Bun's experimental ahead-of-time compiler. Builds for the host platform only. |
-| `--no-bytecode`        | bytecode on     | Embed JavaScript instead of bytecode.                                                                      |
-| `--no-trim`            | trim on         | Keep the Bun APIs the app never calls.                                                                     |
-| `--no-sourcemap`       | source map on   | Leave out the source map, which carries your source code.                                                  |
-| `--asset <path>`       | —               | Embed another project file or directory; repeatable.                                                       |
-| `--exclude <features>` | —               | Leave `queues` (and cron) or `email` out of the binary.                                                    |
+| Flag                   | Default         | Description                                                                                                             |
+| ---------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `--outfile <path>`     | `.mochi/server` | Where to write the executable; `.exe` is added for Windows targets unless the name already ends in `.exe`, in any case. |
+| `--target <target>`    | this machine    | Cross-compile, e.g. `bun-linux-arm64`.                                                                                  |
+| `--aot`                | off             | Compile to machine code with Bun's experimental ahead-of-time compiler. Builds for the host platform only.              |
+| `--no-bytecode`        | bytecode on     | Embed JavaScript instead of bytecode.                                                                                   |
+| `--no-trim`            | trim on         | Keep the Bun APIs the app never calls.                                                                                  |
+| `--no-sourcemap`       | source map on   | Leave out the source map, which carries your source code.                                                               |
+| `--asset <path>`       | —               | Embed another project file or directory; repeatable.                                                                    |
+| `--exclude <features>` | —               | Leave `queues` (and cron) or `email` out of the binary.                                                                 |
 
 `--exclude` drops bun-boss, or nodemailer and the CSS inliner, for a smaller binary. The build refuses to exclude a feature the entry configures, and `Mochi.email()` or `queue.add()` throw naming the flag.
 
