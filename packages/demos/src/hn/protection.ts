@@ -7,6 +7,3 @@ export function isHnRequest({ kind, path }: { kind: string; path: string }): boo
   }
   return path === '/hn' || path.startsWith('/hn/');
 }
-
-/** Spread into `Mochi.serve()`, because a literal `protection` key fails to type-check in a scaffold pinned to a release that predates it. */
-export const hnProtection = { protection: { enabled: true, protect: isHnRequest } };

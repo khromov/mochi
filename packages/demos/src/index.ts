@@ -1,7 +1,7 @@
 import { Mochi, silenceInternalRoutes } from 'mochi-framework';
 import type { Handle } from 'mochi-framework';
 import { routes as adminRoutes } from './admin/routes';
-import { hnProtection } from './hn/protection';
+import { isHnRequest } from './hn/protection';
 import { routes as hnRoutes } from './hn/routes';
 import { routes as todoRoutes } from './todo/routes';
 
@@ -27,7 +27,8 @@ await Mochi.serve({
   warmup: true,
   proxy: { origin: process.env.MOCHI_ORIGIN || `http://localhost:${PORT}` },
   handle: immutableAssets,
-  ...hnProtection,
+  // No public file belongs to the HN demo, and gating files would cost them their 304 responses.
+  protection: { enabled: true, protect: isHnRequest, protectFiles: false },
   filters: {
     'consoleLogger:line': (line, ctx) => (ctx.path.startsWith('/health') ? null : silenceInternalRoutes(line, ctx)),
   },

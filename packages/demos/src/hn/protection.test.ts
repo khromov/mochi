@@ -1,12 +1,9 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import type { Server } from 'bun';
 import * as mochi from 'mochi-framework';
-import { routes as adminRoutes } from '../admin/routes.ts';
-import { routes as todoRoutes } from '../todo/routes.ts';
-import { hnProtection, isHnRequest } from './protection.ts';
-import { routes as hnRoutes } from './routes.ts';
+import { isHnRequest } from './protection.ts';
 
 describe('isHnRequest', () => {
   test.each([
@@ -67,23 +64,22 @@ describe.skipIf(!('PROTECTION_CLEARANCE_COOKIE' in mochi))('served routes', () =
       { preconnect: realFetch.preconnect },
     );
 
+    // Serving the options `index.ts` really passes makes these tests fail when its `protection` entry goes missing.
+    const serve = spyOn(mochi.Mochi, 'serve').mockResolvedValue({} as Server<undefined>);
+    await import('../index.ts');
+    const options = serve.mock.calls[0]![0];
+    serve.mockRestore();
+
     outDir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-protection-'));
     server = await mochi.Mochi.serve({
+      ...options,
       port: 0,
       development: false,
       logger: { enabled: false },
       outDir,
-      trailingSlash: 'always',
+      warmup: false,
       proxy: { hostHeader: 'host' },
       captcha: { bits: 8 },
-      ...hnProtection,
-      routes: {
-        '/': mochi.Mochi.page('./src/Landing.svelte'),
-        '/health': mochi.Mochi.api(() => Response.json({ status: 'ok' })),
-        ...adminRoutes,
-        ...hnRoutes,
-        ...todoRoutes,
-      },
     });
     base = `http://localhost:${server.port}`;
   }, 60_000);
@@ -141,6 +137,12 @@ describe.skipIf(!('PROTECTION_CLEARANCE_COOKIE' in mochi))('served routes', () =
     const res = await fetch(base + route);
     expect(res.status).toBe(200);
     expect(await res.text()).not.toContain(INTERSTITIAL);
+  });
+
+  test('public files keep their validators', async () => {
+    const res = await fetch(`${base}/robots.txt`);
+    expect(res.status).toBe(200);
+    expect(res.headers.has('Last-Modified')).toBe(true);
   });
 
   test("the admin demo's server island stays open", async () => {
