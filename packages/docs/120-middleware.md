@@ -16,7 +16,7 @@ Middleware uses `Handle` functions registered through `Mochi.serve({ handle })`.
 
 ### `Handle`
 
-A `Handle` is `async ({ event, resolve }) => Response`. `event` carries `{ request, url, server, locals, kind }`. `resolve(event)` invokes the next middleware or the final route handler and returns its `Response`.
+A `Handle` is `async ({ event, resolve }) => Response`. `event` carries `{ request, url, route, server, locals, kind }`. `resolve(event)` invokes the next middleware or the final route handler and returns its `Response`.
 
 ```ts
 // file: src/handle.ts
@@ -49,6 +49,59 @@ export const attachUser: Handle = async ({ event, resolve }) => {
   return resolve(event);
 };
 ```
+
+### `event.route`
+
+<VersionNote since="0.10.0" message="event.route is new in 0.10.0." />
+
+`event.route` is the pattern of the route that runs, exactly as you declared it in `routes`, such as `'/user/:id'`. It is the same for `/about` and `/about/`. Decide access on it:
+
+```ts
+// file: src/handle.ts
+import type { Handle } from 'mochi-framework';
+
+export const adminOnly: Handle = async ({ event, resolve }) => {
+  if (event.route?.startsWith('/admin') && !(await isAdmin(event.request))) {
+    return new Response('Forbidden', { status: 403 });
+  }
+  return resolve(event);
+};
+```
+
+<Callout type="danger">
+
+**Do not use `event.url.pathname` to decide access to `:param` and `*` routes.** Bun matches a route on the path as the client sent it, and `event.url` holds the path after URL normalization. For a client that sends a path that is not normalized, the pathname can name a different route than the one that runs. `event.route` always names the one that runs.
+
+</Callout>
+
+| Request                                                | `event.route`                                               |
+| ------------------------------------------------------ | ----------------------------------------------------------- |
+| One of your routes                                     | The pattern you declared                                    |
+| Server island                                          | `'/_mochi/island/:componentName'`, under your `assetPrefix` |
+| Client asset, `fetch` fallback, 404 (no route matched) | `null`                                                      |
+
+For page and API routes, read the matched params from `getRequestContext().params` instead of parsing the pathname. The other kinds have no params in middleware, and assets, the fallback and 404s have no request context, so check `event.route` first:
+
+```ts
+if (event.route === '/user/:id' && getRequestContext().params.id !== event.locals.userId) {
+  return new Response('Forbidden', { status: 403 });
+}
+```
+
+#### When the pattern is not enough
+
+In a `*` route the pattern names the area, not the resource, and Bun gives the rest of the path no param. Decide per resource inside the handler, on the same value that selects the resource, and refuse a pathname outside the route's prefix:
+
+```ts
+'/files/*': Mochi.api(async ({ url, request }) => {
+  if (!url.pathname.startsWith('/files/')) error(404);
+  const key = url.pathname.slice('/files/'.length);
+  if (!(await canRead(request, key))) error(403);
+  return new Response(await storage.get(key));
+}),
+```
+
+In the `fetch` fallback `event.route` is `null`, so treat `null` as protected unless everything your `fetch` serves is public. To decide per resource, check `event.url.pathname` there, because it is the path your `fetch` reads from `request.url`. That path can also be one of your route paths, which matters when `fetch` forwards requests to another server.
 
 ### `event.kind`
 

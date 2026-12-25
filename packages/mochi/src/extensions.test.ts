@@ -608,6 +608,7 @@ describe('new extension points', () => {
     const result = applyFilter('csrf:check', blocking, {
       request: new Request('http://localhost/submit', { method: 'POST' }),
       url: new URL('http://localhost/submit'),
+      route: '/submit',
     });
     expect(result).toBeNull();
   });
@@ -621,6 +622,7 @@ describe('new extension points', () => {
     const result = applyFilter('csrf:check', null, {
       request: new Request('http://localhost/submit', { method: 'POST' }),
       url: new URL('http://localhost/submit'),
+      route: '/submit',
     });
     expect(result?.status).toBe(418);
   });
@@ -635,6 +637,7 @@ describe('new extension points', () => {
     const result = applyFilter('csrf:check', blocking, {
       request: new Request('http://localhost/submit', { method: 'POST' }),
       url: new URL('http://localhost/submit'),
+      route: '/submit',
     });
     expect(result).toBe(blocking);
   });
@@ -809,18 +812,20 @@ describe('new extension points', () => {
     const redirect = new Response(null, { status: 308, headers: { Location: '/mcp/' } });
     initExtensions({
       filters: {
-        'trailingSlash:redirect': (computed, { url }) => (url.pathname === '/mcp' ? null : computed),
+        'trailingSlash:redirect': (computed, { route }) => (route === '/mcp' ? null : computed),
       },
     });
     const exempt = applyFilter('trailingSlash:redirect', redirect, {
       request: new Request('http://localhost/mcp'),
       url: new URL('http://localhost/mcp'),
+      route: '/mcp',
       policy: 'always',
     });
     expect(exempt).toBeNull();
     const other = applyFilter('trailingSlash:redirect', redirect, {
       request: new Request('http://localhost/docs'),
       url: new URL('http://localhost/docs'),
+      route: '/docs',
       policy: 'always',
     });
     expect(other).toBe(redirect);
@@ -832,6 +837,7 @@ describe('new extension points', () => {
     const result = applyFilter('trailingSlash:redirect', redirect, {
       request: new Request('http://localhost/foo'),
       url: new URL('http://localhost/foo'),
+      route: '/foo',
       policy: 'always',
     });
     expect(result).toBe(redirect);
@@ -863,6 +869,7 @@ describe('new extension points', () => {
       requestId: 'rid-route-matched',
       request: new Request(url),
       url,
+      route: '/users/:id',
       params: { id: '42' },
       locals: {},
       isWarmup: false,

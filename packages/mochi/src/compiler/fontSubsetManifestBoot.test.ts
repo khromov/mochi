@@ -42,7 +42,7 @@ describe('font subsetting — production boot from a manifest', () => {
         `import { MochiCookieJar } from ${JSON.stringify(path.join(import.meta.dir, '..', 'runtime', 'cookies.ts'))};`,
         `const [manifestPath, pagePath] = process.argv.slice(2);`,
         `const registry = await ComponentRegistry.fromManifest(manifestPath, false);`,
-        `const ctx = { requestId: 'boot', request: new Request('http://localhost/'), url: new URL('http://localhost/'), params: {}, locals: {}, isWarmup: false, cookies: new MochiCookieJar(null), islandProps: new Map(), getClientAddress: () => null };`,
+        `const ctx = { requestId: 'boot', request: new Request('http://localhost/'), url: new URL('http://localhost/'), route: null, params: {}, locals: {}, isWarmup: false, cookies: new MochiCookieJar(null), islandProps: new Map(), getClientAddress: () => null };`,
         `const result = await requestContext.run(ctx, () => registry.renderComponent(pagePath));`,
         `const loaded = Object.keys(require.cache).filter((key) => key.includes('subset-font') || key.includes('harfbuzzjs'));`,
         `const font = registry.getFontAsset(result.fontPreloadUrls[0] ?? '');`,

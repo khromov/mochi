@@ -2,8 +2,10 @@ export type MochiProtectionKind = 'page' | 'api' | 'ws' | 'sse' | 'island' | 'fi
 
 export interface MochiProtectionContext {
   kind: MochiProtectionKind;
-  /** `url.pathname` — the public path after proxy resolution. */
+  /** `url.pathname` — the public path after proxy resolution. It can name a different route than the one that runs, so decide on `route`. */
   path: string;
+  /** The route pattern that runs: as declared for your routes, the file's URL for a `publicDir` file, and `null` for `'fallback'`. */
+  route: string | null;
   url: URL;
   request: Request;
 }

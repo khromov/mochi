@@ -78,7 +78,7 @@ export async function resolvePublicFiles(opts: { publicDir: string; development:
  * and decorate its result — a gate that read the clearance cookie must add `Vary: Cookie` to the served file too, or a
  * shared cache would replay a cleared visitor's copy to unverified ones.
  */
-export type PublicRouteGuard = (req: Request, server: Server<undefined>, serve: () => Promise<Response>) => Promise<Response>;
+export type PublicRouteGuard = (req: Request, server: Server<undefined>, route: string, serve: () => Promise<Response>) => Promise<Response>;
 
 /**
  * Register public files as Bun routes under their encoded keys, skipping any URL a user route already claims. Shared by
@@ -104,7 +104,7 @@ export function registerPublicRoutes(
       const headers: Record<string, string> = { ...securityHeaders, 'Content-Type': Bun.file(urlPath).type, ...(etag ? { ETag: etag } : {}) };
       routes[routeKey] = guard
         ? async (req: Request, server: Server<undefined>): Promise<Response> =>
-            addSecurityHeaders(await guard(req, server, async () => embeddedFileResponse(req, file, headers)), securityHeaders)
+            addSecurityHeaders(await guard(req, server, routeKey, async () => embeddedFileResponse(req, file, headers)), securityHeaders)
         : (req: Request): Response => embeddedFileResponse(req, file, headers);
       continue;
     }
@@ -112,7 +112,7 @@ export function registerPublicRoutes(
     // unguarded one stays a static `BunFile`, which keeps Bun's Range and conditional-GET handling.
     routes[routeKey] = guard
       ? async (req: Request, server: Server<undefined>): Promise<Response> => {
-          const res = await guard(req, server, async () => {
+          const res = await guard(req, server, routeKey, async () => {
             const file = Bun.file(diskPath);
             if (!(await file.exists())) {
               return new Response('Not found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });

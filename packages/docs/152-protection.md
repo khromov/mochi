@@ -36,7 +36,7 @@ That alone protects **every** route — pages, APIs, WebSockets, SSE, and unmatc
 
 ### Choosing what to protect
 
-`protect()` is an optional callback that runs on every request; return `true` to protect a resource. It receives `{ kind, path, url, request }`, so branching on route kind or path prefix is one line:
+`protect()` is an optional callback that runs on every request; return `true` to protect a resource. It receives `{ kind, route, path, url, request }`, so branching on route kind or route pattern is one line:
 
 ```ts
 protection: {
@@ -47,6 +47,31 @@ protection: {
 ```
 
 `kind` is `'page' | 'api' | 'ws' | 'sse' | 'island' | 'file' | 'fallback'`. A `protect()` that throws counts as protected (fail closed).
+
+To protect a part of your app, check `route`, the pattern of the route that runs, such as `'/members/:id'`:
+
+```ts
+protection: {
+  enabled: true,
+  protect: ({ route }) => route === null || route.startsWith('/members'),
+},
+```
+
+`route` is the file's URL for a `publicDir` file and `null` for `fallback`, where no route matched.
+
+<Callout type="danger">
+
+**Do not use `path` or `url.pathname` to decide on `:param` and `*` routes.** They can name a different route than the one that runs. See [`event.route`](/docs/middleware/#eventroute), which also covers `*` routes and the fallback.
+
+</Callout>
+
+Every server island has the route `'/_mochi/island/:componentName'`. To tell islands apart, read the name from the params that Bun puts on the request:
+
+```ts
+import type { BunRequest } from 'bun';
+
+const { componentName } = (request as BunRequest<'/_mochi/island/:componentName'>).params; // 'MemberList_ab12cd34'
+```
 
 Never gated, regardless of `protect()`: framework client assets (the interstitial must load its own JS/CSS), the image and local-asset endpoints (their URLs are server-minted and signed), warmup self-requests, the verify endpoint itself, and unmatched 404s with no `fetch` fallback. `publicDir` static files **are** gated (as kind `file`) — set `protectFiles: false` to leave them open. A blocked POST never gets the interstitial — solving one ends in a reload, which would re-submit the form — so non-GET requests fail as JSON instead.
 
@@ -65,7 +90,7 @@ A browser calling a protected API from an already-cleared page carries the cooki
 ```ts
 protection: {
   enabled: true,
-  protect: ({ path }) => path.startsWith('/members'),
+  protect: ({ route }) => route === null || route.startsWith('/members'),
   bits: 19,                       // PoW difficulty; default 19
   maxAgeMs: 4 * 60 * 60 * 1000,   // clearance lifetime; default 4 hours
   maxAttempts: 5,                 // failed tries before the widget gives up; default 5

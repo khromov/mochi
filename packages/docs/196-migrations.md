@@ -46,6 +46,7 @@ One block per version: every breaking change, who it affects, and what to do abo
 ## Middleware and server islands
 
 - `handle` now runs on server-island fetches (`/_mochi/island/<key>`) with `event.kind === 'island'`, and a `transformPage` passed to `resolve()` now also receives each island's HTML fragment. Add an `'island'` case to any exhaustive switch over `event.kind`, check that path-based auth rules still let the islands on public pages through, and make `transformPage` handle a fragment without `<head>` or `<body>`.
+- A check on `event.url.pathname` in `handle`, or on `url.pathname` in the `csrf:check` filter, can look at a different route than the one that runs when that route has a `:param` or `*`. Upgrading does not fix such a check. Decide on the new `event.route` (`route` in the filter context) instead: `event.route?.startsWith('/admin')` replaces `event.url.pathname.startsWith('/admin')`. It holds the declared pattern, and `null` when no route matched. A test that builds a `MochiEvent` by hand needs a `route` to type-check.
 - A server-island fetch without its sealed `?props=` token now gets 403 instead of rendering with empty props. Request islands only through the URLs Mochi renders into the page.
 
 ## Forms

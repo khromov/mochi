@@ -22,6 +22,7 @@ function makeCtx(opts?: { dev?: boolean }): MochiRequestContext {
     requestId: 'test',
     request: new Request('http://localhost/'),
     url: new URL('http://localhost/'),
+    route: null,
     params: {},
     locals: {},
     isWarmup: false,

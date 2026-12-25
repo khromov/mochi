@@ -153,11 +153,12 @@ describe('protection gate', () => {
     });
   }
 
-  function input(kind: MochiProtectionKind, path: string, cookieHeader?: string): ProtectionGateInput {
+  function input(kind: MochiProtectionKind, path: string, cookieHeader?: string, route: string | null = null): ProtectionGateInput {
     const url = new URL(`http://localhost:3000${path}`);
     return {
       request: new Request(url),
       url,
+      route,
       kind,
       cookies: new MochiCookieJar(cookieHeader ?? null, {}),
       server: { requestIP: () => null } as unknown as Server<undefined>,
@@ -209,6 +210,7 @@ describe('protection gate', () => {
     const blocked = await gate({
       request: new Request(url, { method: 'POST' }),
       url,
+      route: '/members',
       kind: 'page',
       cookies: new MochiCookieJar(null, {}),
       server: { requestIP: () => null } as unknown as Server<undefined>,
@@ -243,11 +245,11 @@ describe('protection gate', () => {
     expect(blocked!.status).toBe(403);
   });
 
-  test('the verify endpoint is never gated, either slash variant', async () => {
+  test('the verify path is not exempt by itself, because the verify route skips the gate', async () => {
     installConfig();
     const { gate } = makeRuntime();
-    expect(await gate(input('api', '/_mochi/protection/verify'))).toBeUndefined();
-    expect(await gate(input('api', '/_mochi/protection/verify/'))).toBeUndefined();
+    expect((await gate(input('api', '/_mochi/protection/verify', undefined, '/api/:id')))!.status).toBe(403);
+    expect((await gate(input('fallback', '/_mochi/protection/verify/')))!.status).toBe(403);
   });
 
   test('without protect() every route is protected', async () => {
@@ -260,18 +262,18 @@ describe('protection gate', () => {
 
   test('protect() selects what is gated and receives the request context', async () => {
     installConfig();
-    const seen: Array<{ kind: string; path: string }> = [];
+    const seen: Array<{ kind: string; path: string; route: string | null }> = [];
     const { gate } = makeRuntime({
       protect: (ctx) => {
-        seen.push({ kind: ctx.kind, path: ctx.path });
+        seen.push({ kind: ctx.kind, path: ctx.path, route: ctx.route });
         return ctx.kind === 'api';
       },
     });
-    expect(await gate(input('page', '/members/'))).toBeUndefined();
-    expect(await gate(input('api', '/api/data'))).toBeDefined();
+    expect(await gate(input('page', '/members/', undefined, '/members'))).toBeUndefined();
+    expect(await gate(input('api', '/api/data', undefined, '/api/:name'))).toBeDefined();
     expect(seen).toEqual([
-      { kind: 'page', path: '/members/' },
-      { kind: 'api', path: '/api/data' },
+      { kind: 'page', path: '/members/', route: '/members' },
+      { kind: 'api', path: '/api/data', route: '/api/:name' },
     ]);
   });
 
@@ -302,8 +304,8 @@ describe('protection gate', () => {
 
   test('a blockedMessage callback receives the request context', async () => {
     installConfig();
-    const { gate } = makeRuntime({ blockedMessage: (ctx) => `${ctx.kind}:${ctx.path}` });
-    expect(await (await gate(input('api', '/api/x')))!.json()).toMatchObject({ error: 'api:/api/x' });
+    const { gate } = makeRuntime({ blockedMessage: (ctx) => `${ctx.kind}:${ctx.path}:${ctx.route}` });
+    expect(await (await gate(input('api', '/api/x', undefined, '/api/:name')))!.json()).toMatchObject({ error: 'api:/api/x:/api/:name' });
   });
 
   test('a throwing blockedMessage callback falls back to the default', async () => {

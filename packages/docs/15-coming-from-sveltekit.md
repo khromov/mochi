@@ -403,7 +403,7 @@ See [Error handling](/docs/error-handling/).
 
 ### Hooks (`handle`)
 
-SvelteKit's `hooks.server.ts` `handle` export becomes the `handle` option on `Mochi.serve()`. The shape matches: `async ({ event, resolve }) => Response`. `event` carries `{ request, url, server, locals, kind }`. Compose handles with `sequence(...)`. Unlike SvelteKit, `event` itself does not carry `cookies`, `params`, or `getClientAddress` — read those from `getRequestContext()` inside the handler.
+SvelteKit's `hooks.server.ts` `handle` export becomes the `handle` option on `Mochi.serve()`. The shape matches: `async ({ event, resolve }) => Response`. `event` carries `{ request, url, route, server, locals, kind }`, where [`event.route`](/docs/middleware/#eventroute) (since 0.10.0) is what SvelteKit calls `event.route.id`. Compose handles with `sequence(...)`. Unlike SvelteKit, `event` itself does not carry `cookies`, `params`, or `getClientAddress` — read those from `getRequestContext()` inside the handler.
 
 ```ts
 // file (SvelteKit): src/hooks.server.ts

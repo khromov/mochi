@@ -7,6 +7,7 @@ function makeEvent(req: Request, kind: MochiEventKind): MochiEvent {
   return {
     request: req,
     url: new URL(req.url),
+    route: null,
     server: {} as Server<undefined>,
     locals: {},
     kind,

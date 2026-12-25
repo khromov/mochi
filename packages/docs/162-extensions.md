@@ -117,14 +117,16 @@ Override the `Set<string>` of cross-origin sources allowed past the CSRF check. 
 
 #### `csrf:check`
 
-Override the CSRF decision for the current request. The filter receives the default decision — `null` to pass, a `Response` (usually 403) to block. Return the input to delegate, `null` to bypass, or a fresh `Response` to substitute. Sync.
+<VersionNote since="0.10.0" message="route in the filter context is new in 0.10.0." />
+
+Override the CSRF decision for the current request. The filter receives the default decision — `null` to pass, a `Response` (usually 403) to block. Return the input to delegate, `null` to bypass, or a fresh `Response` to substitute. The context carries `request`, `url` and `route`, the matched pattern or `null`. Decide on `route`, because `url.pathname` can name a [different route than the one that runs](/docs/middleware/#eventroute). Sync.
 
 ```ts
 await Mochi.serve({
   filters: {
-    'csrf:check': (decision, { url }) => {
+    'csrf:check': (decision, { route }) => {
       // Webhook endpoint with its own auth — bypass CSRF entirely.
-      if (url.pathname.startsWith('/webhooks/')) return null;
+      if (route?.startsWith('/webhooks/')) return null;
       return decision;
     },
   },
@@ -134,6 +136,8 @@ await Mochi.serve({
 
 #### `trailingSlash:redirect`
 
+<VersionNote since="0.10.0" message="route in the filter context is new in 0.10.0." />
+
 Override the `trailingSlash` policy for the current request. The filter receives the computed redirect (a 301/308 `Response` or `null`). Return the input to delegate, or `null` to skip the redirect. Sync. It runs only when a `Mochi.page()` route matches; every other route kind and unmatched paths are [exempt from `trailingSlash` outright](/docs/trailing-slash/) and never reach it.
 
 ```ts
@@ -141,7 +145,7 @@ await Mochi.serve({
   trailingSlash: 'always',
   filters: {
     // A page a third party embeds at the slashless URL — leave it where it is.
-    'trailingSlash:redirect': (redirect, { url }) => (url.pathname === '/embed' ? null : redirect),
+    'trailingSlash:redirect': (redirect, { route }) => (route === '/embed' ? null : redirect),
   },
   routes,
 });

@@ -49,6 +49,7 @@ export function createErrorResponder(deps: ErrorResponderDeps): {
       requestId: newRequestId(input.req),
       request: input.req,
       url: input.event.url,
+      route: input.event.route,
       params: {},
       locals: input.event.locals,
       isWarmup: false,

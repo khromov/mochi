@@ -14,6 +14,7 @@ import type { MochiProtectionContext, MochiProtectionKind, ResolvedProtectionOpt
 export interface ProtectionGateInput {
   request: Request;
   url: URL;
+  route: string | null;
   kind: MochiProtectionKind;
   cookies: MochiCookieJar;
   server: Server<undefined>;
@@ -90,6 +91,7 @@ export function createProtectionRuntime(deps: {
       requestId: newRequestId(input.request),
       request: input.request,
       url: input.url,
+      route: input.route,
       params: {},
       locals: {},
       isWarmup: false,
@@ -139,11 +141,7 @@ export function createProtectionRuntime(deps: {
     if (isWarmupRequest(input.request)) {
       return undefined;
     }
-    const path = input.url.pathname;
-    if (path === verifyPath || path === `${verifyPath}/`) {
-      return undefined;
-    }
-    const ctx: MochiProtectionContext = { kind: input.kind, path, url: input.url, request: input.request };
+    const ctx: MochiProtectionContext = { kind: input.kind, path: input.url.pathname, route: input.route, url: input.url, request: input.request };
     if (!isProtected(ctx)) {
       return undefined;
     }

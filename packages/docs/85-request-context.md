@@ -127,6 +127,12 @@ serverProps: async () => {
 };
 ```
 
+#### `route`
+
+<VersionNote since="0.10.0" message="route is new in 0.10.0." />
+
+`getRequestContext().route` is the pattern of the route that runs, such as `'/user/:id'`. It is the same value as [`event.route`](/docs/middleware/#eventroute) in middleware. Use it, and not `url.pathname`, to decide access in code that several routes share.
+
 ### `getCspNonce()`
 
 <VersionNote since="0.10.0" message="getCspNonce() ships in the next Mochi release (0.10.0)." />

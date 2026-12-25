@@ -64,7 +64,7 @@ import { Mochi, type Handle } from 'mochi-framework';
 
 const embeddable: Handle = async ({ event, resolve }) => {
   const response = await resolve(event);
-  if (event.url.pathname.startsWith('/embed/')) {
+  if (event.route?.startsWith('/embed/')) {
     response.headers.set('Content-Security-Policy', "frame-ancestors 'self' https://partner.example");
   }
   return response;
@@ -72,6 +72,26 @@ const embeddable: Handle = async ({ event, resolve }) => {
 
 await Mochi.serve({ securityHeaders: { frameOptions: 'DENY' }, handle: embeddable, routes });
 ```
+
+### Access checks
+
+<VersionNote since="0.10.0" message="event.route is new in 0.10.0. Earlier versions give middleware no matched route." />
+
+Decide access on the route that runs, not on the path in the URL. Bun matches `:param` and `*` routes on the path as the client sent it, and `event.url` holds the path after URL normalization, so a check on `event.url.pathname` can look at a different route than the one that runs. Never use it to decide access to `:param` and `*` routes. `event.route` is the matched pattern:
+
+```ts
+// file: src/handle.ts
+import type { Handle } from 'mochi-framework';
+
+export const membersOnly: Handle = async ({ event, resolve }) => {
+  if (event.route?.startsWith('/members') && !(await isMember(event.request))) {
+    return new Response('Forbidden', { status: 403 });
+  }
+  return resolve(event);
+};
+```
+
+[Protection Mode](/docs/protection/)'s `protect()` and the [`csrf:check`](/docs/extensions/#csrfcheck) filter receive the same `route`. In a `*` route or the `fetch` fallback the pattern does not identify the resource: see [When the pattern is not enough](/docs/middleware/#when-the-pattern-is-not-enough).
 
 ### Content-Security-Policy nonce
 

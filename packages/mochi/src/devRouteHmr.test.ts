@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import type { Server, Subprocess } from 'bun';
+import { rawRequest } from './__fixtures__/rawRequest';
 
 // A child process, not an in-process Mochi.serve(): the dev watcher reads its entry from `Bun.main`, so route HMR can
 // only be exercised by an app the test actually launches from its own entry file.
@@ -29,6 +30,12 @@ describe('route HMR during a dev session', () => {
     `  logger: { enabled: false },\n` +
     `  outDir: '.mochi-out',\n` +
     `  trailingSlash: 'always',\n` +
+    `  protection: { enabled: true, protect: ({ route }) => route !== null && route.startsWith('/gated/') },\n` +
+    `  handle: async ({ event, resolve }) => {\n` +
+    `    const response = await resolve(event);\n` +
+    `    response.headers.set('x-route', String(event.route));\n` +
+    `    return response;\n` +
+    `  },\n` +
     `  image: { blockPrivateNetworks: false, ${IMAGE_CONFIG} },\n` +
     `  routes: {\n` +
     `    '/': Mochi.page('./src/Page.svelte', { serverProps: () => ({ label: 'home' }) }),\n` +
@@ -158,6 +165,33 @@ describe('route HMR during a dev session', () => {
     ).toBe(200);
     // Only page routes mirror the alternate slash form.
     expect(await status('/ping/')).toBe(404);
+  }, 60_000);
+
+  test('event.route and protect() stay on the matched route when routes are added and retyped', async () => {
+    const port = Number(new URL(base).port);
+    const src = await Bun.file(entryFile).text();
+    const added = `    '/item/:id': Mochi.page('./src/Page.svelte'),\n    '/gated/:id': Mochi.api(() => new Response('SECRET')),\n`;
+    await Bun.write(entryFile, src.replace(ROUTES_MARKER, added + ROUTES_MARKER));
+    expect(
+      await waitFor(
+        () => status('/gated/x'),
+        (s) => s === 403,
+      ),
+    ).toBe(403);
+    for (const target of ['/item/x/', '/item/x\\..\\..\\ping/']) {
+      const res = await rawRequest(port, target);
+      expect({ target, status: res.status, route: res.headers.get('x-route') }).toEqual({ target, status: 200, route: '/item/:id' });
+    }
+    expect((await rawRequest(port, '/gated/x\\..\\..\\ping')).status).toBe(403);
+
+    await Bun.write(entryFile, (await Bun.file(entryFile).text()).replace(`Mochi.api(() => new Response('SECRET'))`, `Mochi.page('./src/Page.svelte')`));
+    expect(
+      await waitFor(
+        () => status('/gated/x/'),
+        (s) => s === 403,
+      ),
+    ).toBe(403);
+    expect((await rawRequest(port, '/gated/x\\..\\..\\ping/')).status).toBe(403);
   }, 60_000);
 
   test('editing an existing route handler swaps it in place', async () => {

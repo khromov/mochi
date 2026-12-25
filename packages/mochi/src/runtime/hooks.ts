@@ -18,6 +18,13 @@ export type MochiEventKind = 'page' | 'api' | 'island' | 'asset' | 'fallback' | 
 export interface MochiEvent {
   request: Request;
   url: URL;
+  /**
+   * The route pattern that runs for this request, exactly as declared (`'/user/:id'`) and the same for both trailing-slash
+   * forms, or `null` when no route matched: assets, the `fetch` fallback and 404s. Framework routes report their own
+   * pattern, such as `'/_mochi/island/:componentName'`. Decide access on this and not on `url.pathname`, which can name
+   * a different route than the one that runs.
+   */
+  readonly route: string | null;
   server: Server<undefined>;
   /** Arbitrary per-request data, for passing information between middleware layers. */
   locals: Record<string, unknown>;

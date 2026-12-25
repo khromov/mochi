@@ -18,6 +18,7 @@ describe('legacy-mode island sharing a module-level svelte/store with its child'
       requestId: 'test',
       request: new Request('http://localhost/'),
       url: new URL('http://localhost/'),
+      route: null,
       params: {},
       locals: {},
       isWarmup: false,

@@ -143,8 +143,9 @@ export interface MochiFilterContext {
   'csrf:formContentTypes': { options: MochiServeOptions };
   'csrf:protectedMethods': { options: MochiServeOptions };
   'csrf:trustedOrigins': { options: MochiServeOptions };
-  'csrf:check': { request: Request; url: URL };
-  'trailingSlash:redirect': { request: Request; url: URL; policy: TrailingSlashPolicy };
+  /** `route` is the matched route pattern, or `null` for a request that no route matched. Decide on it rather than on `url.pathname`. */
+  'csrf:check': { request: Request; url: URL; route: string | null };
+  'trailingSlash:redirect': { request: Request; url: URL; route: string; policy: TrailingSlashPolicy };
   'cookie:defaults': { options: MochiServeOptions };
   'security:headers': { options: MochiServeOptions };
   'html:shell': { options: MochiServeOptions; development: boolean };

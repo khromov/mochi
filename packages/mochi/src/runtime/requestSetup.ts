@@ -110,6 +110,7 @@ export function makeRequestContextBuilder(cfg: RequestSetupConfig): RequestConte
       const redirect = applyFilter('trailingSlash:redirect', trailingSlashRedirect(req.method, url, cfg.trailingSlashPolicy), {
         request: req,
         url,
+        route: opts.pattern,
         policy: cfg.trailingSlashPolicy,
       });
       if (redirect) {
@@ -119,7 +120,7 @@ export function makeRequestContextBuilder(cfg: RequestSetupConfig): RequestConte
     }
 
     if (policy.csrf) {
-      const csrfResponse = csrfCheck(req, url, cfg.csrf, cfg.proxy, cfg.development, cfg.formContentTypes, cfg.protectedMethods, cfg.trustedOrigins);
+      const csrfResponse = csrfCheck(req, url, cfg.csrf, cfg.proxy, cfg.development, cfg.formContentTypes, cfg.protectedMethods, cfg.trustedOrigins, opts.pattern);
       if (csrfResponse) {
         const finalResp = opts.csrfErrorTransform ? opts.csrfErrorTransform(csrfResponse) : csrfResponse;
         reportEarlyExit(finalResp.status);
@@ -130,7 +131,7 @@ export function makeRequestContextBuilder(cfg: RequestSetupConfig): RequestConte
     const cookies = new MochiCookieJar(req.headers.get('Cookie'), cfg.cookieDefaults);
 
     if (cfg.protection && !opts.skipProtection) {
-      const blocked = await cfg.protection({ request: req, url, kind: opts.kind, cookies, server });
+      const blocked = await cfg.protection({ request: req, url, route: opts.pattern, kind: opts.kind, cookies, server });
       if (blocked) {
         reportEarlyExit(blocked.status);
         return { earlyResponse: blocked };
@@ -141,6 +142,7 @@ export function makeRequestContextBuilder(cfg: RequestSetupConfig): RequestConte
       requestId,
       request: req,
       url,
+      route: opts.pattern,
       params: opts.paramsOverride ?? params,
       locals: {},
       isWarmup: isWarmupRequest(req),
