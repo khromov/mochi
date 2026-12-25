@@ -32,13 +32,27 @@ export const dependency: Handle = ({ event, resolve }) => {
 };
 export const combined: Handle = ({ event, resolve }) =>
   [event.route, event.url.pathname].some((p) => p?.startsWith('/closed')) ? new Response('closed', { status: 403 }) : resolve(event);
+// Only production's answer shows this bug: a handle behind it may answer with a plain Response.
+export const timing: Handle = ({ event, resolve }) =>
+  event.route?.startsWith('/crash') ? resolve(event).then((response) => response) : resolve(event);
+export const block: Handle = ({ event, resolve }) => (event.route?.startsWith('/crash') ? new Response('no', { status: 403 }) : resolve(event));
+class AppUrl extends URL {
+  override get pathname(): string {
+    return super.pathname.replace('/en/', '/');
+  }
+}
+export const localize: Handle = ({ event, resolve }) => {
+  if (event.route === '/en/:page') return resolve({ ...event, url: new AppUrl(event.url) });
+  if (event.route === '/like/:page') return resolve({ ...event, url: { pathname: '/like', href: event.url.href } as URL });
+  return resolve(event);
+};
 export const pathOnly: Handle = async ({ event, resolve }) => {
   if (event.url.pathname.startsWith('/blocked')) return new Response('blocked', { status: 403 }); // handle
   return resolve(event);
 };
 `;
 const ENTRY = `import { Mochi, noCache, sequence } from 'mochi-framework';
-import { combined, dependency, logAfter, pathOnly } from './handles';
+import { block, combined, dependency, localize, logAfter, pathOnly, timing } from './handles';
 
 const page = Mochi.page('./src/Page.svelte', { serverProps: (_req) => ({}), actions: { default: () => ({}) } });
 const server = await Mochi.serve({
@@ -46,7 +60,7 @@ const server = await Mochi.serve({
   outDir: '.mochi-out',
   logger: { level: 'info' },
   proxy: { hostHeader: 'host' },
-  handle: sequence(noCache, logAfter, sequence(dependency, combined), pathOnly),
+  handle: sequence(noCache, logAfter, sequence(dependency, combined), localize, pathOnly, timing, block),
   handleError: ({ event }) => void event.url.pathname,
   protection: {
     enabled: true,
@@ -57,6 +71,9 @@ const server = await Mochi.serve({
   routes: {
     '/': page,
     '/page/:id': page,
+    '/crash/:id': page,
+    '/en/:page': Mochi.api(({ url }) => new Response(url.pathname)),
+    '/like/:page': Mochi.api(({ url }) => new Response(url.pathname)),
     '/api/:id': Mochi.api(({ url, route }) => Response.json({ path: url.pathname, route, watched: Object.hasOwn(url, 'pathname') })),
   },
 });
@@ -77,6 +94,17 @@ class App {
     await Bun.write(path.join(this.dir, 'src', 'index.ts'), ENTRY);
     await Bun.write(this.handles, HANDLES);
     await Bun.write(path.join(this.dir, 'node_modules', 'some-router', 'index.js'), 'export const area = (url) => url.pathname.split("/")[1];\n');
+    await this.launch(mode);
+  }
+
+  async restart(): Promise<void> {
+    this.proc?.kill();
+    await this.proc?.exited;
+    this.output = '';
+    await this.launch('development');
+  }
+
+  private async launch(mode: 'development' | 'production'): Promise<void> {
     this.proc = Bun.spawn([process.execPath, 'src/index.ts'], { cwd: this.dir, env: { ...process.env, NODE_ENV: mode }, stdout: 'pipe', stderr: 'pipe' });
     for (const stream of [this.proc.stdout, this.proc.stderr]) {
       void (async () => {
@@ -91,7 +119,7 @@ class App {
 
   async waitFor(done: () => boolean): Promise<void> {
     for (const deadline = Date.now() + 60_000; !done(); await Bun.sleep(50)) {
-      if (Date.now() > deadline) {
+      if (Date.now() > deadline || this.proc?.exitCode != null) {
         throw new Error(`timed out:\n${this.output}`);
       }
     }
@@ -155,19 +183,32 @@ describe('a served app', () => {
     expect(development.locations().sort()).toEqual([`src/handles.ts:${lineOf(HANDLES, 'handle')}`, ...entry].sort());
   }, 60_000);
 
-  test('a hot reload checks an edited line again', async () => {
+  test('a bug that production has also shows in development', async () => {
+    for (const app of [development, production]) {
+      expect((await app.get('/crash/1')).status).toBe(500);
+      await app.waitFor(() => app.output.includes('resolve(event).then is not a function'));
+    }
+  }, 60_000);
+
+  test('a URL of the app keeps its own pathname in both modes', async () => {
+    for (const app of [development, production]) {
+      expect((await app.get('/en/x')).body).toBe('/x');
+      expect((await app.get('/like/x')).body).toBe('/like');
+    }
+  }, 60_000);
+
+  test('an ignore comment works after a restart, and a hot reload before that changes nothing', async () => {
+    const before = development.locations();
     const reloads = () => development.output.split(' HMR ').length;
-    const edit = async (source: string) => {
-      const before = reloads();
-      await Bun.write(development.handles, source);
-      await development.waitFor(() => reloads() > before);
-      const seen = development.locations().length;
-      await development.get('/api/1');
-      await development.get('/api/2');
-      return development.locations().slice(seen);
-    };
-    expect(await edit(HANDLES.replace('// handle', '// mochi-ignore-pathname: a test'))).toEqual([]);
-    expect(await edit(HANDLES)).toEqual([`src/handles.ts:${lineOf(HANDLES, 'handle')}`]);
+    const seen = reloads();
+    await Bun.write(development.handles, HANDLES.replace('// handle', '// mochi-ignore-pathname: a test'));
+    await development.waitFor(() => reloads() > seen);
+    await development.get('/api/1');
+    expect(development.locations()).toEqual(before);
+
+    await development.restart();
+    await development.get('/api/1');
+    expect(development.locations()).toEqual([`src/index.ts:${lineOf(ENTRY, 'protect')}`]);
   }, 60_000);
 
   test('production watches nothing', async () => {

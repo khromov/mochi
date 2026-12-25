@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { mkdtempSync, rmSync, utimesSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { inspect, isDeepStrictEqual } from 'node:util';
 import type { Server } from 'bun';
@@ -11,7 +11,6 @@ import { requestContext, type MochiRequestContext } from '../runtime/requestCont
 import { relForDisplay } from '../utils';
 import { watchHandle, watchProtection } from './pathnameWarning';
 
-const BEFORE_BOOT = new Date('2020-01-01T00:00:00Z');
 const HREF = 'http://user:pw@localhost:3333/user/1?q=1#top';
 
 let dir: string;
@@ -44,15 +43,10 @@ const inContext = <T>(seen: MochiEvent, run: (seen: MochiEvent) => T): T =>
   requestContext.run({ request: seen.request, url: seen.url, route: seen.route, params: seen.params, locals: seen.locals } as unknown as MochiRequestContext, () => run(seen));
 const ok = async (): Promise<Response> => new Response('ok');
 
-async function save(file: string, source: string, modified = BEFORE_BOOT): Promise<void> {
-  await Bun.write(file, source);
-  utimesSync(file, modified, modified);
-}
-
 /** Imports `source` as an app module, with the location of the line marked `HERE`. */
 async function app<T = { handle: Handle }>(source: string, name = `app-${files++}.ts`): Promise<T & { file: string; here: string }> {
   const file = path.join(dir, name);
-  await save(file, source);
+  await Bun.write(file, source);
   const line = source.split('\n').findIndex((text) => text.includes('HERE')) + 1;
   return { ...((await import(file)) as T), file, here: `${relForDisplay(file)}:${line}` };
 }
@@ -72,7 +66,10 @@ describe('what counts as a read in middleware', () => {
 
   test.each([
     ['destructuring', ['  const { pathname } = event.url; // HERE', '  return pathname ? resolve(event) : null;']],
-    ['destructuring over several lines', ['  const {', '    search,', '    pathname, // HERE', '  } = event.url;', '  return pathname + search ? resolve(event) : null;']],
+    [
+      'destructuring over several lines, on its last one',
+      ['  const {', '    search,', '    pathname,', '  } = event.url; // HERE', '  return pathname + search ? resolve(event) : null;'],
+    ],
     [
       'a condition over several lines',
       ['  if (', "    event.kind === 'page' &&", "    event.url.pathname.startsWith('/admin') // HERE", '  ) {', '    return null;', '  }', '  return resolve(event);'],
@@ -156,8 +153,7 @@ describe('a call that reads the route as well', () => {
     ['a destructured route', ['  const { url, route } = event;', '  if ([route, url.pathname].some((p) => p?.startsWith("/admin"))) ' + block]],
     ['a separate statement', ['  const { pathname } = event.url;', '  const { route } = event;', '  if (pathname.startsWith("/admin") || route?.startsWith("/admin")) ' + block]],
     ['the request context', ['  const { route, url } = getRequestContext();', '  if ([route, url.pathname].some((p) => p?.startsWith("/admin"))) ' + block]],
-    ['an || that stops at the pathname', ['  if (event.url.pathname.startsWith("/user") || event.route?.startsWith("/user")) ' + block]],
-    ['the same || over several lines', ['  const inside =', '    event.url.pathname.startsWith("/user") ||', '    event.route?.startsWith("/user");', '  if (inside) ' + block]],
+    ['an || that starts with the route', ['  if (event.route?.startsWith("/admin") || event.url.pathname.startsWith("/user")) ' + block]],
     ['a route that is only logged', ['  event.locals.log = event.route;', '  if (event.url.pathname.startsWith("/admin")) ' + block]],
   ])('is silent for %s', async (_name, body) => {
     const { handle } = await app(`import { getRequestContext } from 'mochi-framework';\n${handleSource(...body, '  return resolve(event);')}`);
@@ -243,6 +239,7 @@ describe('a call that reads the route as well', () => {
         '  return response;',
       ],
     ],
+    ['an || that stops at the pathname', ['  if (event.url.pathname.startsWith("/user") || event.route?.startsWith("/user")) ' + block + ' // HERE']],
     ['the params, which do not say which route runs', ['  if (event.params.id !== "2" && event.url.pathname.startsWith("/admin")) ' + block + ' // HERE']],
     ['the kind', ['  if (event.kind === "page" && event.url.pathname.startsWith("/admin")) ' + block + ' // HERE']],
     ['a handle that throws', ['  if (event.url.pathname.startsWith("/user")) throw new Error("no"); // HERE']],
@@ -254,15 +251,15 @@ describe('a call that reads the route as well', () => {
 
   test('does not silence another handle in the same sequence()', async () => {
     const reads = await app(handleSource('  if ([event.route, event.url.pathname].includes("/admin")) return null;', '  return resolve(event);'));
-    const misses = await app(handleSource('  if (event.url.pathname === "/admin") return null; // HERE', '  return resolve(event);'));
-    for (const handles of [
-      [reads.handle, misses.handle],
-      [misses.handle, reads.handle],
-      [reads.handle, misses.handle, reads.handle],
+    const source = handleSource('  if (event.url.pathname === "/admin") return null; // HERE', '  return resolve(event);');
+    for (const order of [
+      ['reads', 'misses'],
+      ['misses', 'reads'],
+      ['reads', 'misses', 'reads'],
     ]) {
       warn.mockClear();
-      await save(misses.file, await Bun.file(misses.file).text(), new Date(BEFORE_BOOT.getTime() + files++ * 1000));
-      await watchHandle(sequence(...handles))({ event: event(), resolve: ok });
+      const misses = await app(source);
+      await watchHandle(sequence(...order.map((name) => (name === 'reads' ? reads : misses).handle)))({ event: event(), resolve: ok });
       expect(locations()).toEqual([misses.here]);
     }
   });
@@ -309,16 +306,13 @@ describe('when a handle has called resolve()', () => {
   test('an inner handle still warns while the outer one waits, and the outer one stays silent after it', async () => {
     const outer = await app(reader('const response = await resolve(event); event.locals.path = event.url.pathname; return response;'));
     // The inner handle blocks the request, so the final resolve() never runs.
-    const inner = await app(reader("await Bun.sleep(1); return event.url.pathname ? new Response('blocked') : resolve(event); // HERE"));
-    for (const [nested, name] of [
-      [sequence(outer.handle, inner.handle), 'flat'],
-      [sequence(outer.handle, sequence(sequence(noCache, inner.handle), noCache)), 'nested'],
-    ] as const) {
+    const source = reader("await Bun.sleep(1); return event.url.pathname ? new Response('blocked') : resolve(event); // HERE");
+    for (const nest of [(inner: Handle) => sequence(outer.handle, inner), (inner: Handle) => sequence(outer.handle, sequence(sequence(noCache, inner), noCache))]) {
       warn.mockClear();
-      await save(inner.file, await Bun.file(inner.file).text(), new Date(BEFORE_BOOT.getTime() + files++ * 1000));
-      const response = await watchHandle(nested)({ event: event(), resolve: ok });
-      expect(await response.text(), name).toBe('blocked');
-      expect(locations(), name).toEqual([inner.here]);
+      const inner = await app(source);
+      const response = await watchHandle(nest(inner.handle))({ event: event(), resolve: ok });
+      expect(await response.text()).toBe('blocked');
+      expect(locations()).toEqual([inner.here]);
     }
   });
 
@@ -349,9 +343,28 @@ describe('when a handle has called resolve()', () => {
     expect(order).toEqual(plainOrder);
   });
 
-  test('an error from a handle reaches the caller', async () => {
-    const { handle } = await app(reader("throw new Error('from the app');"));
-    expect(async () => watchHandle(handle)({ event: event(), resolve: ok })).toThrow('from the app');
+  test('the caller gets exactly what the handle returned or threw', async () => {
+    const plain = new Response('plain');
+    const call = (handle: Handle, resolve: () => unknown = ok) => watchHandle(handle)({ event: event(), resolve: resolve as () => Promise<Response> }) as unknown;
+    expect(call(() => plain)).toBe(plain);
+    expect(
+      call(
+        ({ event: seen, resolve }) => resolve(seen),
+        () => plain,
+      ),
+    ).toBe(plain);
+    expect(call(() => undefined as unknown as Response)).toBeUndefined();
+    const pending = call(async () => plain);
+    expect(pending).toBeInstanceOf(Promise);
+    expect(await pending).toBe(plain);
+    const error = new Error('from the app');
+    const failing: Handle = () => {
+      throw error;
+    };
+    expect(() => call(failing)).toThrow(error);
+    const rejected = call(async () => failing({} as never));
+    expect(rejected).toBeInstanceOf(Promise);
+    expect(await (rejected as Promise<Response>).catch((err: unknown) => err)).toBe(error);
   });
 });
 
@@ -363,6 +376,9 @@ describe('the ignore comment', () => {
     ['a line comment above', ['  // mochi-ignore-pathname: only logged', `  ${read}`]],
     ['a block comment above', ['  /* mochi-ignore-pathname: only logged */', `  ${read}`]],
     ['no reason', ['  // mochi-ignore-pathname', `  ${read}`]],
+    ['a reason that takes two comment lines', ['  // mochi-ignore-pathname: only logged, and the log', '  // is not public', `  ${read}`]],
+    ['a block comment over two lines', ['  /* mochi-ignore-pathname: only logged, and the log', '     is not public */', `  ${read}`]],
+    ['a doc comment with other comments around it', ['  // Before.', '  /**', '   * mochi-ignore-pathname: only logged', '   */', '  // After.', `  ${read}`]],
   ])('%s silences the read', async (_name, body) => {
     const { handle } = await app(handleSource(...body, '  return resolve(event);'));
     await watchHandle(handle)({ event: event(), resolve: ok });
@@ -373,7 +389,10 @@ describe('the ignore comment', () => {
     ['two lines above', ['  // mochi-ignore-pathname: too far', '', `  ${read} // HERE`]],
     ['at the end of the line above, which is that line’s own', [`  ${read} // mochi-ignore-pathname: only logged`, `  ${read} // HERE`]],
     ['outside a comment', [`  event.locals.note = 'mochi-ignore-pathname'; ${read} // HERE`]],
-    ['with another name', [`  ${read} // HERE mochi-ignore-pathnames`]],
+    ['in a URL', [`  event.locals.note = 'https://x.com/mochi-ignore-pathname'; ${read} // HERE`]],
+    ['at the end of a line of code above', ['  event.locals.note = 1; /* mochi-ignore-pathname: not a line of its own */', `  ${read} // HERE`]],
+    ['above other code', ['  // mochi-ignore-pathname: not for the read', '  event.locals.note = 1;', `  ${read} // HERE`]],
+    ['with another name', [`  /* HERE */ ${read} // mochi-ignore-pathnames`]],
   ])('it does not count %s', async (_name, body) => {
     const { handle, here } = await app(handleSource(...body, '  return resolve(event);'));
     await watchHandle(handle)({ event: event(), resolve: ok });
@@ -381,35 +400,81 @@ describe('the ignore comment', () => {
   });
 });
 
-// The running copy of an edited handle keeps its old line numbers until a restart.
-describe('an edit during a session', () => {
-  const lines = ['  // mochi-ignore-pathname: only logged', '  event.locals.path = event.url.pathname;', '  return resolve(event);'];
-  const later = (n: number) => new Date(Date.now() + n * 1000);
+// These run `'/admin/*'` with a pathname outside `/admin/`, the request that such a check lets through.
+describe('unsafe checks, judged on what the code did and not on how it looks', () => {
+  const run = async (handle: Handle) => watchHandle(handle)({ event: event('/admin/*', new URL('http://localhost/open/x')), resolve: ok });
+  const inArea = "event.url.pathname.startsWith('/admin/')";
+  const block = "return new Response('no', { status: 403 });";
 
-  test('checks the line again, and an edit that fixes, silences or moves it does not warn', async () => {
-    const { handle, file } = await app(handleSource(...lines));
-    const watched = watchHandle(handle);
-    const run = async () => {
-      warn.mockClear();
-      await watched({ event: event(), resolve: ok });
-      return locations();
-    };
-    const here = `${relForDisplay(file)}:4`;
-    expect(await run()).toEqual([]);
-
-    await save(file, handleSource('  // no longer silenced', ...lines.slice(1)), later(1));
-    expect(await run()).toEqual([here]);
-    expect(await run()).toEqual([]);
-
-    await save(file, handleSource('  // no longer silenced', '  event.locals.path = event.route;', '  return resolve(event);'), later(2));
-    expect(await run()).toEqual([]);
-
-    await save(file, handleSource(...lines), later(3));
-    expect(await run()).toEqual([]);
-
-    await save(file, handleSource('  // no longer silenced', '  event.locals.added = true;', ...lines.slice(1)), later(4));
-    expect(await run()).toEqual([]);
+  test.each([
+    ['an exception for one route', [`  if (${inArea} && event.route !== '/admin/public') ${block} // HERE`, '  return resolve(event);']],
+    ['a comment after the check that names the route', [`  const inside = ${inArea} // HERE and not event.route`, `  if (inside) ${block}`, '  return resolve(event);']],
+    ['a comment inside the check', [`  if (${inArea} /* HERE event.route */) ${block}`, '  return resolve(event);']],
+    ['a string that names the route', [`  if (${inArea}) return new Response('event.route') // HERE`, '  return resolve(event);']],
+    ['a route of something else', ["  const cfg = { route: '/x' };", `  if (${inArea} && cfg.route) ${block} // HERE`, '  return resolve(event);']],
+    [
+      'no semicolons, and the route after resolve()',
+      [`  if (${inArea}) return null // HERE`, '  const response = await resolve(event)', '  event.locals.log = event.route', '  return response'],
+    ],
+  ])('%s', async (_name, body) => {
+    const { handle, here } = await app(handleSource(...body));
+    await run(handle);
+    expect(locations()).toEqual([here]);
   });
+
+  test('a URLPattern names the line of its test, whatever else in the file mentions the pathname', async () => {
+    const { handle, here } = await app(
+      [
+        "const admin = new URLPattern({ pathname: '/admin/*' });",
+        'export const theme = ({ event, resolve }: any) => {',
+        '  // mochi-ignore-pathname: only picks a theme',
+        "  event.locals.theme = event.url.pathname.startsWith('/blog/');",
+        '  return resolve(event);',
+        '};',
+        '// Compares the pathname.',
+        'export const handle = ({ event, resolve }: any) => {',
+        '  if (admin.test(event.url)) return null; // HERE',
+        '  return resolve(event);',
+        '};',
+      ].join('\n'),
+    );
+    await run(handle);
+    expect(locations()).toEqual([here]);
+  });
+
+  test('checking the route first is silent, inside and outside the area', async () => {
+    const { handle } = await app(handleSource(`  if (event.route?.startsWith('/admin/') || ${inArea}) ${block}`, '  return resolve(event);'));
+    await run(handle);
+    await watchHandle(handle)({ event: event('/:section/x', new URL('http://localhost/admin/x')), resolve: ok });
+    expect(warnings()).toEqual([]);
+  });
+
+  test('a destructured parameter takes its comment on the line that the warning names', async () => {
+    const source = (comment: string) =>
+      [
+        'export const handle = ({ event: { url: { pathname } }, event, resolve }: any) => {',
+        comment,
+        '  const allowed = !pathname.startsWith("/admin/"); // HERE',
+        '  return allowed ? resolve(event) : null;',
+        '};',
+      ].join('\n');
+    const { handle, here } = await app(source('  // no comment'));
+    await run(handle);
+    expect(locations()).toEqual([here]);
+    warn.mockClear();
+    await run((await app(source('  // mochi-ignore-pathname: a test'))).handle);
+    expect(warnings()).toEqual([]);
+  });
+});
+
+test('an edit changes nothing until a restart, because the running code is the old one', async () => {
+  const body = ['  // only logged', '  event.locals.path = event.url.pathname; // HERE', '  return resolve(event);'];
+  const { handle, file, here } = await app(handleSource(...body));
+  const watched = watchHandle(handle);
+  await watched({ event: event(), resolve: ok });
+  await Bun.write(file, handleSource('  event.locals.added = 1;', ...body));
+  await watched({ event: event(), resolve: ok });
+  expect(locations()).toEqual([here]);
 });
 
 describe('a request never breaks', () => {
@@ -423,7 +488,61 @@ describe('a request never breaks', () => {
     await watchHandle(handle)({ event: frozen, resolve: ok });
     expect(frozen.locals.path).toBe('/user/1');
     await watchHandle(handle)({ event: { ...event(), url: { pathname: '/custom' } as URL }, resolve: ok });
+    await watchHandle(({ resolve }) => resolve(undefined as unknown as MochiEvent))({ event: undefined as unknown as MochiEvent, resolve: ok });
     expect(warnings()).toEqual([]);
+  });
+
+  test('one failed read of the source does not silence the line for good', async () => {
+    const source = handleSource('  event.locals.path = event.url.pathname; // HERE', '  return resolve(event);');
+    const { handle, file, here } = await app(source);
+    rmSync(file);
+    await watchHandle(handle)({ event: event(), resolve: ok });
+    expect(warnings()).toEqual([]);
+    await Bun.write(file, source);
+    await watchHandle(handle)({ event: event(), resolve: ok });
+    expect(locations()).toEqual([here]);
+  });
+
+  test('a loop captures only its first reads', async () => {
+    const { handle } = await app(handleSource('  for (let i = 0; i < 1000; i++) event.locals.path = event.url.pathname; // HERE', '  return resolve(event);'));
+    const value = Error.stackTraceLimit;
+    let captures = 0;
+    // Each capture saves the limit once.
+    Object.defineProperty(Error, 'stackTraceLimit', { configurable: true, get: () => (captures++, value), set() {} });
+    await watchHandle(handle)({ event: event(), resolve: ok });
+    Object.defineProperty(Error, 'stackTraceLimit', { configurable: true, enumerable: true, writable: true, value });
+    expect(captures).toBe(20);
+  });
+
+  test('a URL class with its own pathname keeps it', async () => {
+    class AppUrl extends URL {
+      override get pathname(): string {
+        return super.pathname.replace(/^\/en(?=\/)/, '');
+      }
+    }
+    const { handle } = await app(handleSource('  event.locals.path = event.url.pathname;', '  return resolve(event);'));
+    let url: URL | undefined;
+    const localize: Handle = ({ event: seen, resolve }) => resolve({ ...seen, url: (url = new AppUrl(seen.url)) });
+    const seen = event('/en/:page', new URL('http://localhost/en/x'));
+    await watchHandle(sequence(localize, handle))({ event: seen, resolve: ok });
+    expect(seen.locals.path).toBe('/x');
+    expect(Object.hasOwn(url!, 'pathname')).toBe(false);
+  });
+
+  test('a frozen event, whose route cannot be watched, is not judged', async () => {
+    const { handle } = await app(handleSource('  if (event.route === "/admin" || event.url.pathname === "/admin") return null;', '  return resolve(event);'));
+    const freeze: Handle = ({ event: seen, resolve }) => resolve(Object.freeze({ ...seen }));
+    await watchHandle(sequence(freeze, handle))({ event: event(), resolve: ok });
+    await watchHandle(handle)({ event: Object.freeze(event()), resolve: ok });
+    expect(warnings()).toEqual([]);
+  });
+
+  test('a logger that throws does not reach the request', async () => {
+    const { handle } = await app(handleSource('  event.locals.path = event.url.pathname;', '  return resolve(event);'));
+    warn.mockImplementationOnce(() => {
+      throw new Error('from the logger');
+    });
+    expect((await watchHandle(handle)({ event: event(), resolve: ok })).status).toBe(200);
   });
 
   test('restores the error-stack settings', async () => {
@@ -454,6 +573,33 @@ describe('event still behaves like a plain object', () => {
     })({ event: seen, resolve: ok });
   });
 
+  test('an event that contains itself prints the same at every depth', async () => {
+    const circular = (): MochiEvent & { self?: unknown } => {
+      const made: MochiEvent & { self?: unknown } = event();
+      made.locals = { deep: { a: { b: { event: made } } } };
+      made.self = made;
+      return made;
+    };
+    const plain = circular();
+    const seen = circular();
+    await watchHandle(({ event: given, resolve }) => {
+      for (const depth of [undefined, 0, 1, 2, 3, 40, Infinity]) {
+        for (const [a, b] of [
+          [given, plain],
+          [{ in: { in: { in: given } } }, { in: { in: { in: plain } } }],
+          [
+            [given, given],
+            [plain, plain],
+          ],
+        ]) {
+          expect(Bun.inspect(a, { depth })).toBe(Bun.inspect(b, { depth }));
+          expect(inspect(a, { depth })).toBe(inspect(b, { depth }));
+        }
+      }
+      return resolve(given);
+    })({ event: seen, resolve: ok });
+  });
+
   test('printing the event does not count as reading the route', async () => {
     const { handle, here } = await app(handleSource('  Bun.inspect(event);', '  if (event.url.pathname === "/admin") return null; // HERE', '  return resolve(event);'));
     await watchHandle(handle)({ event: event(), resolve: ok });
@@ -475,6 +621,7 @@ describe('event.url still behaves like a URL', () => {
     ],
     ['searchParams', (url) => [url.searchParams.get('q'), (url.searchParams.set('q', '2'), url.href)]],
     ['writing the pathname', (url) => ((url.pathname = '/a b/../c'), [url.pathname, url.href])],
+    ['a prototype that the app sets later', (url) => (Object.setPrototypeOf(url, { pathname: '/from-the-app' }) as URL).pathname],
     ['writing href', (url) => ((url.href = 'https://other.test/z'), [url.pathname, url.host])],
     ['instanceof and the class tag', (url) => [url instanceof URL, Object.prototype.toString.call(url), Object.getPrototypeOf(url) === URL.prototype]],
     ['strings', (url) => [String(url), `${url}`, url.toString(), url.toJSON(), JSON.stringify({ url })]],
@@ -531,15 +678,16 @@ describe('protect() and blockedMessage()', () => {
     const { protect, blockedMessage } = watched(callbacks);
     expect(protect!(context())).toBe(false);
     expect(blockedMessage(context())).toBe('/user/1 1');
+    // Bun reports the parameter on the first statement of the body.
     const start = (line: number) => `${relForDisplay(file)}:${line} reads \`url.pathname\`, but never \`route\`, on the route '/user/:id'.`;
-    expect(warnings()).toEqual([expect.stringContaining(start(1)), expect.stringContaining(start(6))]);
-    expect(warnings()[0]).toContain('check `route` too');
+    expect(warnings()).toEqual([expect.stringContaining(start(2)), expect.stringContaining(start(6))]);
+    expect(warnings()[0]).toContain('check `route` first, then the pathname');
   });
 
   test('stays silent when the call reads the route', async () => {
     const both = watched(await app<Callbacks>('export const protect = ({ url, route }: any) => [url.pathname, route].some((p) => p?.startsWith("/user"));'));
     expect(both.protect!(context())).toBe(true);
-    const short = watched(await app<Callbacks>('export const protect = (ctx: any) => ctx.url.pathname.startsWith("/user") || ctx.route?.startsWith("/user");'));
+    const short = watched(await app<Callbacks>('export const protect = (ctx: any) => ctx.route?.startsWith("/admin") || ctx.url.pathname.startsWith("/user");'));
     expect(short.protect!(context())).toBe(true);
     expect(warnings()).toEqual([]);
   });
