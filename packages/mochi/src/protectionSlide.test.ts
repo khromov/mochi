@@ -137,7 +137,7 @@ describe("Mochi.serve({ protection: { mode: 'slide' } })", () => {
     });
 
     test.each(['light', 'dark'] as const)('the hint is readable on the empty and the filled track in %s mode', async (colorScheme) => {
-      const tab = await openInterstitial({ colorScheme });
+      const tab = await openInterstitial({ colorScheme, loadStylesheets: true });
       const style = (selector: string) => tab.window.getComputedStyle(tab.window.document.querySelector(selector)!);
       const hint = style(HINT).color;
       expect(contrast(hint, style('.track').backgroundColor)).toBeGreaterThanOrEqual(4.5);
