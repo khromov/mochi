@@ -19,8 +19,8 @@
     <code>HttpOnly</code> cookie, so every later request just passes.
   </p>
   <p>
-    <code>protect()</code> is an optional callback that picks what's gated; without it every route is protected. This site protects only this demo page and its API — the rest of the
-    site never sees the interstitial.
+    <code>protect()</code> is an optional callback that picks what's gated; without it every <code>Mochi.*</code> route is protected. This site protects only this demo page and its API
+    — the rest of the site never sees the interstitial.
   </p>
 
   <ApiProbe mochi:hydrate />
