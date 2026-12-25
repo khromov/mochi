@@ -17,7 +17,7 @@
       <span class="logo" aria-hidden="true">🍡</span><span>mochi</span>
     </span>
     <p class="message">{props.mode === 'slide' ? 'One quick check before the page loads.' : "Please wait, we're validating your browser..."}</p>
-    <div class="widget">
+    <div class="widget" class:slide={props.mode === 'slide'}>
       <MochiCaptchaAuto mochi:hydrate {...props} />
     </div>
   </main>
@@ -92,6 +92,10 @@
     width: min(320px, 100%);
   }
 
+  .slide {
+    --mochi-captcha-hint-text: var(--mochi-protection-ink-soft);
+  }
+
   @media (prefers-color-scheme: dark) {
     .wrap {
       --mochi-protection-bg: #1a1815;
@@ -111,6 +115,10 @@
       --mochi-captcha-error-bg: #2b1e1b;
       --mochi-captcha-error-border: #4a322c;
       --mochi-captcha-error-text: #e0a294;
+    }
+
+    .slide {
+      --mochi-captcha-hint-text: #b0aba1;
     }
   }
 </style>

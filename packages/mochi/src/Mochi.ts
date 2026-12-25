@@ -1949,7 +1949,7 @@ export class Mochi {
         const result = await verifyCaptcha(formData, { minAgeMs: protectionOptions.minAgeMs, minBits: protectionOptions.bits });
         let response: Response;
         if (result.ok) {
-          ctx.cookies.set(protectionOptions.cookieName, mintClearanceToken(protectionOptions.bits), {
+          ctx.cookies.set(protectionOptions.cookieName, mintClearanceToken(protectionOptions.bits, protectionOptions.mode), {
             httpOnly: true,
             sameSite: 'lax',
             path: '/',

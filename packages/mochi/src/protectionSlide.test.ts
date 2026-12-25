@@ -7,6 +7,8 @@ import { mintCaptcha, solveCaptcha, type MintedCaptcha } from './captcha/captcha
 import { CAPTCHA_AAD, PROTECTION_SLIDE_MIN_AGE_MS } from './captcha/pow';
 import { mochiEvents, type MochiCaptchaVerifyEvent } from './events';
 import { encryptPayload } from './islands/payloadCrypto';
+import { mintClearanceToken } from './protection/clearance';
+import { PROTECTION_CLEARANCE_COOKIE } from './protection/config';
 import { Visitor, type VisitorOptions } from './__fixtures__/protection/visitor';
 
 const FIXTURE_PAGE = path.join(import.meta.dir, '__fixtures__', 'protection', 'Page.svelte');
@@ -14,6 +16,15 @@ setDefaultTimeout(30_000);
 
 const HINT = '.captcha-hint';
 const STATUS = '.status';
+
+function contrast(a: string, b: string): number {
+  const luminance = (hex: string) => {
+    const [r, g, blue] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r! + 0.7152 * g! + 0.0722 * blue!;
+  };
+  const [dark, light] = [luminance(a), luminance(b)].sort((x, y) => x - y);
+  return (light! + 0.05) / (dark! + 0.05);
+}
 
 describe("Mochi.serve({ protection: { mode: 'slide' } })", () => {
   let server: Server<undefined>;
@@ -64,6 +75,11 @@ describe("Mochi.serve({ protection: { mode: 'slide' } })", () => {
   const attempts = (tab: Visitor) => tab.window.sessionStorage.getItem('mochi-protection-attempts');
   const token = (tab: Visitor) => /"token":1.*?\},"([^"]+)"/.exec(tab.html())?.[1];
 
+  function mintAged(ageMs: number, bits = 8): MintedCaptcha {
+    const token = encryptPayload(JSON.stringify({ iat: Date.now() - ageMs, nonce: crypto.randomUUID(), bits }), { aad: CAPTCHA_AAD });
+    return { token, bits, solveBudgetMs: 1 };
+  }
+
   describe('the interstitial', () => {
     test('is server-rendered with slide wording and an explanation for visitors without JavaScript', async () => {
       const res = await fetch(`${base}/members`);
@@ -96,13 +112,43 @@ describe("Mochi.serve({ protection: { mode: 'slide' } })", () => {
     ])('sliding with %s solves, verifies and reloads into the page, however quick the visitor is', async (_name, slide) => {
       const tab = await openInterstitial();
       slide(tab);
+      await tab.waitUntil(() => tab.window.document.querySelector('.captcha.verified') !== null, 'the proof-of-work');
+      expect(tab.text(HINT)).toBe('Verifying your browser…');
       await tab.waitForText('[data-testid="protected-page"]', 'cleared: members');
 
       expect(tab.verifyPosts).toBe(1);
       expect(verdicts).toHaveLength(1);
       expect(verdicts[0]).toMatchObject({ ok: true, reason: 'ok' });
-      expect(verdicts[0]!.ageMs).toBeGreaterThanOrEqual(PROTECTION_SLIDE_MIN_AGE_MS);
+      // Twice the floor, so a verifying clock up to a second behind still accepts it.
+      expect(verdicts[0]!.ageMs).toBeGreaterThanOrEqual(2 * PROTECTION_SLIDE_MIN_AGE_MS);
     });
+
+    test('a quick visitor refused by a verifying clock that runs behind gets through on the next try', async () => {
+      const mintAhead = (html: string) => html.replace(/(\},")[^"]+(",8,)/, (_, before, after) => before + mintAged(-1_500).token + after);
+      const tab = await openInterstitial({ rewriteHtml: mintAhead });
+      tab.slideWithKeyboard();
+      await tab.waitForText(STATUS, 'Try again');
+      expect(verdicts.at(-1)!.reason).toBe('too-fast');
+
+      tab.clickRetry();
+      await tab.waitForText(HINT, 'Slide to confirm');
+      tab.slideWithKeyboard();
+      await tab.waitForText('[data-testid="protected-page"]', 'cleared: members');
+    });
+
+    test.each(['light', 'dark'] as const)('the hint is readable on the empty and the filled track in %s mode', async (colorScheme) => {
+      const tab = await openInterstitial({ colorScheme });
+      const style = (selector: string) => tab.window.getComputedStyle(tab.window.document.querySelector(selector)!);
+      const hint = style(HINT).color;
+      expect(contrast(hint, style('.track').backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(hint, style('.fill').backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    });
+  });
+
+  test('a clearance from the automatic mode does not skip the slide', async () => {
+    const visit = (clearance: string) => fetch(`${base}/members`, { headers: { cookie: `${PROTECTION_CLEARANCE_COOKIE}=${clearance}` } });
+    expect((await visit(mintClearanceToken(8, 'auto'))).status).toBe(403);
+    expect((await visit(mintClearanceToken(8, 'slide'))).status).toBe(200);
   });
 
   describe('failures', () => {
@@ -145,8 +191,10 @@ describe("Mochi.serve({ protection: { mode: 'slide' } })", () => {
   });
 
   describe('a page left open', () => {
-    test('past the token lifetime gets a new challenge once the tab is visible again', async () => {
-      const options: VisitorOptions = { rewriteHtml: (html) => html.replace(',900000]', ',1]') };
+    const expireAtOnce = (html: string) => html.replace(',900000]', ',1]');
+
+    test('past the token lifetime gets a new challenge once the tab is visible and online again', async () => {
+      const options: VisitorOptions = { rewriteHtml: expireAtOnce, noIntervals: true };
       const tab = await openInterstitial(options);
       const staleToken = token(tab);
 
@@ -155,6 +203,12 @@ describe("Mochi.serve({ protection: { mode: 'slide' } })", () => {
       expect(token(tab)).toBe(staleToken);
 
       options.rewriteHtml = undefined;
+      tab.setOnline(false);
+      tab.changeVisibility(false);
+      await Bun.sleep(200);
+      expect(token(tab)).toBe(staleToken);
+
+      tab.setOnline(true);
       tab.changeVisibility(false);
       await tab.waitUntil(() => ![undefined, staleToken].includes(token(tab)), 'a new challenge');
       await tab.waitForText(HINT, 'Slide to confirm');
@@ -164,6 +218,26 @@ describe("Mochi.serve({ protection: { mode: 'slide' } })", () => {
       await tab.waitForText('[data-testid="protected-page"]', 'cleared: members');
     });
 
+    test('past the token lifetime gets a new challenge without leaving the tab', async () => {
+      const options: VisitorOptions = { rewriteHtml: expireAtOnce };
+      const tab = await openInterstitial(options);
+      const staleToken = token(tab);
+      options.rewriteHtml = undefined;
+      await tab.waitUntil(() => ![undefined, staleToken].includes(token(tab)), 'a new challenge');
+      expect(tab.verifyPosts).toBe(0);
+    });
+
+    test('does not reload under a visitor who has already slid', async () => {
+      const tab = await openInterstitial({ rewriteHtml: (html) => expireAtOnce(html).replace(',8,60000,', ',32,60000,') });
+      const before = token(tab);
+      tab.slideWithKeyboard();
+      await tab.waitForText(HINT, 'Verifying your browser…');
+      tab.changeVisibility(false);
+      await Bun.sleep(500);
+      expect(token(tab)).toBe(before);
+      expect(tab.text(HINT)).toContain('Verifying your browser…');
+    });
+
     test('keeps its challenge while the token is still valid', async () => {
       const tab = await openInterstitial();
       const before = token(tab);
@@ -171,9 +245,6 @@ describe("Mochi.serve({ protection: { mode: 'slide' } })", () => {
       tab.changeVisibility(false);
       await Bun.sleep(200);
       expect(token(tab)).toBe(before);
-
-      tab.slideWithKeyboard();
-      await tab.waitForText('[data-testid="protected-page"]', 'cleared: members');
     });
   });
 
@@ -184,11 +255,6 @@ describe("Mochi.serve({ protection: { mode: 'slide' } })", () => {
         body.set(name, value);
       }
       return fetch(`${base}/_mochi/protection/verify`, { method: 'POST', body, headers: { origin: base } });
-    }
-
-    function mintAged(ageMs: number, bits = 8): MintedCaptcha {
-      const token = encryptPayload(JSON.stringify({ iat: Date.now() - ageMs, nonce: crypto.randomUUID(), bits }), { aad: CAPTCHA_AAD });
-      return { token, bits, solveBudgetMs: 1 };
     }
 
     test('refuses a solution faster than the slide floor, without spending its token', async () => {

@@ -42,9 +42,11 @@ The default `mode: 'auto'` needs no human action, so an automated crawler that r
 protection: { enabled: true, mode: 'slide' },
 ```
 
-Nothing runs until the visitor slides, with a mouse, touch, or the right arrow key. The widget then solves the proof-of-work, submits it, and reloads into the page. There is no button to press. If the page stays open past the captcha's `maxAgeMs` (15 minutes), it reloads for a new challenge as soon as its tab is visible.
+Nothing runs until the visitor slides, with a mouse, touch, or the right arrow key. The widget then solves the proof-of-work, submits it, and reloads into the page. There is no button to press. If the page stays open past the captcha's `maxAgeMs` (15 minutes), it reloads for a new challenge once its tab is visible and online.
 
-In this mode the verify endpoint also refuses a token younger than one second. The widget holds a faster solution back until then, so a quick visitor waits a moment instead of being refused. The floor is fixed: `captcha.minAgeMs` does not change it.
+In this mode the verify endpoint also refuses a token younger than one second. The widget sends no solution before two seconds, and waits a second longer after each refusal, so a quick visitor waits a moment instead of being refused. With several instances, the clocks may differ by up to a second before a quick visitor has to retry; see [Clock skew](/docs/captcha/#clock-skew). The floor is fixed: `captcha.minAgeMs` does not change it.
+
+Switching an app to `slide` challenges visitors again who passed the automatic check.
 
 <Callout type="warning">
 

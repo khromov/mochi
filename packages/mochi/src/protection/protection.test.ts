@@ -80,6 +80,16 @@ describe('clearance tokens', () => {
     expect(hasValidClearance(mintClearanceToken(19), DEFAULT_PROTECTION_MAX_AGE_MS, 19)).toBe(true);
   });
 
+  test('slide mode refuses a clearance redeemed without a slide, and the automatic mode accepts either', () => {
+    installConfig();
+    const old = encryptPayload(JSON.stringify({ iat: Date.now(), bits: 19 }), { aad: PROTECTION_AAD });
+    expect(hasValidClearance(mintClearanceToken(19, 'slide'), 60_000, 19, 'slide')).toBe(true);
+    expect(hasValidClearance(mintClearanceToken(19, 'auto'), 60_000, 19, 'slide')).toBe(false);
+    expect(hasValidClearance(old, 60_000, 19, 'slide')).toBe(false);
+    expect(hasValidClearance(mintClearanceToken(19, 'slide'), 60_000, 19, 'auto')).toBe(true);
+    expect(hasValidClearance(old, 60_000, 19, 'auto')).toBe(true);
+  });
+
   test('an expired clearance is refused', () => {
     installConfig();
     const stale = encryptPayload(JSON.stringify({ iat: Date.now() - 10_000, bits: 19 }), { aad: PROTECTION_AAD });

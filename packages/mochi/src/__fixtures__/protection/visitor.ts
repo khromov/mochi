@@ -9,6 +9,9 @@ export interface VisitorOptions {
   rewriteHtml?: (html: string) => string;
   /** Answers the verify POST in the server's place. */
   refuseVerify?: boolean;
+  /** Drops `setInterval`, to prove that something works without waiting for a timer. */
+  noIntervals?: boolean;
+  colorScheme?: 'light' | 'dark';
 }
 
 /** A browser tab running the interstitial's real client bundle against a real server. */
@@ -25,9 +28,13 @@ export class Visitor {
       settings: {
         enableJavaScriptEvaluation: true,
         suppressInsecureJavaScriptEnvironmentWarning: true,
+        device: { prefersColorScheme: options.colorScheme ?? 'light' },
         navigation: {
           beforeContentCallback: (window) => {
             stubLayout(window);
+            if (this.options.noIntervals) {
+              Object.assign(window, { setInterval: () => 0 });
+            }
             // happy-dom starts each document with empty session storage, where a real tab keeps it across reloads.
             this.sessionStorage ??= window.sessionStorage;
             Object.defineProperty(window, 'sessionStorage', { configurable: true, value: this.sessionStorage });
@@ -112,6 +119,10 @@ export class Visitor {
   changeVisibility(hidden: boolean): void {
     Object.defineProperty(this.window.document, 'hidden', { configurable: true, value: hidden });
     this.window.document.dispatchEvent(new this.window.Event('visibilitychange'));
+  }
+
+  setOnline(online: boolean): void {
+    Object.defineProperty(this.window.navigator, 'onLine', { configurable: true, value: online });
   }
 
   async close(): Promise<void> {

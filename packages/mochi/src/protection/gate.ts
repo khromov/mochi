@@ -152,7 +152,7 @@ export function createProtectionRuntime(deps: {
     }
     // Reading through the jar marks it accessed, so finalizeCookieHeaders varies
     // this and every cleared response on Cookie — shared caches stay honest.
-    if (hasValidClearance(input.cookies.get(options.cookieName), options.maxAgeMs, options.bits)) {
+    if (hasValidClearance(input.cookies.get(options.cookieName), options.maxAgeMs, options.bits, options.mode)) {
       return undefined;
     }
     return finalizeCookieHeaders(await blockedResponse(input, ctx), input.cookies);

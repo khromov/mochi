@@ -153,7 +153,9 @@
   function awaitSlide() {
     phase = 'idle';
     staleAt = Date.now() + tokenMaxAgeMs;
-    minAgeReached = new Promise((resolve) => setTimeout(resolve, PROTECTION_SLIDE_MIN_AGE_MS));
+    // Past the server's floor, and further after each refusal, because the verifying instance's clock may run behind.
+    const holdMs = PROTECTION_SLIDE_MIN_AGE_MS * (readAttempts() + 2);
+    minAgeReached = new Promise((resolve) => setTimeout(resolve, holdMs));
   }
 
   // Swaps an expired token for a new one before the visitor slides, instead of having the server refuse it after.

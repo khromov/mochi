@@ -33,7 +33,7 @@ export const DEFAULT_CAPTCHA_SOLVE_BUDGET_MS = 60_000;
 
 /**
  * Youngest token protection mode's verify endpoint accepts in `slide` mode. It sits here because the widget holds a
- * faster solution back until then, so a quick visitor waits a moment instead of being refused.
+ * faster solution back until after it, so a quick visitor waits a moment instead of being refused.
  */
 export const PROTECTION_SLIDE_MIN_AGE_MS = 1000;
 
