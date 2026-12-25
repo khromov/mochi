@@ -79,7 +79,7 @@ Switching an app to `slide` challenges visitors again who passed the automatic c
 
 ### Choosing what to protect
 
-`protect()` is an optional callback that runs on every request Mochi can gate; return `true` to protect a resource. It receives `{ kind, path, url, request }`, so branching on route kind or path prefix is one line:
+`protect()` is an optional callback that runs on every request Mochi can gate; return `true` to protect a resource. It receives `{ kind, route, params, url, request }`, so branching on the kind is one line:
 
 ```ts
 protection: {
@@ -90,6 +90,33 @@ protection: {
 ```
 
 `kind` is `'page' | 'api' | 'ws' | 'sse' | 'island' | 'file' | 'fallback'`. A `protect()` that throws counts as protected (fail closed).
+
+To protect a part of your app, check `route` and `url.pathname`, and protect the request if either one is in that part:
+
+```ts
+protection: {
+  enabled: true,
+  protect: ({ kind, route, params, url }) => {
+    if (kind === 'fallback' || route === '/*') return true;
+    if (kind === 'island') return params.componentName.startsWith('MemberList_');
+    return [route, url.pathname].some((p) => p === '/members' || p?.startsWith('/members/'));
+  },
+},
+```
+
+- `kind === 'fallback'` is everything that your own `fetch` function answers. No route matched there, so only the pathname is left, and that is not safe alone. This example protects all of it.
+- `route === '/*'` is a route that answers every path. Its `kind` is `'page'` or `'api'`, but it has the same problem: its name does not say which page it answers.
+- `kind === 'island'` is a server island. **An island on a member page is open unless you name it in this line**, because all islands share one route. Its `componentName` is the name of the component and a code that Mochi adds, such as `MemberList_ab12cd34`.
+- `route` is the route that answers the request, such as `'/members/:id'`. For a `publicDir` file it is the path in the URL, such as `'/members/map.pdf'`.
+- `params` holds the values from the path, such as `{ id: '42' }`.
+
+<Callout type="danger">
+
+**Do not check `url.pathname` alone.** A client can send `GET /members/../open`. Your route `'/members/*'` runs, because Bun does not treat `..` in a special way. But in `url.pathname`, `..` means "go up one level", so it is `'/open'`. Checking `route` as well catches this request.
+
+</Callout>
+
+Do not check `route` alone either. A route with another name can answer a path in this part: `'/:section/settings'` answers `/members/settings`. If you have a route like this, [also check its param](/docs/middleware/#block-an-area), because a client can write `/members/settings` as `/%6Dembers/settings`, and `url.pathname` does not change that. To decide per page, per item or per file, see [What to check](/docs/middleware/#what-to-check).
 
 Never gated, regardless of `protect()`: framework client assets (the interstitial must load its own JS/CSS), the image and local-asset endpoints (their URLs are server-minted and signed), warmup self-requests, the verify endpoint itself, and unmatched 404s with no `fetch` fallback. `publicDir` static files **are** gated (as kind `file`) — set `protectFiles: false` to leave them open. A blocked POST never gets the interstitial — solving one ends in a reload, which would re-submit the form — so non-GET requests fail as JSON instead.
 
@@ -108,7 +135,7 @@ A browser calling a protected API from an already-cleared page carries the cooki
 ```ts
 protection: {
   enabled: true,
-  protect: ({ path }) => path.startsWith('/members'),
+  protect: ({ kind }) => kind === 'page', // which requests to protect; default: all
   mode: 'slide',                  // wait for the visitor to slide; default 'auto'
   bits: 19,                       // PoW difficulty; default 19
   maxAgeMs: 4 * 60 * 60 * 1000,   // clearance lifetime; default 4 hours

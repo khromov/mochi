@@ -1108,7 +1108,7 @@ export class Mochi {
             return setup.earlyResponse;
           }
           const { ctx, start, requestId, url, params } = setup;
-          const event: MochiEvent = { request: req, url, server, locals: ctx.locals, kind: 'page', isWarmup: ctx.isWarmup };
+          const event: MochiEvent = { request: req, url, route: pattern, params, server, locals: ctx.locals, kind: 'page', isWarmup: ctx.isWarmup };
 
           return requestContext.run(ctx, async () => {
             runHook('route:matched', { pattern, request: req, url, params, kind: 'page' });
@@ -1239,6 +1239,7 @@ export class Mochi {
                 result = await actionHandler({
                   request: req,
                   url: ctx.url,
+                  route: pattern,
                   server,
                   locals: ctx.locals,
                   kind: 'page',
@@ -1350,7 +1351,7 @@ export class Mochi {
 
           return requestContext.run(ctx, async () => {
             runHook('route:matched', { pattern, request: req, url, params, kind: 'api' });
-            const event: MochiEvent = { request: req, url, server, locals: ctx.locals, kind: 'api', isWarmup: ctx.isWarmup };
+            const event: MochiEvent = { request: req, url, route: pattern, params, server, locals: ctx.locals, kind: 'api', isWarmup: ctx.isWarmup };
 
             const gate = await checkRouteLimit(routeLimiters.get(pattern) ?? null, ctx, req);
             let blockedResponse: Response | undefined;
@@ -1857,7 +1858,7 @@ export class Mochi {
         });
       };
 
-      const event: MochiEvent = { request: req, url, server, locals: ctx.locals, kind: 'island', isWarmup: ctx.isWarmup };
+      const event: MochiEvent = { request: req, url, route: ctx.route, params, server, locals: ctx.locals, kind: 'island', isWarmup: ctx.isWarmup };
       const innerResolve = async (_event: MochiEvent, resolveOpts?: MochiResolveOptions): Promise<Response> => applyResolveOptions(await renderIsland(), resolveOpts);
       return requestContext.run(ctx, () => (middleware ? middleware({ event, resolve: innerResolve }) : innerResolve(event)));
     };
@@ -2012,11 +2013,12 @@ export class Mochi {
     // guard. Finalizing the served file through the same jar the gate read adds `Vary: Cookie` to cleared responses.
     const publicRouteGuard =
       protectionRuntime && protectionRuntime.options.protectFiles
-        ? async (req: Request, server: Server<undefined>, serve: () => Promise<Response>): Promise<Response> => {
+        ? async (req: Request, server: Server<undefined>, route: string, serve: () => Promise<Response>): Promise<Response> => {
             const cookies = new MochiCookieJar(req.headers.get('Cookie'), cookieDefaults);
             const blocked = await protectionRuntime.gate({
               request: req,
               url: buildPublicUrl(req, options.proxy),
+              route,
               kind: 'file',
               cookies,
               server,
@@ -2041,7 +2043,7 @@ export class Mochi {
       const diskAsset = assetContent === undefined ? (registry.getFontAsset(url.pathname) ?? registry.getImportedCssAsset(url.pathname)) : undefined;
       const kind: MochiEventKind = assetContent !== undefined || diskAsset !== undefined ? 'asset' : userFetch ? 'fallback' : 'error';
 
-      const event: MochiEvent = { request: req, url, server, locals: {}, kind, isWarmup: false };
+      const event: MochiEvent = { request: req, url, route: null, params: {}, server, locals: {}, kind, isWarmup: false };
 
       // `_event` exists only for parity with `MochiResolveFn`; `url`, `req`, and `assetContent` are already fixed in the
       // enclosing scope.
@@ -2065,7 +2067,7 @@ export class Mochi {
           // Assets never reach here, so only user-fetch fallbacks are gated — the interstitial's own JS/CSS stays loadable.
           if (protectionRuntime) {
             const cookies = new MochiCookieJar(req.headers.get('Cookie'), cookieDefaults);
-            const blocked = await protectionRuntime.gate({ request: req, url, kind: 'fallback', cookies, server });
+            const blocked = await protectionRuntime.gate({ request: req, url, route: null, kind: 'fallback', cookies, server });
             if (blocked) {
               return applyResolveOptions(blocked, resolveOpts);
             }

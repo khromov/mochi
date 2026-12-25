@@ -143,8 +143,9 @@ export interface MochiFilterContext {
   'csrf:formContentTypes': { options: MochiServeOptions };
   'csrf:protectedMethods': { options: MochiServeOptions };
   'csrf:trustedOrigins': { options: MochiServeOptions };
-  'csrf:check': { request: Request; url: URL };
-  'trailingSlash:redirect': { request: Request; url: URL; policy: TrailingSlashPolicy };
+  /** To bypass the check, look at `route` and not at `url.pathname`: `POST /account/../webhooks/x` runs `'/account/*'`, but `url.pathname` is `'/webhooks/x'`. */
+  'csrf:check': { request: Request; url: URL; route: string | null; params: Record<string, string> };
+  'trailingSlash:redirect': { request: Request; url: URL; route: string; policy: TrailingSlashPolicy };
   'cookie:defaults': { options: MochiServeOptions };
   'security:headers': { options: MochiServeOptions };
   'html:shell': { options: MochiServeOptions; development: boolean };

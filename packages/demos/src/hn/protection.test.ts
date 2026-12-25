@@ -1,39 +1,37 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import type { Server } from 'bun';
 import * as mochi from 'mochi-framework';
 import { isHnRequest } from './protection.ts';
 
 describe('isHnRequest', () => {
-  test.each([
-    ['page', '/hn'],
-    ['page', '/hn/'],
-    ['page', '/hn/front'],
-    ['page', '/hn/front/'],
-    ['page', '/hn/item/1/'],
-    ['page', '/hn/user/pg/'],
-    ['island', '/_mochi/island/HNComments_abc'],
-    ['island', '/_mochi/island/HNRecentSubmissions_abc'],
-    ['island', '/_mochi/island/%48NComments_abc'],
-  ])('gates %s %s', (kind, path) => {
-    expect(isHnRequest({ kind, path })).toBe(true);
+  test.each(['/hn', '/hn/front', '/hn/item/:id', '/hn/user/:id'])('gates the page %s', (route) => {
+    expect(isHnRequest({ kind: 'page', route, params: {} })).toBe(true);
   });
 
   test.each([
     ['page', '/'],
     ['page', '/hnfoo'],
-    ['page', '/hnfoo/'],
-    ['page', '/admin/'],
-    ['page', '/todo/'],
-    ['page', '/todo/hn/'],
+    ['page', '/admin'],
+    ['page', '/todo'],
+    ['page', '/todo/hn'],
     ['api', '/health'],
     ['api', '/api/admin/products'],
     ['sse', '/sse/admin/stock'],
     ['file', '/robots.txt'],
-    ['island', '/_mochi/island/RecentActivity_abc'],
-  ])('leaves %s %s open', (kind, path) => {
-    expect(isHnRequest({ kind, path })).toBe(false);
+    ['fallback', null],
+  ])('leaves %s %s open', (kind, route) => {
+    expect(isHnRequest({ kind, route, params: {} })).toBe(false);
+  });
+
+  test('gates islands by name, and one without a name too', () => {
+    const gated = (params: Record<string, string>) => isHnRequest({ kind: 'island', route: '/_mochi/island/:componentName', params });
+    expect(gated({ componentName: 'HNComments_abc' })).toBe(true);
+    expect(gated({ componentName: 'HNRecentSubmissions_abc' })).toBe(true);
+    expect(gated({ componentName: 'RecentActivity_abc' })).toBe(false);
+    expect(gated({})).toBe(true);
   });
 });
 
@@ -122,6 +120,19 @@ describe.skipIf(!('PROTECTION_CLEARANCE_COOKIE' in mochi))('served routes', () =
     const cleared = await fetch(base + route, { headers: { cookie } });
     expect(cleared.status).toBe(200);
     expect(await cleared.text()).not.toContain(INTERSTITIAL);
+  });
+
+  // `fetch` normalises a path before sending it, so only a socket can send one that parses to another route.
+  test.each(['/hn/user/pg\\..\\..\\..\\todo/', '/hn/item/1\\..\\..\\..\\_mochi\\protection\\verify/'])('the raw path %s needs clearance', async (target) => {
+    const response = await new Promise<string>((resolve, reject) => {
+      let received = '';
+      const socket = net.connect(server.port!, '127.0.0.1', () => socket.write(`GET ${target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`));
+      socket.on('data', (chunk) => (received += chunk));
+      socket.on('close', () => resolve(received));
+      socket.on('error', reject);
+    });
+    expect(response).toStartWith('HTTP/1.1 403');
+    expect(response).toContain(INTERSTITIAL);
   });
 
   test('a solution faster than a person can slide is refused', async () => {

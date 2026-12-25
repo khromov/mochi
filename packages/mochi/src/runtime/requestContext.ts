@@ -15,6 +15,8 @@ export interface MochiRequestContext {
   requestId: string;
   request: Request;
   url: URL;
+  /** The route pattern that runs for this request, or `null` when none matched — the same value as `event.route` in middleware. */
+  route: string | null;
   /** Route parameters extracted by Bun's router (e.g. `{ id: "123" }` for `/item/:id`). */
   params: Record<string, string>;
   /** Per-request data set by middleware. */

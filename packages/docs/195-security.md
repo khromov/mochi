@@ -64,7 +64,7 @@ import { Mochi, type Handle } from 'mochi-framework';
 
 const embeddable: Handle = async ({ event, resolve }) => {
   const response = await resolve(event);
-  if (event.url.pathname.startsWith('/embed/')) {
+  if (event.route?.startsWith('/embed/')) {
     response.headers.set('Content-Security-Policy', "frame-ancestors 'self' https://partner.example");
   }
   return response;
@@ -72,6 +72,35 @@ const embeddable: Handle = async ({ event, resolve }) => {
 
 await Mochi.serve({ securityHeaders: { frameOptions: 'DENY' }, handle: embeddable, routes });
 ```
+
+### Access checks
+
+<VersionNote since="0.10.0" message="event.route and event.params are new in 0.10.0." />
+
+A check on `event.url.pathname` alone does not protect a page. A client can send `GET /members/../open`. Your route `'/members/*'` runs, because Bun does not treat `..` in a special way. But in `event.url.pathname`, `..` means "go up one level", so it is `'/open'`. To block an area, check `event.route` too. It is the route that runs:
+
+```ts
+// file: src/handle.ts
+import type { Handle } from 'mochi-framework';
+
+function inMembers(path: string | null): boolean {
+  return path === '/members' || !!path?.startsWith('/members/');
+}
+
+export const membersOnly: Handle = async ({ event, resolve }) => {
+  const isInside = inMembers(event.route) || inMembers(event.url.pathname);
+  if (isInside && !(await isMember(event.request))) {
+    return new Response('Forbidden', { status: 403 });
+  }
+  return resolve(event);
+};
+```
+
+Middleware never sees `Mochi.sse`, `Mochi.ws` and `Mochi.file` routes, files in `publicDir` and `staticDirs`, and plain Bun routes, so this example leaves them open: [check access inside the route](/docs/middleware/#routes-that-middleware-does-not-see).
+
+To let one page through, check `event.route` alone. [What to check](/docs/middleware/#what-to-check) has the check for each case: an area, one page, an item such as `/user/:id`, a file in `/files/*`, and your own `fetch` function.
+
+[Protection Mode](/docs/protection/#choosing-what-to-protect)'s `protect()` and the [`csrf:check`](/docs/extensions/#csrfcheck) filter get the same `route` and `params`. Unlike middleware, Protection Mode also covers `Mochi.sse`, `Mochi.ws`, `Mochi.file` and `publicDir`.
 
 ### Content-Security-Policy nonce
 

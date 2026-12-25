@@ -18,6 +18,16 @@ export type MochiEventKind = 'page' | 'api' | 'island' | 'asset' | 'fallback' | 
 export interface MochiEvent {
   request: Request;
   url: URL;
+  /**
+   * The route that runs, as declared (`'/user/:id'`), the same for both trailing-slash forms. A server island reports
+   * `'/_mochi/island/:componentName'`; assets, the `fetch` fallback and 404s have no route and report `null`.
+   *
+   * It can differ from `url.pathname`: `GET /admin/../open` runs `'/admin/*'`, but `url.pathname` is `'/open'`. To block
+   * an area, check both; to let one page through, check only `route`.
+   */
+  readonly route: string | null;
+  /** What the route matched, decoded: `{ id: '42' }` for `'/user/:id'`, `{ componentName }` for a server island, otherwise empty. The route handler gets the same values. */
+  params: Record<string, string>;
   server: Server<undefined>;
   /** Arbitrary per-request data, for passing information between middleware layers. */
   locals: Record<string, unknown>;

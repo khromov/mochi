@@ -127,6 +127,12 @@ serverProps: async () => {
 };
 ```
 
+#### `route`
+
+<VersionNote since="0.10.0" message="route is new in 0.10.0." />
+
+`getRequestContext().route` is the route that answers the request, written the way you declared it, such as `'/user/:id'`. It is the same value as `event.route` in middleware. To use it in an access check, see [What to check](/docs/middleware/#what-to-check).
+
 ### `getCspNonce()`
 
 <VersionNote since="0.10.0" message="getCspNonce() ships in the next Mochi release (0.10.0)." />

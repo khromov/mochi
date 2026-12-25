@@ -46,7 +46,16 @@ One block per version: every breaking change, who it affects, and what to do abo
 
 ## Middleware and server islands
 
+### Checks that block an area
+
+    const inAdmin = (p) => p === '/admin' || p?.startsWith('/admin/');
+    if (inAdmin(event.url.pathname)) { … }                          ← misses some requests
+    if (inAdmin(event.route) || inAdmin(event.url.pathname)) { … }  ← keep the pathname, add the route
+
 - `handle` now runs on server-island fetches (`/_mochi/island/<key>`) with `event.kind === 'island'`, and a `transformPage` passed to `resolve()` now also receives each island's HTML fragment. Add an `'island'` case to any exhaustive switch over `event.kind`, check that path-based auth rules still let the islands on public pages through, and make `transformPage` handle a fragment without `<head>` or `<body>`.
+- A `handle` that blocks an area with `event.url.pathname` alone misses some requests: `GET /admin/../open` runs your route `/admin/*`, but `event.url.pathname` is `/open`. Upgrading does not fix this. Keep the check and add the new `event.route`: block when either one is inside the area.
+- A check that lets a request through, such as a public login page or a bypass in the `csrf:check` filter, can be tricked in the same way. Use only `event.route` there (`route` in the filter). For routes such as `/user/:id` or `/files/*`, and for your own `fetch` function, see https://mochi.fast/docs/middleware/#what-to-check.
+- `MochiEvent` has two new required fields, `route` and `params`. A test that builds an event by hand needs them to type-check.
 - A server-island fetch without its sealed `?props=` token now gets 403 instead of rendering with empty props. Request islands only through the URLs Mochi renders into the page.
 
 ## Forms

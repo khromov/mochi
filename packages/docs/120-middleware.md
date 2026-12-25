@@ -16,7 +16,7 @@ Middleware uses `Handle` functions registered through `Mochi.serve({ handle })`.
 
 ### `Handle`
 
-A `Handle` is `async ({ event, resolve }) => Response`. `event` carries `{ request, url, server, locals, kind }`. `resolve(event)` invokes the next middleware or the final route handler and returns its `Response`.
+A `Handle` is `async ({ event, resolve }) => Response`. `event` carries `{ request, url, route, params, server, locals, kind }`. `resolve(event)` invokes the next middleware or the final route handler and returns its `Response`.
 
 ```ts
 // file: src/handle.ts
@@ -50,6 +50,163 @@ export const attachUser: Handle = async ({ event, resolve }) => {
 };
 ```
 
+### `event.route`
+
+<VersionNote since="0.10.0" message="event.route and event.params are new in 0.10.0." />
+
+`event.route` is the route that answers the request, written the way you declared it, such as `'/user/:id'`. It is `null` when no route matched. `event.params` holds the values from the path, such as `{ id: '42' }`.
+
+Use them when your middleware decides who may see a page. The path in the URL can point to a different page than the one that the visitor gets. Here is a request that does this:
+
+| Your route       | `'/admin/*'`                                                            |
+| ---------------- | ----------------------------------------------------------------------- |
+| A client sends   | `GET /admin/../open`                                                    |
+| This route runs  | `'/admin/*'`, so `event.route` is `'/admin/*'`                          |
+| But the URL says | `event.url.pathname` is `'/open'`, because `..` means "go up one level" |
+
+The check `event.url.pathname.startsWith('/admin/')` is false for this request, so it does not block anything. But the admin route runs, and the visitor gets the admin page.
+
+This happens because the path is used twice. First, Bun picks the route, and it does not treat `..` in a special way. After that, `event.url` is created, and this step turns `/admin/../open` into `/open`.
+
+You will not see this in normal use, because a browser turns the path into `/open` before it sends the request. But anyone can send such a request with a tool like curl. Every route with a `*` or a `:param` has this problem. For example, `GET /user/..` runs `'/user/:id'`, but the pathname is `/`. When a route without a `*` or a `:param` runs, such as `'/about'`, the pathname is always right.
+
+#### What to check
+
+**Check the same value that decides what the visitor gets.** If the route decides, check the route. If your code sends a file, check that file.
+
+| You want to                                               | Check                                                                      |
+| --------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Block an area such as `/admin`                            | `event.route` and `event.url.pathname`: block if either one is in the area |
+| Let one page through                                      | `event.route`                                                              |
+| Decide per item in `/user/:id`                            | `event.params.id`                                                          |
+| Decide per file in `/files/*`                             | The file that you send, inside the route                                   |
+| Decide in your own `fetch` function, or in a `'/*'` route | The value that your code uses to pick its answer, inside that code         |
+
+Your own `fetch` function is the [`fetch` option](/docs/serve-options/) of `Mochi.serve()`. It answers the requests that no route matches.
+
+#### Block an area
+
+```ts
+// file: src/handle.ts
+import type { Handle } from 'mochi-framework';
+
+function inAdmin(path: string | null): boolean {
+  return path === '/admin' || !!path?.startsWith('/admin/');
+}
+
+export const adminOnly: Handle = async ({ event, resolve }) => {
+  const isInside = inAdmin(event.route) || inAdmin(event.url.pathname);
+  const isLogin = event.route === '/admin/login'; // open to everyone
+  // isAdmin() is your own function.
+  if (isInside && !isLogin && !(await isAdmin(event.request))) {
+    return new Response('Forbidden', { status: 403 });
+  }
+  return resolve(event);
+};
+```
+
+<Callout type="danger">
+
+**This example does not cover everything under `/admin`.** Middleware never sees requests for `Mochi.sse`, `Mochi.ws` and `Mochi.file` routes, for files in `publicDir` and `staticDirs`, and for plain Bun routes. They stay open to everyone. See [what to do instead](#routes-that-middleware-does-not-see).
+
+</Callout>
+
+Each of the two checks in `isInside` catches a request that the other one misses:
+
+- `event.route` catches `GET /admin/../open`, the request from above.
+- `event.url.pathname` catches a path in the area that no admin route answers. For example, if you have no route for `/admin/old-page`, your own `fetch` function gets that request, and `event.route` is `null`.
+
+The exception for the login page uses only `event.route`, because the pathname can be wrong here too: `GET /admin/users/../login` has the pathname `/admin/login`, but it runs `'/admin/*'` and gets an admin page.
+
+Three more things need a check of their own:
+
+- **A route that starts with a param**, such as `/:section/settings`. It answers `/admin/settings`, and the pathname check catches that. But `%61` is another way to write `a`, and for `GET /%61dmin/settings` the pathname is still `/%61dmin/settings`. Only `event.params.section` is `'admin'`, so add it to `isInside`:
+
+  ```ts
+  const isSection = event.params.section === 'admin';
+  const isInside = isSection || inAdmin(event.route) || inAdmin(event.url.pathname);
+  ```
+
+- **Your own `fetch` function, or a `'/*'` route.** The pathname check can miss a page there in the same way, see [below](#decide-in-your-own-fetch-function).
+- **The [server islands](/docs/server-islands/) on your admin pages.** The browser loads each island with a request of its own, to `/_mochi/island/…`, so the checks above do not cover it. [Check access inside the island](/docs/server-islands/#props).
+
+#### Routes that middleware does not see
+
+Check access inside these routes. `isAdmin()` is the same function as above:
+
+```ts
+const routes = {
+  '/admin/events': Mochi.sse(async (stream, req) => {
+    if (!(await isAdmin(req))) return stream.close(); // sends nothing
+    stream.send('a new order');
+  }),
+  '/admin/live': Mochi.ws({
+    async upgrade(req) {
+      if (!(await isAdmin(req))) return false; // no connection
+    },
+    message(ws, text) {},
+  }),
+  '/admin/export': Mochi.file(async (req) => {
+    if (!(await isAdmin(req))) error(403);
+    return './private-files/export.csv';
+  }),
+};
+```
+
+Everyone can open a file in `publicDir` or `staticDirs`. Move a private file to another folder, and serve it with `Mochi.file`. Wrap a plain Bun route, such as `() => new Response('hi')`, in `Mochi.api()`. Then middleware sees it.
+
+[Protection Mode](/docs/protection/) covers `Mochi.sse`, `Mochi.ws`, `Mochi.file` and `publicDir`, but not `staticDirs` and plain Bun routes. It only checks that the visitor uses a browser, not who the visitor is.
+
+#### Decide per item
+
+```ts
+if (event.route === '/user/:id' && event.params.id !== event.locals.userId) {
+  return new Response('Forbidden', { status: 403 });
+}
+```
+
+The page gets the same `id` in its own `params`, so you always check the user that the page shows. For a route such as `/order/:id`, load the order by `event.params.id` and check who owns it.
+
+#### Decide per file
+
+A `*` route gives you no param for the part after `/files/`. Read that part from the path, and find the file first. Then check that file, and send that file:
+
+```ts
+const root = path.resolve('./private-files');
+
+const routes = {
+  '/files/*': Mochi.file(async (req) => {
+    const name = new URL(req.url).pathname.replace('/files/', '');
+    const file = path.resolve(root, name);
+    if (!file.startsWith(root + path.sep)) error(404); // not in the folder
+    if (!(await canRead(req, file))) error(403); // checks the same file...
+    return file; // ...that the visitor gets
+  }),
+};
+```
+
+The pathname is safe to use here, because it also decides which file the visitor gets. `canRead()` is your own function. It checks the same `file` that is sent.
+
+The `startsWith` line is not the access check. It only keeps the file inside your folder: `GET /files/../secret` and `GET /files//etc/passwd` both get a 404.
+
+In a URL, `my file.txt` is written as `my%20file.txt`, so this example does not find it. If your files have such names, call `decodeURIComponent(name)` inside `path.resolve()`, so that the folder check still comes after it. It throws on a broken name such as `100%`, so catch that and answer 404.
+
+#### Decide in your own `fetch` function
+
+Put the check inside this function, on the value that it uses to pick its answer. Do the same in a `'/*'` route, because its name does not say which page it answers.
+
+For these requests, middleware has only the pathname, and your code may read it in another way. For example, a client can write `/admin/old-page` as `/%61dmin/old-page`. A check for `/admin/` in middleware misses it, but your code may still answer with the old page.
+
+To block everything that your `fetch` function answers, check [`event.kind`](#eventkind) `=== 'fallback'` in middleware. For a `'/*'` route, check `event.route === '/*'`. Do not check `event.route === null`, because it would also block the JS and CSS files of your pages. They have no route either.
+
+#### All values
+
+| Request                                            | `event.route`                                      | `event.params`                             |
+| -------------------------------------------------- | -------------------------------------------------- | ------------------------------------------ |
+| One of your routes                                 | As you declared it, also when the path ends in `/` | The values from the path, or `{}`          |
+| A [server island](/docs/server-islands/)           | `'/_mochi/island/:componentName'`                  | `{ componentName: 'MemberList_ab12cd34' }` |
+| A JS or CSS file, your own `fetch` function, a 404 | `null`                                             | `{}`                                       |
+
 ### `event.kind`
 
 <VersionNote since="0.10.0" message="Earlier versions skipped middleware for server-island fetches; the 'island' kind was added in 0.10.0." />
@@ -82,7 +239,7 @@ export const auth: Handle = async ({ event, resolve }) => {
 };
 ```
 
-Some requests never reach `handle`: `publicDir` files, `staticDirs` mounts, `Mochi.file` routes, WebSocket upgrades and SSE streams. Middleware cannot gate them or change their headers, so keep private files out of `publicDir`.
+Some requests never reach `handle`, so middleware cannot block them or change their headers: see [Routes that middleware does not see](#routes-that-middleware-does-not-see).
 
 ### `sequence`
 

@@ -191,7 +191,7 @@ await Mochi.serve({
   // /demos/protection/llms.txt) never sees the interstitial.
   protection: {
     enabled: true,
-    protect: ({ path }) => path === '/demos/protection' || path === '/demos/protection/' || path.startsWith('/demos/protection/api'),
+    protect: ({ route, url }) => [route, url.pathname].some((p) => p === '/demos/protection' || p === '/demos/protection/' || p?.startsWith('/demos/protection/api')),
     // Above the default so visitors actually see the interstitial do its work.
     bits: 20,
   },

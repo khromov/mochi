@@ -20,6 +20,8 @@ function makeEvent(req: Request): MochiEvent {
   return {
     request: req,
     url: new URL(req.url),
+    route: null,
+    params: {},
     server: {} as Server<undefined>,
     locals: {},
     kind: 'page',

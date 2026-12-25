@@ -29,7 +29,7 @@ describe('Mochi.serve({ protection })', () => {
       publicDir: path.join(import.meta.dir, '__fixtures__', 'protection', 'public'),
       protection: {
         enabled: true,
-        protect: ({ path: p }) => !p.startsWith('/open'),
+        protect: ({ route }) => !route?.startsWith('/open'),
       },
       fetch: () => new Response('user-fetch-handled'),
       routes: {
