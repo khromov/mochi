@@ -91,8 +91,8 @@ describe('guardRoutePaths against the real Bun router', () => {
     fc
       .tuple(join(segment, '/', 5), fc.constantFrom('', '/'), query)
       .map(([path, slash, search]) => `/${path}${slash}${search}`)
-      // Bun 1.4 swallows raw bytes after a malformed escape, which cannot be told from the encoded path.
-      .filter((raw) => !(BUN_1_4 && /%.?[\x80-\xff]/.test(raw)));
+      // Bun 1.4 swallows up to two characters after a malformed escape, and the URL parser has already escaped some of them.
+      .filter((raw) => !(BUN_1_4 && /%.?[\x80-\xff"<>^`{}]/.test(raw)));
 
   test('a request is rejected exactly when Bun routes the parsed path differently', async () => {
     await fc.assert(
@@ -148,13 +148,25 @@ describe('guardRoutePaths against the real Bun router, with random route tables'
     off: () => false,
   };
 
-  // Two param names, so that a table can hold several patterns of one shape.
-  const patternSegment = fc.constantFrom('a', 'b', 'c', ':p', ':q');
+  const patternSegment = fc.constantFrom('a', 'b', 'c', ':p');
   const pattern = fc
     .tuple(fc.array(patternSegment, { maxLength: 3 }), fc.constantFrom('', '/', '/*'))
     .map(([segments, end]) => segments.map((segment, index) => `/${segment.startsWith(':') ? segment + index : segment}`).join('') + end || '/');
+  const kind = fc.constantFrom(...Object.keys(valueKinds));
   const table = fc
-    .uniqueArray(fc.tuple(pattern, fc.constantFrom(...Object.keys(valueKinds))), { selector: ([route]) => route, minLength: 2, maxLength: 12 })
+    .uniqueArray(fc.tuple(pattern, kind, kind), { selector: ([route]) => route, minLength: 2, maxLength: 10 })
+    // Every pattern with a param gets a twin of the same shape, because Bun resolves the two per method.
+    .map((entries) =>
+      entries.flatMap(
+        ([route, first, second]) =>
+          (route.includes(':p')
+            ? [
+                [route, first],
+                [route.replaceAll(':p', ':q'), second],
+              ]
+            : [[route, first]]) as [string, string][],
+      ),
+    )
     // Under a static `GET` on `/*`, Bun 1.4 hands `HEAD` to `fetch` and drops the connection when the file is missing.
     .filter((entries) => !(BUN_1_4 && entries.some(([route, kind]) => route === '/*' && (kind === 'getStatic' || kind === 'getMissingFile'))));
   const piece = fc.constantFrom('a', 'b', 'c', 'x', '%5C', '100%');
