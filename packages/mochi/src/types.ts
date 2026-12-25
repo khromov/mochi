@@ -61,8 +61,6 @@ export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH' | 'OPTIONS'
 /** The event object passed to API route handlers. */
 export interface MochiApiEvent extends MochiEvent {
   method: HttpMethod;
-  /** Resolved route params (e.g. `:id` from `/api/users/:id`). */
-  params: Record<string, string>;
   cookies: MochiCookieJar;
 }
 
@@ -162,7 +160,6 @@ export interface MochiFormEvent extends MochiEvent {
   formData: FormData;
   actionName: string;
   cookies: MochiCookieJar;
-  params: Record<string, string>;
 }
 
 export type MochiFormActionHandler = (event: MochiFormEvent) => MochiFormActionResult | Promise<MochiFormActionResult>;

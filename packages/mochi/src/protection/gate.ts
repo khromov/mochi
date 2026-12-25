@@ -7,6 +7,7 @@ import { finalizeCookieHeaders, type MochiCookieJar } from '../runtime/cookies';
 import { getClientAddress, type MochiProxyOptions } from '../runtime/proxy';
 import { isWarmupRequest } from '../runtime/warmup';
 import type { TrailingSlashPolicy } from '../runtime/trailingSlash';
+import { extractParams } from '../utils';
 import { logger } from '../utils/log';
 import { hasValidClearance } from './clearance';
 import { PROTECTION_SHELL_COMPONENT } from './config';
@@ -144,7 +145,9 @@ export function createProtectionRuntime(deps: {
     if (isWarmupRequest(input.request)) {
       return undefined;
     }
-    const ctx: MochiProtectionContext = { kind: input.kind, path: input.url.pathname, route: input.route, url: input.url, request: input.request };
+    const { kind, url, route, request } = input;
+    // The cast ties `kind` to its params, which TypeScript cannot follow through `input`.
+    const ctx = { kind, path: url.pathname, route, params: extractParams(request), url, request } as MochiProtectionContext;
     if (!isProtected(ctx)) {
       return undefined;
     }

@@ -16,6 +16,7 @@
  */
 
 import { applyFilter } from '../extensions';
+import { extractParams } from '../utils';
 import { logger } from '../utils/log';
 import { resolveExpectedOrigin, type MochiProxyOptions } from './proxy';
 
@@ -149,7 +150,7 @@ export function csrfCheck(
   route: string | null = null,
 ): Response | null {
   const defaultDecision = csrfCheckDefault(request, url, csrf, proxy, development, formContentTypes, protectedMethods, trustedOrigins);
-  return applyFilter('csrf:check', defaultDecision, { request, url, route });
+  return applyFilter('csrf:check', defaultDecision, { request, url, route, params: extractParams(request) });
 }
 
 function csrfCheckDefault(

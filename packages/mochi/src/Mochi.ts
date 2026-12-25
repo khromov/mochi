@@ -1103,7 +1103,7 @@ export class Mochi {
             return setup.earlyResponse;
           }
           const { ctx, start, requestId, url, params } = setup;
-          const event: MochiEvent = { request: req, url, route: pattern, server, locals: ctx.locals, kind: 'page', isWarmup: ctx.isWarmup };
+          const event: MochiEvent = { request: req, url, route: pattern, params, server, locals: ctx.locals, kind: 'page', isWarmup: ctx.isWarmup };
 
           return requestContext.run(ctx, async () => {
             runHook('route:matched', { pattern, request: req, url, params, kind: 'page' });
@@ -1346,7 +1346,7 @@ export class Mochi {
 
           return requestContext.run(ctx, async () => {
             runHook('route:matched', { pattern, request: req, url, params, kind: 'api' });
-            const event: MochiEvent = { request: req, url, route: pattern, server, locals: ctx.locals, kind: 'api', isWarmup: ctx.isWarmup };
+            const event: MochiEvent = { request: req, url, route: pattern, params, server, locals: ctx.locals, kind: 'api', isWarmup: ctx.isWarmup };
 
             const gate = await checkRouteLimit(routeLimiters.get(pattern) ?? null, ctx, req);
             let blockedResponse: Response | undefined;
@@ -1853,7 +1853,7 @@ export class Mochi {
         });
       };
 
-      const event: MochiEvent = { request: req, url, route: ctx.route, server, locals: ctx.locals, kind: 'island', isWarmup: ctx.isWarmup };
+      const event: MochiEvent = { request: req, url, route: ctx.route, params, server, locals: ctx.locals, kind: 'island', isWarmup: ctx.isWarmup };
       const innerResolve = async (_event: MochiEvent, resolveOpts?: MochiResolveOptions): Promise<Response> => applyResolveOptions(await renderIsland(), resolveOpts);
       return requestContext.run(ctx, () => (middleware ? middleware({ event, resolve: innerResolve }) : innerResolve(event)));
     };
@@ -2038,7 +2038,7 @@ export class Mochi {
       const diskAsset = assetContent === undefined ? (registry.getFontAsset(url.pathname) ?? registry.getImportedCssAsset(url.pathname)) : undefined;
       const kind: MochiEventKind = assetContent !== undefined || diskAsset !== undefined ? 'asset' : userFetch ? 'fallback' : 'error';
 
-      const event: MochiEvent = { request: req, url, route: null, server, locals: {}, kind, isWarmup: false };
+      const event: MochiEvent = { request: req, url, route: null, params: {}, server, locals: {}, kind, isWarmup: false };
 
       // `_event` exists only for parity with `MochiResolveFn`; `url`, `req`, and `assetContent` are already fixed in the
       // enclosing scope.

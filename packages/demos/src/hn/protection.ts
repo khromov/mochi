@@ -1,9 +1,9 @@
-import type { BunRequest } from 'bun';
+type ProtectedRequest = { kind: 'island'; params: { componentName: string } } | { kind: 'page' | 'api' | 'ws' | 'sse' | 'file' | 'fallback'; route: string | null };
 
-export function isHnRequest({ kind, route, request }: { kind: string; route: string | null; request: Request }): boolean {
-  if (kind === 'island') {
-    // Every island shares one route, the admin demo's included, so the matched name decides.
-    return (request as BunRequest<'/_mochi/island/:componentName'>).params.componentName.startsWith('HN');
+export function isHnRequest(request: ProtectedRequest): boolean {
+  if (request.kind === 'island') {
+    // Every island shares one route, the admin demo's included, so the island's name decides.
+    return request.params.componentName.startsWith('HN');
   }
-  return route === '/hn' || (route?.startsWith('/hn/') ?? false);
+  return request.route === '/hn' || !!request.route?.startsWith('/hn/');
 }

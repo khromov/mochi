@@ -609,6 +609,7 @@ describe('new extension points', () => {
       request: new Request('http://localhost/submit', { method: 'POST' }),
       url: new URL('http://localhost/submit'),
       route: '/submit',
+      params: {},
     });
     expect(result).toBeNull();
   });
@@ -623,6 +624,7 @@ describe('new extension points', () => {
       request: new Request('http://localhost/submit', { method: 'POST' }),
       url: new URL('http://localhost/submit'),
       route: '/submit',
+      params: {},
     });
     expect(result?.status).toBe(418);
   });
@@ -638,6 +640,7 @@ describe('new extension points', () => {
       request: new Request('http://localhost/submit', { method: 'POST' }),
       url: new URL('http://localhost/submit'),
       route: '/submit',
+      params: {},
     });
     expect(result).toBe(blocking);
   });

@@ -7,16 +7,8 @@ import * as mochi from 'mochi-framework';
 import { isHnRequest } from './protection.ts';
 
 describe('isHnRequest', () => {
-  const request = new Request('http://localhost/');
-  const islandRequest = (componentName: string): Request => Object.assign(new Request('http://localhost/'), { params: { componentName } });
-
-  test.each([
-    ['page', '/hn'],
-    ['page', '/hn/front'],
-    ['page', '/hn/item/:id'],
-    ['page', '/hn/user/:id'],
-  ])('gates %s %s', (kind, route) => {
-    expect(isHnRequest({ kind, route, request })).toBe(true);
+  test.each(['/hn', '/hn/front', '/hn/item/:id', '/hn/user/:id'])('gates the page %s', (route) => {
+    expect(isHnRequest({ kind: 'page', route })).toBe(true);
   });
 
   test.each([
@@ -30,15 +22,16 @@ describe('isHnRequest', () => {
     ['sse', '/sse/admin/stock'],
     ['file', '/robots.txt'],
     ['fallback', null],
-  ])('leaves %s %s open', (kind, route) => {
-    expect(isHnRequest({ kind, route, request })).toBe(false);
+  ] as const)('leaves %s %s open', (kind, route) => {
+    expect(isHnRequest({ kind, route })).toBe(false);
   });
 
-  test('gates islands by the matched name', () => {
-    const gated = (name: string) => isHnRequest({ kind: 'island', route: '/_mochi/island/:componentName', request: islandRequest(name) });
-    expect(gated('HNComments_abc')).toBe(true);
-    expect(gated('HNRecentSubmissions_abc')).toBe(true);
-    expect(gated('RecentActivity_abc')).toBe(false);
+  test.each([
+    ['HNComments_abc', true],
+    ['HNRecentSubmissions_abc', true],
+    ['RecentActivity_abc', false],
+  ])('gates the island %s: %p', (componentName, gated) => {
+    expect(isHnRequest({ kind: 'island', params: { componentName } })).toBe(gated);
   });
 });
 

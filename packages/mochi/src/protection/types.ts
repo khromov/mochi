@@ -3,15 +3,18 @@ export type MochiProtectionKind = 'page' | 'api' | 'ws' | 'sse' | 'island' | 'fi
 /** `auto` solves on its own; `slide` waits for the visitor to drag the `<MochiCaptcha />` slider first. */
 export type MochiProtectionMode = 'auto' | 'slide';
 
-export interface MochiProtectionContext {
-  kind: MochiProtectionKind;
-  /** `url.pathname` — the public path after proxy resolution. It can name a different route than the one that runs, so protect an area when either this or `route` is inside it. */
+interface MochiProtectionContextBase {
+  /** The same value as `url.pathname`. Not safe to check alone: `GET /admin/../open` runs the route `'/admin/*'`, but this is `'/open'`. Check `route` too. */
   path: string;
-  /** The route pattern that runs: as declared for your routes, the file's URL for a `publicDir` file, and `null` for `'fallback'`. To leave something open, check this alone. */
+  /** The route that runs, as declared (`'/user/:id'`). For a `publicDir` file it is the file's URL, and for `'fallback'` it is `null`. */
   route: string | null;
   url: URL;
   request: Request;
 }
+
+/** `params` holds what the route matched, decoded, and is empty when it matched nothing. For an island it always has the `componentName`. */
+export type MochiProtectionContext = MochiProtectionContextBase &
+  ({ kind: 'island'; params: Record<string, string> & { componentName: string } } | { kind: Exclude<MochiProtectionKind, 'island'>; params: Record<string, string> });
 
 export interface MochiProtectionOptions {
   enabled: boolean;

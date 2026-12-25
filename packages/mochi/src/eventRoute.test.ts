@@ -21,6 +21,8 @@ describe('access decided on the matched route', () => {
   let server: Server<undefined>;
   let dir: string;
   const protectSeen: Array<{ kind: string; route: string | null }> = [];
+  const csrfSeen: Array<Record<string, string>> = [];
+  let protectParams: Record<string, string> | undefined;
   const get = (target: string, init?: Parameters<typeof rawRequest>[2]) => rawRequest(server.port!, target, init);
   const originHeader = (origin = `http://localhost:${server.port}`) => ({ Origin: origin, 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': '0' });
 
@@ -38,7 +40,7 @@ describe('access decided on the matched route', () => {
     });
     const ws = Mochi.ws({ message() {} });
     const file = Mochi.file(path.join(publicDir, 'secret.txt'));
-    const echo = Mochi.api(({ route, params }) => Response.json({ route, params, context: getRequestContext().route }));
+    const echo = Mochi.api(({ route, params }) => Response.json({ route, params, context: { route: getRequestContext().route, params: getRequestContext().params } }));
     server = await Mochi.serve({
       port: 0,
       development: false,
@@ -51,23 +53,25 @@ describe('access decided on the matched route', () => {
       // The header hands the decision from protection to middleware, so the same routes test each check alone.
       protection: {
         enabled: true,
-        protect: ({ kind, route, request }) => {
+        protect: ({ kind, route, params, request }) => {
           protectSeen.push({ kind, route });
+          protectParams = params;
           return !request.headers.has('x-skip-protection') && !isOpen(route);
         },
-        blockedMessage: ({ kind, route }) => `blocked ${kind} ${route}`,
+        blockedMessage: ({ kind, route, params }) => `blocked ${kind} ${route} ${JSON.stringify(params)}`,
       },
       handle: async ({ event, resolve }) => {
         const allowed = event.kind === 'asset' || !event.request.headers.has('x-skip-protection') || isOpen(event.route);
         const response = allowed ? await resolve(event) : new Response('denied by middleware', { status: 401 });
         response.headers.set('x-route', String(event.route));
-        if (event.route?.includes(':id')) {
-          response.headers.set('x-param', getRequestContext().params.id!);
-        }
+        response.headers.set('x-params', JSON.stringify(event.params));
         return response;
       },
       filters: {
-        'csrf:check': (decision, { route }) => (route === '/hook/:id' ? null : decision),
+        'csrf:check': (decision, { route, params }) => {
+          csrfSeen.push(params);
+          return route === '/hook/:id' ? null : decision;
+        },
         'trailingSlash:redirect': (redirect, { route }) => (route === '/embed/:id' ? null : redirect),
       },
       fetch: () => new Response('SECRET fallback'),
@@ -128,6 +132,7 @@ describe('access decided on the matched route', () => {
       expect(protectSeen).toEqual([{ kind, route: pattern }]);
       if (kind === 'api') {
         expect(res.body).toContain(`blocked api ${pattern}`);
+        expect(res.body).toContain(pattern.endsWith('*') ? '{}' : String.raw`{\"id\":\"x`);
       }
     }
   });
@@ -182,7 +187,9 @@ describe('access decided on the matched route', () => {
 
   test('csrf:check decides on the route', async () => {
     const crossSite = { headers: originHeader('https://evil.example'), method: 'POST' };
+    csrfSeen.length = 0;
     expect((await get('/hook/x/', crossSite)).status).toBe(200);
+    expect(csrfSeen).toEqual([{ id: 'x' }]);
     for (const target of mismatched('/open/page', false, '/hook/x/')) {
       expect((await get(target, crossSite)).status).toBe(403);
     }
@@ -216,12 +223,28 @@ describe('access decided on the matched route', () => {
     expect([posted.status, posted.headers.get('x-route')]).toEqual([200, '/open/page/:id']);
   });
 
-  test('handlers, the request context and middleware agree on the route and params of a raw path', async () => {
-    const res = await get('/open/api/a\\..\\b');
-    expect(res.headers.get('x-route')).toBe('/open/api/:id');
-    expect(res.headers.get('x-param')).toBe('a\\..\\b');
-    expect(JSON.parse(res.body)).toEqual({ route: '/open/api/:id', params: { id: 'a\\..\\b' }, context: '/open/api/:id' });
+  test('protect(), middleware and the handler get the same route and params, also for a raw path', async () => {
+    for (const [target, id] of [
+      ['/open/api/42', '42'],
+      ['/open/api/a%20b', 'a b'],
+      ['/open/api/%34%32', '42'],
+      ['/open/api/a\\..\\b', 'a\\..\\b'],
+      ['/open/api/..', '..'],
+    ] as const) {
+      const res = await get(target);
+      expect(protectParams).toEqual({ id });
+      expect([res.headers.get('x-route'), JSON.parse(res.headers.get('x-params')!)]).toEqual(['/open/api/:id', { id }]);
+      expect(JSON.parse(res.body)).toEqual({ route: '/open/api/:id', params: { id }, context: { route: '/open/api/:id', params: { id } } });
+    }
     expect((await get('/open/ws/x', { headers: WS_UPGRADE_HEADERS })).status).toBe(101);
+    expect(protectParams).toEqual({ id: 'x' });
+  });
+
+  test('params are empty when the route has none and when no route matched', async () => {
+    for (const target of ['/open/', '/open/any/a/b', '/nope']) {
+      const res = await get(target);
+      expect({ target, protectParams, params: res.headers.get('x-params') }).toEqual({ target, protectParams: {}, params: '{}' });
+    }
   });
 
   test('islands report the endpoint pattern and client assets report null', async () => {
@@ -231,9 +254,15 @@ describe('access decided on the matched route', () => {
     const encoded = `%${name.charCodeAt(0).toString(16)}${name.slice(1)}`;
     for (const spelling of [name, encoded]) {
       const target = `/_mochi/island/${spelling}?props=${encodeURIComponent(token)}`;
-      expect((await get(target)).status).toBe(403);
+      const blocked = await get(target);
+      expect([blocked.status, blocked.body]).toEqual([403, `blocked island /_mochi/island/:componentName {"componentName":"${name}"}`]);
+      expect(protectParams).toEqual({ componentName: name });
       const denied = await get(target, { headers: { 'x-skip-protection': '1' } });
-      expect([denied.status, denied.headers.get('x-route')]).toEqual([401, '/_mochi/island/:componentName']);
+      expect([denied.status, denied.headers.get('x-route'), denied.headers.get('x-params')]).toEqual([
+        401,
+        '/_mochi/island/:componentName',
+        JSON.stringify({ componentName: name }),
+      ]);
     }
 
     const interstitial = (await get('/page/x/')).body;
