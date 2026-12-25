@@ -8,7 +8,7 @@ import { isHnRequest } from './protection.ts';
 
 describe('isHnRequest', () => {
   test.each(['/hn', '/hn/front', '/hn/item/:id', '/hn/user/:id'])('gates the page %s', (route) => {
-    expect(isHnRequest({ kind: 'page', route })).toBe(true);
+    expect(isHnRequest({ kind: 'page', route, params: {} })).toBe(true);
   });
 
   test.each([
@@ -22,16 +22,16 @@ describe('isHnRequest', () => {
     ['sse', '/sse/admin/stock'],
     ['file', '/robots.txt'],
     ['fallback', null],
-  ] as const)('leaves %s %s open', (kind, route) => {
-    expect(isHnRequest({ kind, route })).toBe(false);
+  ])('leaves %s %s open', (kind, route) => {
+    expect(isHnRequest({ kind, route, params: {} })).toBe(false);
   });
 
-  test.each([
-    ['HNComments_abc', true],
-    ['HNRecentSubmissions_abc', true],
-    ['RecentActivity_abc', false],
-  ])('gates the island %s: %p', (componentName, gated) => {
-    expect(isHnRequest({ kind: 'island', params: { componentName } })).toBe(gated);
+  test('gates islands by name, and one without a name too', () => {
+    const gated = (params: Record<string, string>) => isHnRequest({ kind: 'island', route: '/_mochi/island/:componentName', params });
+    expect(gated({ componentName: 'HNComments_abc' })).toBe(true);
+    expect(gated({ componentName: 'HNRecentSubmissions_abc' })).toBe(true);
+    expect(gated({ componentName: 'RecentActivity_abc' })).toBe(false);
+    expect(gated({})).toBe(true);
   });
 });
 

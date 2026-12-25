@@ -1,9 +1,7 @@
-type ProtectedRequest = { kind: 'island'; params: { componentName: string } } | { kind: 'page' | 'api' | 'ws' | 'sse' | 'file' | 'fallback'; route: string | null };
-
-export function isHnRequest(request: ProtectedRequest): boolean {
-  if (request.kind === 'island') {
+export function isHnRequest({ kind, route, params }: { kind: string; route: string | null; params: Record<string, string> }): boolean {
+  if (kind === 'island') {
     // Every island shares one route, the admin demo's included, so the island's name decides.
-    return request.params.componentName.startsWith('HN');
+    return params.componentName?.startsWith('HN') ?? true;
   }
-  return request.route === '/hn' || !!request.route?.startsWith('/hn/');
+  return route === '/hn' || (route?.startsWith('/hn/') ?? false);
 }
