@@ -3,6 +3,9 @@ import type { BunRouteValue } from '../types';
 
 type RouteHandler = (this: unknown, req: Request, server: Server<undefined>) => Response | Promise<Response>;
 
+/** The answer a shape gives to a request, or `undefined` when the search goes on. */
+type PickAnswer = (values: BunRouteValue[]) => unknown;
+
 interface RouteNode {
   literals: Map<string, RouteNode>;
   param?: RouteNode;
@@ -44,19 +47,42 @@ function valuesFor(root: RouteNode, pattern: string): BunRouteValue[] {
 
 const isMethodMap = (value: BunRouteValue): value is Record<string, RouteHandler> => typeof value === 'object' && Object.keys(value).some((key) => key === key.toUpperCase());
 
-const answerFor = (value: BunRouteValue, method: string): unknown => (isMethodMap(value) ? value[method] || (method === 'HEAD' && value.GET) || undefined : value);
+// Bun registers handlers first, then `false`, then static values, and a later registration replaces an earlier one.
+const registrationRank = (answer: unknown): number => (typeof answer === 'function' ? 0 : answer === false ? 1 : 2);
+const lastRegistered = (answers: unknown[]): unknown =>
+  answers.reduce((last, answer) => (last !== undefined && registrationRank(last) > registrationRank(answer) ? last : answer), undefined);
 
-/** Mirrors Bun's router: per segment a literal beats a param beats a wildcard, and a dead end or a value that is not accepted backtracks. */
-function findRoute(node: RouteNode, segments: string[], index: number, accepts: (value: BunRouteValue) => boolean): BunRouteValue[] | undefined {
+/** What Bun tries for a method among the values of one shape: the answer for that method, then the one for any method. */
+function answersFor(values: BunRouteValue[], method: string): unknown[] {
+  const forMethod: unknown[] = [];
+  const forAny: unknown[] = [];
+  for (const value of values) {
+    if (isMethodMap(value)) {
+      const answer = value[method] || (method === 'HEAD' && value.GET);
+      if (answer) {
+        forMethod.push(answer);
+      }
+      continue;
+    }
+    forAny.push(value);
+    if (method === 'HEAD' && typeof value !== 'function') {
+      forMethod.push(value);
+    }
+  }
+  return [lastRegistered(forMethod), lastRegistered(forAny)].filter((answer) => answer !== undefined);
+}
+
+/** Mirrors Bun's router: per segment a literal beats a param beats a wildcard, and a dead end or a shape that is not accepted backtracks. */
+function findRoute(node: RouteNode, segments: string[], index: number, accepts: (values: BunRouteValue[]) => boolean): BunRouteValue[] | undefined {
   if (index === segments.length) {
-    return node.exact.some(accepts) ? node.exact : undefined;
+    return accepts(node.exact) ? node.exact : undefined;
   }
   const segment = segments[index]!;
   const literal = node.literals.get(segment);
   return (
     (literal && findRoute(literal, segments, index + 1, accepts)) ??
     (node.param && segment !== '' ? findRoute(node.param, segments, index + 1, accepts) : undefined) ??
-    (node.wildcard.some(accepts) ? node.wildcard : undefined)
+    (accepts(node.wildcard) ? node.wildcard : undefined)
   );
 }
 
@@ -81,12 +107,15 @@ function decodesTo(segment: string, param: string | undefined): boolean {
   });
 }
 
-// Bun upgrades only when the first key header is 24 characters long, which two shorter ones joined by `headers.get()` can also be.
-const WEBSOCKET_KEY = /^[A-Za-z0-9+/]{22}==$/;
+// Bun upgrades only when the first key header is 24 characters long; a comma means `headers.get()` joined several.
+const WEBSOCKET_KEY = /^[\x21-\x2B\x2D-\x7E]{24}$/;
 
 // The URL parser escapes these and Bun's router does not, so a route key containing one matches only the unescaped spelling.
 const ESCAPED_BY_PARSER = /["<>^`{}]/;
 const unescapeLiteral = (segment: string): string => segment.replace(/%(?:22|3C|3E|5E|60|7B|7D)/g, decodeURIComponent);
+
+/** Without a usable Host header `req.url` is only the raw request target, which must not be read as relative: `//a/b` would lose `a` to the host. */
+export const parseRequestUrl = (req: Request): URL | null => URL.parse(req.url) ?? URL.parse(`http://localhost${req.url}`);
 
 async function isReadable(value: Response | Blob): Promise<boolean> {
   const blob = value instanceof Response ? await value.clone().blob() : value;
@@ -119,26 +148,23 @@ export function guardRoutePaths(
     const params = pattern === undefined ? [] : paramSegments(pattern);
     const hasEscapedLiteral = pattern !== undefined && ESCAPED_BY_PARSER.test(pattern);
 
-    const route = (segments: string[], accepts: (value: BunRouteValue) => boolean): BunRouteValue[] | undefined => {
-      const found = findRoute(root, segments, 0, accepts);
+    const route = (segments: string[], pick: PickAnswer): BunRouteValue[] | undefined => {
+      const found = findRoute(root, segments, 0, (values) => values.length > 0 && pick(values) !== undefined);
       // A route set to `false` hands its requests to `fetch`.
-      return found?.includes(false as unknown as BunRouteValue) ? undefined : found;
+      return found && pick(found) === false ? undefined : found;
     };
-    const agrees = (segments: string[], accepts: (value: BunRouteValue) => boolean): boolean =>
-      route(segments, accepts) === expected || (hasEscapedLiteral && route(segments.map(unescapeLiteral), accepts) === expected);
+    const agrees = (segments: string[], pick: PickAnswer): boolean =>
+      route(segments, pick) === expected || (hasEscapedLiteral && route(segments.map(unescapeLiteral), pick) === expected);
 
     // Bun passes a request over a file route whose file it cannot open, on to the next match.
     const agreesPastMissingFiles = async (segments: string[], method: string): Promise<boolean> => {
       const missing = new Set<unknown>();
-      const accepts = (value: BunRouteValue): boolean => {
-        const answer = answerFor(value, method);
-        return answer !== undefined && !missing.has(answer);
-      };
-      while (!agrees(segments, accepts)) {
-        const found = route(segments, accepts);
-        const file = found?.map((value) => answerFor(value, method)).find((answer) => (answer instanceof Response || answer instanceof Blob) && !missing.has(answer));
-        // Nothing comes after `/*`, where Bun answers a missing file with its own 404.
-        if (!file || found === root.wildcard || (await isReadable(file as Response | Blob))) {
+      const pick: PickAnswer = (values) => answersFor(values, method).find((answer) => !missing.has(answer));
+      while (!agrees(segments, pick)) {
+        const found = route(segments, pick);
+        const file = found && pick(found);
+        // A file set directly on `/*` takes the place of `fetch`, so Bun answers a missing one with its own 404.
+        if (!(file instanceof Response || file instanceof Blob) || file === rootWildcard || (await isReadable(file))) {
           return false;
         }
         missing.add(file);
@@ -147,8 +173,7 @@ export function guardRoutePaths(
     };
 
     return function (req, server) {
-      // Without a usable Host header `req.url` is only the raw request target.
-      const url = URL.parse(req.url) ?? URL.parse(`http://localhost${req.url}`);
+      const url = parseRequestUrl(req);
       // A `CONNECT` target can parse to a pathname without the leading slash, which is no path at all.
       if (!url?.pathname.startsWith('/')) {
         return reject(req);
@@ -159,12 +184,14 @@ export function guardRoutePaths(
         return reject(req);
       }
       const { method } = req;
-      if (websocket && method === 'GET' && WEBSOCKET_KEY.test(req.headers.get('sec-websocket-key') ?? '')) {
+      // Bun looks only at the key, but not over HTTP/2 or HTTP/3, where `Upgrade` is forbidden and so tells them apart.
+      if (websocket && method === 'GET' && req.headers.has('upgrade') && WEBSOCKET_KEY.test(req.headers.get('sec-websocket-key') ?? '')) {
         // Bun offers an upgrade only to handlers, and to `fetch` before a method map on `/*`.
-        const upgrades = (value: BunRouteValue): boolean => typeof answerFor(value, method) === 'function' && !(value === rootWildcard && isMethodMap(value));
-        return agrees(segments, upgrades) ? handler.call(this, req, server) : reject(req);
+        const pickHandler: PickAnswer = (values) =>
+          values.find((value) => typeof value === 'function' || (isMethodMap(value) && typeof value.GET === 'function' && value !== rootWildcard));
+        return agrees(segments, pickHandler) ? handler.call(this, req, server) : reject(req);
       }
-      if (route(segments, (value) => answerFor(value, method) !== undefined) === expected) {
+      if (route(segments, (values) => answersFor(values, method)[0]) === expected) {
         return handler.call(this, req, server);
       }
       return agreesPastMissingFiles(segments, method).then((agreed) => (agreed ? handler.call(this, req, server) : reject(req)));

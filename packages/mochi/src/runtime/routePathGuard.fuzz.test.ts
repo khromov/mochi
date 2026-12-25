@@ -7,6 +7,7 @@ import { guardRoutePaths } from './routePathGuard';
 
 const RUNS = { numRuns: 400 };
 const REJECTED = 'rejected';
+const BUN_1_4 = Bun.semver.order(Bun.version, '1.5.0') < 0;
 
 // Echoes which route Bun picked and the params it decoded; runs of U+FFFD merge because Bun counts them differently.
 const echo = (route: string) => (req: Request) =>
@@ -86,7 +87,12 @@ describe('guardRoutePaths against the real Bun router', () => {
   const anySegment = fc.oneof({ weight: 3, arbitrary: word }, { weight: 2, arbitrary: join(fc.oneof(word, legitPiece, oddPiece), '', 5) });
   const query = fc.constantFrom('', '?', '?q=\\..\\..', '?a=/../b#/..');
   const method = fc.constantFrom('GET', 'POST');
-  const target = (segment: fc.Arbitrary<string>) => fc.tuple(join(segment, '/', 5), fc.constantFrom('', '/'), query).map(([path, slash, search]) => `/${path}${slash}${search}`);
+  const target = (segment: fc.Arbitrary<string>) =>
+    fc
+      .tuple(join(segment, '/', 5), fc.constantFrom('', '/'), query)
+      .map(([path, slash, search]) => `/${path}${slash}${search}`)
+      // Bun 1.4 swallows raw bytes after a malformed escape, which cannot be told from the encoded path.
+      .filter((raw) => !(BUN_1_4 && /%.?[\x80-\xff]/.test(raw)));
 
   test('a request is rejected exactly when Bun routes the parsed path differently', async () => {
     await fc.assert(
@@ -136,14 +142,21 @@ describe('guardRoutePaths against the real Bun router, with random route tables'
     getStatic: (route) => ({ GET: new Response('static', label(route)) }),
     file: (route) => new Response(Bun.file(import.meta.path), label(route)),
     missingFile: (route) => new Response(Bun.file(import.meta.path + '.missing'), label(route)),
+    head: (route) => ({ HEAD: answer(route) }),
+    getHead: (route) => ({ GET: answer(route), HEAD: answer(route) }),
+    getMissingFile: (route) => ({ GET: new Response(Bun.file(import.meta.path + '.missing'), label(route)) }),
     off: () => false,
   };
 
-  const patternSegment = fc.constantFrom('a', 'b', 'c', ':');
+  // Two param names, so that a table can hold several patterns of one shape.
+  const patternSegment = fc.constantFrom('a', 'b', 'c', ':p', ':q');
   const pattern = fc
     .tuple(fc.array(patternSegment, { maxLength: 3 }), fc.constantFrom('', '/', '/*'))
-    .map(([segments, end]) => segments.map((segment, index) => `/${segment === ':' ? `:p${index}` : segment}`).join('') + end || '/');
-  const table = fc.uniqueArray(fc.tuple(pattern, fc.constantFrom(...Object.keys(valueKinds))), { selector: ([route]) => route, minLength: 2, maxLength: 12 });
+    .map(([segments, end]) => segments.map((segment, index) => `/${segment.startsWith(':') ? segment + index : segment}`).join('') + end || '/');
+  const table = fc
+    .uniqueArray(fc.tuple(pattern, fc.constantFrom(...Object.keys(valueKinds))), { selector: ([route]) => route, minLength: 2, maxLength: 12 })
+    // Under a static `GET` on `/*`, Bun 1.4 hands `HEAD` to `fetch` and drops the connection when the file is missing.
+    .filter((entries) => !(BUN_1_4 && entries.some(([route, kind]) => route === '/*' && (kind === 'getStatic' || kind === 'getMissingFile'))));
   const piece = fc.constantFrom('a', 'b', 'c', 'x', '%5C', '100%');
   const odd = fc.constantFrom('..', '.', '%2e%2e', 'a\\b', 'x\\..\\b', '', 'c#');
   const target = fc
@@ -175,7 +188,7 @@ describe('guardRoutePaths against the real Bun router, with random route tables'
           await Promise.all([plain.stop(true), guarded.stop(true)]);
         }
       }),
-      { numRuns: 60 },
+      { numRuns: 100 },
     );
   }, 60_000);
 

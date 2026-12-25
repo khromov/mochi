@@ -57,6 +57,7 @@ describe('a request whose routed path differs from its parsed path', () => {
         '/open/any/special': Mochi.api(() => Response.json({ special: true })),
         '/open/page/:id': Mochi.page(FIXTURE_PAGE, { serverProps: { label: 'open page' } }),
         '/open/ws/:id': Mochi.ws({ message() {} }),
+        '//open/slashes': (req: Request) => new Response(req.url),
         '/open/raw': (req: Request) => new Response(`raw ${req.url}`),
       },
     });
@@ -133,17 +134,20 @@ describe('a request whose routed path differs from its parsed path', () => {
     const onRequest = (event: MochiRequestEvent) => events.push(event);
     mochiEvents.on('request', onRequest);
     const res = await get('/open/param/a\\b');
+    await get('//open/x\\..\\slashes', { httpVersion: '1.0' });
     mochiEvents.off('request', onRequest);
     expect(res.status).toBe(400);
     expect(res.head).toMatch(/content-type: text\/plain/i);
     expect(res.head).toMatch(/x-content-type-options: nosniff/i);
     expect(events.map(({ kind, method, status, path: p }) => ({ kind, method, status, path: p }))).toEqual([
       { kind: 'error', method: 'GET', status: 400, path: '/open/param/a/b' },
+      { kind: 'error', method: 'GET', status: 400, path: '//open/slashes' },
     ]);
   });
 
   test('encoded, non-ASCII and malformed characters in a param keep working', async () => {
-    const cases: [target: string, id: string][] = [
+    // Bun 1.4 replaces a malformed escape with U+FFFD, which 1.5 keeps verbatim.
+    const cases: [target: string, id: string, onBun14?: string][] = [
       ['%5C', '\\'],
       ['a%5c..%5c..%5cb', 'a\\..\\..\\b'],
       ['a%2Fb', 'a/b'],
@@ -152,18 +156,18 @@ describe('a request whose routed path differs from its parsed path', () => {
       ['caf\xc3\xa9', 'café'],
       ['a%20b', 'a b'],
       ['a"b<c>{d}`^|', 'a"b<c>{d}`^|'],
-      ['100%', '100%'],
-      ['%zz', '%zz'],
+      ['100%', '100%', '100\uFFFD'],
+      ['%zz', '%zz', '\uFFFD'],
       ['%FF', '\uFFFD'],
       ['%255C', '%5C'],
       ['...', '...'],
       ['.a', '.a'],
       ['a%23b%3Fc', 'a#b?c'],
     ];
-    for (const [target, id] of cases) {
+    for (const [target, id, onBun14 = id] of cases) {
       const res = await get(`/open/param/${target}`);
       expect({ target, status: res.status }).toEqual({ target, status: 200 });
-      expect(JSON.parse(Buffer.from(res.body, 'latin1').toString()).params).toEqual({ id });
+      expect([id, onBun14]).toContain(JSON.parse(Buffer.from(res.body, 'latin1').toString()).params.id);
     }
   });
 

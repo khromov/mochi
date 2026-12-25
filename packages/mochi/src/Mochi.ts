@@ -57,7 +57,7 @@ import { addSecurityHeaders, resolveSecurityHeaders } from './runtime/security';
 import { applyFilter, initExtensions, runHook } from './extensions';
 import { escapeHtmlAttr } from './utils/htmlEscape';
 import { buildPublicUrl } from './runtime/proxy';
-import { guardRoutePaths } from './runtime/routePathGuard';
+import { guardRoutePaths, parseRequestUrl } from './runtime/routePathGuard';
 import { realpath } from 'node:fs/promises';
 import {
   apiError,
@@ -2104,7 +2104,7 @@ export class Mochi {
       : fallbackFetch;
 
     const rejectPathMismatch = (req: Request): Response => {
-      const url = URL.parse(req.url, 'http://localhost');
+      const url = parseRequestUrl(req);
       mochiEvents.emit('request', {
         requestId: newRequestId(req),
         kind: 'error',
