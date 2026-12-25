@@ -14,9 +14,11 @@ export interface MochiProtectionContext {
 export interface MochiProtectionOptions {
   enabled: boolean;
   /**
-   * Return true when the request requires browser verification. Omitted, every route is protected. Framework client
-   * assets, `publicDir` files, warmup self-requests, the verify endpoint, and unmatched 404s are never gated. A throw
-   * counts as protected (fail closed).
+   * Return true when the request requires browser verification. Omitted, every request it can gate is protected:
+   * `Mochi.*` routes, server islands, `publicDir` files (unless `protectFiles` is off) and the `fetch` fallback. Never
+   * called for, and never gated: raw Bun route values (plain functions, method maps, `Response`, `Bun.file()`, HTML
+   * imports), `staticDirs`, framework assets, the image endpoints, warmup self-requests, the verify endpoint, and
+   * unmatched 404s. A throw counts as protected (fail closed).
    */
   protect?: (ctx: MochiProtectionContext) => boolean;
   /** Whether the interstitial solves on its own (`'auto'`) or waits for the visitor to slide (`'slide'`). Default: `'auto'`. */

@@ -774,7 +774,8 @@ export interface MochiServeOptions {
    */
   captcha?: MochiCaptchaOptions;
   /**
-   * Cloudflare-style browser verification: unverified clients get an interstitial that auto-solves the captcha
+   * Cloudflare-style browser verification for `Mochi.*` routes, server islands, `publicDir` files and the `fetch` fallback
+   * (never raw Bun route values or `staticDirs`): unverified clients get an interstitial that auto-solves the captcha
    * proof-of-work and redeems it for a signed clearance cookie before any protected route answers. `protect` selects
    * which requests are gated (default: all); `mode: 'slide'` waits for the visitor to slide before solving; `bits` and
    * `maxAgeMs` tune difficulty and clearance lifetime; `page` swaps in a custom interstitial component, like
