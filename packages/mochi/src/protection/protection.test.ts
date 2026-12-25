@@ -4,6 +4,7 @@ import { resolveProtectionOptions, DEFAULT_PROTECTION_MAX_AGE_MS, DEFAULT_PROTEC
 import { mintClearanceToken, hasValidClearance } from './clearance';
 import { createProtectionRuntime, type ProtectionGateInput } from './gate';
 import type { MochiProtectionKind, ResolvedProtectionOptions } from './types';
+import { PROTECTION_SLIDE_MIN_AGE_MS } from '../captcha/pow';
 import { encryptPayload } from '../islands/payloadCrypto';
 import { MochiCookieJar } from '../runtime/cookies';
 import type { ComponentRegistry } from '../compiler/ComponentRegistry';
@@ -24,6 +25,8 @@ afterEach(() => {
 describe('resolveProtectionOptions', () => {
   test('applies defaults', () => {
     const resolved = resolveProtectionOptions({ enabled: true }, 19);
+    expect(resolved.mode).toBe('auto');
+    expect(resolved.minAgeMs).toBe(0);
     expect(resolved.bits).toBe(19);
     expect(resolved.maxAgeMs).toBe(DEFAULT_PROTECTION_MAX_AGE_MS);
     expect(resolved.protect).toBeUndefined();
@@ -32,6 +35,11 @@ describe('resolveProtectionOptions', () => {
     expect(resolved.protectFiles).toBe(true);
     expect(resolved.maxAttempts).toBe(DEFAULT_PROTECTION_MAX_ATTEMPTS);
     expect(resolved.cookieName).toBe(PROTECTION_CLEARANCE_COOKIE);
+  });
+
+  test('slide mode sets a timing floor, and an unknown mode is rejected', () => {
+    expect(resolveProtectionOptions({ enabled: true, mode: 'slide' }, 19)).toMatchObject({ mode: 'slide', minAgeMs: PROTECTION_SLIDE_MIN_AGE_MS });
+    expect(() => resolveProtectionOptions({ enabled: true, mode: 'drag' as 'slide' }, 19)).toThrow(`mode must be 'auto' or 'slide', got "drag"`);
   });
 
   test('rejects a non-positive or fractional maxAttempts', () => {
@@ -70,6 +78,16 @@ describe('clearance tokens', () => {
   test('a freshly minted clearance validates', () => {
     installConfig();
     expect(hasValidClearance(mintClearanceToken(19), DEFAULT_PROTECTION_MAX_AGE_MS, 19)).toBe(true);
+  });
+
+  test('slide mode refuses a clearance redeemed without a slide, and the automatic mode accepts either', () => {
+    installConfig();
+    const old = encryptPayload(JSON.stringify({ iat: Date.now(), bits: 19 }), { aad: PROTECTION_AAD });
+    expect(hasValidClearance(mintClearanceToken(19, 'slide'), 60_000, 19, 'slide')).toBe(true);
+    expect(hasValidClearance(mintClearanceToken(19, 'auto'), 60_000, 19, 'slide')).toBe(false);
+    expect(hasValidClearance(old, 60_000, 19, 'slide')).toBe(false);
+    expect(hasValidClearance(mintClearanceToken(19, 'slide'), 60_000, 19, 'auto')).toBe(true);
+    expect(hasValidClearance(old, 60_000, 19, 'auto')).toBe(true);
   });
 
   test('an expired clearance is refused', () => {
@@ -143,7 +161,7 @@ describe('protection gate', () => {
 
   function makeRuntime(overrides: Partial<ResolvedProtectionOptions> = {}, trailingSlashPolicy?: 'always' | 'never') {
     return createProtectionRuntime({
-      options: { enabled: true, bits: 8, maxAgeMs: 60_000, protectFiles: true, maxAttempts: 5, cookieName: PROTECTION_CLEARANCE_COOKIE, ...overrides },
+      options: { enabled: true, mode: 'auto', bits: 8, minAgeMs: 0, maxAgeMs: 60_000, protectFiles: true, maxAttempts: 5, cookieName: PROTECTION_CLEARANCE_COOKIE, ...overrides },
       registry: fakeRegistry,
       renderShell: (result) => `<html>${result.body}</html>`,
       assetPrefix: '/_mochi',
@@ -181,6 +199,13 @@ describe('protection gate', () => {
     const { gate } = makeRuntime({ bits: 5 });
     const blocked = await gate(input('page', '/'));
     expect(await blocked!.text()).toContain('data-bits="5"');
+  });
+
+  test('the page component receives the mode and the token lifetime', async () => {
+    installConfig();
+    const { gate } = makeRuntime({ mode: 'slide' });
+    await gate(input('page', '/'));
+    expect(renderedProps.at(-1)).toMatchObject({ mode: 'slide', tokenMaxAgeMs: 900_000, maxAttempts: 5, verifyUrl: '/_mochi/protection/verify' });
   });
 
   test('an api request without clearance gets JSON 403', async () => {

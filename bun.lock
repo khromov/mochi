@@ -139,6 +139,7 @@
         "@types/bun": "1.5.0",
         "@types/smtp-server": "3.5.13",
         "fast-check": "4.10.2",
+        "happy-dom": "^20.14.6",
         "oxc-minify": "0.151.0",
         "oxc-parser": "0.151.0",
         "smtp-server": "3.21.4",

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { compile, compilePlugin, expandAssets, manifestArtifacts, renderEmbeddedApp, renderStandaloneEntry, resolveOutfile, specifierFrom } from './compile';
+import { bunOutfile, compile, compilePlugin, expandAssets, manifestArtifacts, renderEmbeddedApp, renderStandaloneEntry, resolveOutfile, specifierFrom } from './compile';
 import { js } from './jsTemplate';
 import { logger } from '../utils/log';
 import { relForDisplay } from '../utils';
@@ -160,8 +160,14 @@ describe('resolveOutfile', () => {
   test('adds .exe for a Windows target unless the name already ends in it, in any case', () => {
     expect(resolveOutfile(undefined, root, true)).toBe(path.join(root, 'server.exe'));
     expect(resolveOutfile(path.join(root, 'server'), root, true)).toBe(path.join(root, 'server.exe'));
-    expect(resolveOutfile(path.join(root, 'server.EXE'), root, true)).toBe(path.join(root, 'server.EXE'));
+    expect(resolveOutfile(path.join(root, 'Server.EXE'), root, true)).toBe(path.join(root, 'Server.EXE'));
     expect(resolveOutfile(path.join(root, 'server.exe'), root, true)).toBe(path.join(root, 'server.exe'));
+  });
+
+  test('hands Bun the one spelling it does not append .exe to', () => {
+    expect(bunOutfile(path.join(root, 'Server.EXE'), true)).toBe(path.join(root, 'Server.exe'));
+    expect(bunOutfile(path.join(root, 'server.exe'), true)).toBe(path.join(root, 'server.exe'));
+    expect(bunOutfile(path.join(root, 'server'), false)).toBe(path.join(root, 'server'));
   });
 
   test('leaves the name alone for other targets', () => {

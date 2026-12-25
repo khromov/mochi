@@ -5,7 +5,7 @@ await Mochi.serve({
   port: 3333,
   protection: {
     enabled: true,
-    // Without protect(), EVERY route requires browser verification. Here only
+    // Without protect(), every Mochi.* route requires browser verification. Here only
     // this demo's page and its API are gated.
     protect: ({ path }) => path === '/demos/protection' || path === '/demos/protection/' || path.startsWith('/demos/protection/api'),
     // Proof-of-work difficulty in leading zero bits — each extra bit doubles the work.
