@@ -12,6 +12,7 @@ export const routes: Record<string, MochiRouteValue> = {
 // class on <html> before it's sent so the first paint already matches — no flash on reload.
 export const handle: Handle = async ({ event, resolve }) => {
   // Non-page requests (assets, unmatched paths) run outside a request context, where getRequestContext() throws.
+  // mochi-ignore-pathname: picks the theme class, not access.
   if (event.kind !== 'page' || !event.url.pathname.startsWith('/demos/mode-watcher')) {
     return resolve(event);
   }

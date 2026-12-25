@@ -136,6 +136,7 @@ import { createCronJob, cronSignature, type MochiCronHandler, type MochiCronJob,
 import { rangesByFamily } from './compiler/fontRanges';
 import { buildPageCacheAdminRoutes, PAGE_CACHE_ADMIN_COMPONENT } from './dev/pageCacheAdminRoutes';
 import { liveReloadGreeting } from './dev/liveReloadGeneration';
+import { watchHandle, watchProtection } from './dev/pathnameWarning';
 import { createProtectionRuntime } from './protection/gate';
 import { resolveProtectionOptions, PROTECTION_SHELL_COMPONENT } from './protection/config';
 import { mintClearanceToken } from './protection/clearance';
@@ -581,7 +582,7 @@ export class Mochi {
     const warmupEnabled = resolveWarmupEnabled(options.warmup, development);
     const debugBarEnabled = development && (options.debugBar ?? true);
     const liveReloadEnabled = options.liveReload ?? development;
-    const middleware = options.handle;
+    const middleware = development && options.handle ? watchHandle(options.handle) : options.handle;
     const protectionEnabled = options.protection?.enabled === true;
     const baseOutDir = resolveOutDir(options.outDir ?? './.mochi');
     // Nesting dev artifacts keeps a stale prod manifest and dev chunks apart across a later `start`, while prod stays at
@@ -807,7 +808,7 @@ export class Mochi {
     // component inherits the site's styling for free.
     const protectionRuntime = protectionOptions
       ? createProtectionRuntime({
-          options: protectionOptions,
+          options: development ? watchProtection(protectionOptions) : protectionOptions,
           registry,
           renderShell: (result) => renderShell(result),
           assetPrefix: registry.assetPrefix,

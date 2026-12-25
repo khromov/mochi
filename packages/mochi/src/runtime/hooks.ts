@@ -101,6 +101,9 @@ export type HandleError = (input: {
  */
 export type Handle = (input: { event: MochiEvent; resolve: MochiResolveFn }) => Response | Promise<Response>;
 
+/** The handles behind each composed one, so that development can tell which of them has called its own `resolve()`. */
+export const sequencedHandles = new WeakMap<Handle, readonly Handle[]>();
+
 /**
  * Compose multiple `Handle` functions into one, executed **in order**: the first handle's pre-processing
  * runs first and its post-processing runs last, like nested middleware layers.
@@ -119,7 +122,7 @@ export function sequence(...handlers: Handle[]): Handle {
     return handlers[0]!;
   }
 
-  return function sequencedHandler({ event, resolve }) {
+  const sequenced: Handle = function sequencedHandler({ event, resolve }) {
     return applyHandle(0, event, {});
 
     function applyHandle(i: number, event: MochiEvent, parentOpts: MochiResolveOptions): Response | Promise<Response> {
@@ -139,6 +142,8 @@ export function sequence(...handlers: Handle[]): Handle {
       });
     }
   };
+  sequencedHandles.set(sequenced, handlers);
+  return sequenced;
 }
 
 // Composition rules live on `MochiResolveOptions`.

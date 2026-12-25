@@ -25,6 +25,7 @@ export const routes: Record<string, MochiRouteValue> = {
 /** Pins the shot's colour scheme on `<html>` so a given URL yields the same image
  * everywhere; otherwise the shell's `prefers-color-scheme` tokens leak the screenshotting machine's OS theme into the canvas. */
 export const handle: Handle = async ({ event, resolve }) => {
+  // mochi-ignore-pathname: picks the colour scheme, not access.
   if (!event.url.pathname.startsWith('/shot/')) {
     return resolve(event);
   }

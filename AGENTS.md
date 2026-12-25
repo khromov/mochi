@@ -85,7 +85,7 @@ Source is grouped by subsystem; only the entry points and public API surface (`M
 - **`islands/`** — `islandPropsRegistry.ts`, `serverIslandCrypto.ts`, `payloadCrypto.ts`.
 - **`cache/`** — `cache.ts`, `cache-storage.ts`.
 - **`cli/`** — `cli.ts` (+ the `cli.js` bin shim), `build.ts`, `updateSkill.ts`, `generateKey.ts`, `checkEnvironment.ts`, `extractServeOptions.ts`, `testing.ts`.
-- **`dev/`** — `devWatcher.ts`, `consoleLogger.ts`, and the built-in admin/dev routes.
+- **`dev/`** — `devWatcher.ts`, `consoleLogger.ts`, `pathnameWarning.ts` (warns when a handle or `protect()` reads the pathname without the route), and the built-in admin/dev routes.
 - **`utils/`** — `index.ts` (the HTTP/asset helpers: `json`, `error`, `MochiHttpError`, …), `log.ts`, `htmlEscape.ts`, `globalState.ts`.
 - **`components/`** — public, user-facing Svelte components (`mochi-framework/components`). Distinct from `templates/`, which is internal-only and minified via `.cocominify`.
 

@@ -207,6 +207,50 @@ To block everything that your `fetch` function answers, check [`event.kind`](#ev
 | A [server island](/docs/server-islands/)           | `'/_mochi/island/:componentName'`                  | `{ componentName: 'MemberList_ab12cd34' }` |
 | A JS or CSS file, your own `fetch` function, a 404 | `null`                                             | `{}`                                       |
 
+#### Pathname warning
+
+<VersionNote since="0.10.0" message="The warning is new in 0.10.0." />
+
+This check uses only the pathname:
+
+```ts
+// file: src/handle.ts
+import type { Handle } from 'mochi-framework';
+
+export const onlyPathname: Handle = async ({ event, resolve }) => {
+  if (event.url.pathname.startsWith('/admin/')) {
+    return new Response('Forbidden', { status: 403 });
+  }
+  return resolve(event);
+};
+```
+
+In development, Mochi finds such a line and prints a warning:
+
+```plaintext
+[mochi] src/handle.ts:5 reads `url.pathname`, but never `event.route`, on the route '/admin/*'. The path in the URL can point to a different page than the one that the visitor gets. If this line blocks a page, check `event.route` too. If it does not, put this comment above it: // mochi-ignore-pathname: <reason>. More: https://mochi.fast/docs/middleware/#pathname-warning
+```
+
+To fix it, see [Block an area](#block-an-area). If the line does not block anything, put the comment above it, or at its end. The warning is then gone for this line:
+
+```ts
+// mochi-ignore-pathname: only picks a theme
+if (event.url.pathname.startsWith('/blog/')) event.locals.theme = 'serif';
+```
+
+- You see the warning once per line. When you edit the file, Mochi checks the line again.
+- You see it only for a route with a `*` or a `:param`, and only for code that runs before `resolve()`.
+- It also works for `protect()` and `blockedMessage()` in [Protection Mode](/docs/protection/#choosing-what-to-protect).
+- `logger: { level: 'error' }` turns off all warnings, and this one too.
+
+**No warning does not mean that your check is safe.** Mochi only sees that you read a value, not what you do with it:
+
+- If you read `event.route` only to log it, or copy it with `{ ...event }`, there is no warning. Reading `event.params` or `event.kind` does not stop the warning, because they do not say which route runs.
+- Mochi does not see a path that you take from `event.url.href` or `event.request.url`.
+- Mochi does not look inside `node_modules`, your route handlers and your own `fetch` function.
+
+You can also get a warning for a check that is fine. This happens when it reads the pathname first, and stops before it reads `event.route`. Read `event.route` first.
+
 ### `event.kind`
 
 <VersionNote since="0.10.0" message="Earlier versions skipped middleware for server-island fetches; the 'island' kind was added in 0.10.0." />
