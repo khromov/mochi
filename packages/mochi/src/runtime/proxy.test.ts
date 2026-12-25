@@ -102,6 +102,12 @@ describe('buildPublicUrl', () => {
     expect(out.origin).toBe('https://my.site');
     expect(out.pathname).toBe('/foo');
   });
+
+  test('keeps a leading double slash in the path instead of reading a host from it', () => {
+    const r = new Request('http://localhost:3333//foo/bar?x=1', { headers: { 'x-forwarded-host': 'my.site' } });
+    expect(buildPublicUrl(r, { origin: 'https://my.site' }).href).toBe('https://my.site//foo/bar?x=1');
+    expect(buildPublicUrl(r, { hostHeader: 'x-forwarded-host' }).href).toBe('http://my.site//foo/bar?x=1');
+  });
 });
 
 describe('getClientAddress', () => {
