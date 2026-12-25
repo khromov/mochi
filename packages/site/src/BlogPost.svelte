@@ -41,7 +41,7 @@
   metaTags={{
     title,
     description,
-    canonical: `https://mochi.fast/blog/${slug}`,
+    canonical: `https://mochi.fast/blog/${slug}/`,
   }}
 >
   <header class="hero-minimal">
