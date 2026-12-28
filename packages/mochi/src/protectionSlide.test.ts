@@ -137,7 +137,7 @@ describe("Mochi.serve({ protection: { mode: 'slide' } })", () => {
     });
 
     test.each(['light', 'dark'] as const)('the hint is readable on the empty and the filled track in %s mode', async (colorScheme) => {
-      const tab = await openInterstitial({ colorScheme });
+      const tab = await openInterstitial({ colorScheme, loadStylesheets: true });
       const style = (selector: string) => tab.window.getComputedStyle(tab.window.document.querySelector(selector)!);
       const hint = style(HINT).color;
       expect(contrast(hint, style('.track').backgroundColor)).toBeGreaterThanOrEqual(4.5);
@@ -187,6 +187,28 @@ describe("Mochi.serve({ protection: { mode: 'slide' } })", () => {
       tab.slideWithKeyboard();
       await tab.waitForText(STATUS, "We couldn't verify your browser.");
       expect(tab.verifyPosts).toBe(0);
+    });
+  });
+
+  describe('a browser that does not keep the clearance cookie', () => {
+    test.each([
+      ['with storage', false],
+      ['without storage', true],
+    ])('says so instead of showing the slider again, %s', async (_name, blockStorage) => {
+      const options: VisitorOptions = { blockCookies: true, blockStorage };
+      const tab = await openInterstitial(options);
+      tab.slideWithKeyboard();
+      await tab.waitForText(STATUS, 'This site needs cookies to check your browser.');
+      expect(tab.window.document.querySelector('[role="slider"]')).toBeNull();
+      await Bun.sleep(300);
+      expect(tab.pageLoads).toBe(1);
+
+      Object.assign(options, { blockCookies: false, blockStorage: false });
+      tab.clickRetry();
+      await tab.waitForText(HINT, 'Slide to confirm');
+      tab.slideWithKeyboard();
+      await tab.waitForText('[data-testid="protected-page"]', 'cleared: members');
+      expect(tab.pageLoads).toBe(3);
     });
   });
 
