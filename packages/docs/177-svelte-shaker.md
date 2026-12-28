@@ -100,6 +100,8 @@ Prop folding is sound only when every use of a component is known. Mochi therefo
 - markup that a `compile:preprocessors` filter emits
 - components from packages
 
+The props of an island stay as written, because an island can also be rendered outside the page that uses it. The components inside it are slimmed as usual.
+
 The extra pass adds to the build time. Its compiled components are reused, so an unchanged one is compiled once.
 
 Whenever the graph leaves a doubt — for example, a preprocessor that returns different source for `server` and `client` — or the shaker fails, Mochi logs a warning and builds from the original source. If the real build then uses a component where the first one did not, the build fails, because the shaken output could be wrong.

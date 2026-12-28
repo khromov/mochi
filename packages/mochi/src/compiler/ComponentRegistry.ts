@@ -42,8 +42,8 @@ import { createImageAssetLoader, IMAGE_FILE_FILTER } from './imageAssetLoader';
 import { PRERENDER_MODULE_FILTER, createPrerenderModuleLoader, currentPrerenderEvaluationCache, type PrerenderContext, type PrerenderEvaluationCache } from './prerenderModules';
 import { EMAIL_TEMPLATE_DIR } from '../email/templates';
 import { freshImport } from './freshImport';
-import { resolveSvelteShaker } from './svelteShaker';
-import { ShakeCapture } from './shakeGraph';
+import { resolveSvelteShaker, type ShakeGraph } from './svelteShaker';
+import { keepRunesMode, ShakeCapture } from './shakeGraph';
 import { clientBundleNaming, minifyBuildOutputs, resolveOxcMinify, type MochiJsMinifier } from './jsMinifier';
 import { findOxcDroppedCalls, formatOxcDroppedCall } from './oxcDroppedCalls';
 import prettyBytes from '../vendor/pretty-bytes';
@@ -248,24 +248,25 @@ export class ComponentRegistry extends RegistryCore {
     if (!backend) {
       return;
     }
+    const cwd = process.cwd();
+    const globs = (typeof opt === 'object' ? (opt.exclude ?? []) : []).map((p) => new Bun.Glob(p));
+    // Glob patterns are written with forward slashes, so match against
+    // POSIX-ified paths or Windows never excludes anything.
+    const isExcluded = (id: string): boolean => globs.some((g) => g.match(toPosixPath(path.relative(cwd, id))) || g.match(toPosixPath(id)));
     let capture: ShakeCapture;
+    let graph: ShakeGraph;
     try {
       capture = await this.captureShakeGraph(entrypoints);
-    } catch (e) {
-      // The real build comes next and reports what is wrong with the app, island mistakes in their own words.
-      logger.warn(`svelte-shaker: optimization skipped, because bundling the app to analyse it failed: ${e instanceof Error ? e.message : String(e)}`);
-      return;
-    }
-    try {
-      const cwd = process.cwd();
-      const globs = (typeof opt === 'object' ? (opt.exclude ?? []) : []).map((p) => new Bun.Glob(p));
-      // Glob patterns are written with forward slashes, so match against
-      // POSIX-ified paths or Windows never excludes anything.
-      const isExcluded = (id: string): boolean => globs.some((g) => g.match(toPosixPath(path.relative(cwd, id))) || g.match(toPosixPath(id)));
-      const graph = await capture.toGraph(
+      graph = await capture.toGraph(
         entrypoints.map((f) => onRealCwd(path.resolve(f))),
         isExcluded,
       );
+    } catch (e) {
+      // The real build comes next and reports what is wrong with the app, island mistakes in their own words.
+      logger.warn(`svelte-shaker: optimization skipped, because the app could not be analysed: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    try {
       const slimmed = await backend.shake(graph);
 
       const components = graph.modules.filter((m) => m.kind === 'svelte');
@@ -273,8 +274,9 @@ export class ComponentRegistry extends RegistryCore {
       // An unchanged component keeps compiling from disk, which finds what the capture already compiled in the cache.
       this.shakenSources = new Map();
       for (const { id, code } of components) {
-        const out = slimmed[id];
-        if (out !== undefined && out !== code) {
+        const returned = slimmed[id];
+        if (returned !== undefined && returned !== code) {
+          const out = keepRunesMode(code, returned, mergeCompilerOptions(this.svelteConfig.compilerOptions, { filename: compilerFilename(id, false) }));
           this.shakenSources.set(id, out);
           changed.push({ name: relForDisplay(id), before: Buffer.byteLength(code, 'utf8'), after: Buffer.byteLength(out, 'utf8') });
         }
@@ -316,6 +318,7 @@ export class ComponentRegistry extends RegistryCore {
       await registry.compileAll(entrypoints, { deferClientBundle: true });
       await registry.compileAll([...registry.getServerIslandPaths().values()], { deferClientBundle: true });
       await registry.finalizeClientBundle();
+      capture.recordIslands([...registry.getServerIslandPaths().values(), ...registry.hydratableComponents.map((island) => island.resolvedPath)]);
       return capture;
     } finally {
       fs.rmSync(outDir, { recursive: true, force: true });
@@ -441,6 +444,7 @@ export class ComponentRegistry extends RegistryCore {
       assetPrefix: this.assetPrefix,
       assets: this.localImageAssets,
       rejectUnknown: this.loadedFromManifest && !this.development,
+      emit: !this.shakeCapture,
     });
 
     const prerenderModuleLoader = createPrerenderModuleLoader(this.prerenderContext(evaluations));
@@ -1074,6 +1078,7 @@ export class ComponentRegistry extends RegistryCore {
       assetPrefix: this.assetPrefix,
       assets: this.localImageAssets,
       rejectUnknown: this.loadedFromManifest && !this.development,
+      emit: !this.shakeCapture,
     });
 
     const prerenderModuleLoader = createPrerenderModuleLoader(this.prerenderContext(evaluations));

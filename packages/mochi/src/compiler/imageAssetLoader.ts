@@ -27,7 +27,14 @@ const RASTER_FORMATS: ReadonlySet<string> = new Set(IMPORTED_IMAGE_FORMATS);
  * Returning JS keeps Bun's default binary `file` loader from emitting an asset output, which the client pass would
  * sweep into its text-only `clientFiles` map and corrupt.
  */
-export function createImageAssetLoader(opts: { outDir: string; assetPrefix: string; assets: Map<string, LocalImageAsset>; rejectUnknown?: boolean }) {
+export function createImageAssetLoader(opts: {
+  outDir: string;
+  assetPrefix: string;
+  assets: Map<string, LocalImageAsset>;
+  rejectUnknown?: boolean;
+  /** `false` for a build that is thrown away, whose files are gone by the time a hook or a request would use them. Default: `true`. */
+  emit?: boolean;
+}) {
   return async (args: { path: string }): Promise<{ contents: string; loader: 'js' }> => {
     const bytes = await Bun.file(args.path).bytes();
 
@@ -86,6 +93,11 @@ export function createImageAssetLoader(opts: { outDir: string; assetPrefix: stri
       );
     }
 
+    const loaded = { contents: `export default ${JSON.stringify({ src: url, width: meta.width, height: meta.height, format })};`, loader: 'js' as const };
+    if (opts.emit === false) {
+      return loaded;
+    }
+
     const contentType = `image/${format}`;
     const asset: LocalImageAsset = { src: url, width: meta.width, height: meta.height, format, diskPath: toPosixPath(diskPath), contentType };
     opts.assets.set(url, asset);
@@ -99,9 +111,6 @@ export function createImageAssetLoader(opts: { outDir: string; assetPrefix: stri
       await runHook('image:localAssetEmitted', { sourcePath: args.path, diskPath, url, width: meta.width, height: meta.height, format, contentType });
     }
 
-    return {
-      contents: `export default ${JSON.stringify({ src: url, width: meta.width, height: meta.height, format })};`,
-      loader: 'js',
-    };
+    return loaded;
   };
 }

@@ -13,12 +13,15 @@ mock.module('./svelteShaker', () => ({
   resolveSvelteShaker: async () => ({
     name: 'stub-shaker',
     version: '0.0.0-test',
-    // Only Child is slimmed; the rest comes back verbatim, as from the engine, which returns every component.
+    // Only Child and Label are slimmed; the rest comes back verbatim, as from the engine, which returns every component.
     shake: async ({ modules }: ShakeGraph) =>
       Object.fromEntries(
         modules
           .filter((m) => m.kind === 'svelte')
-          .map((m) => [m.id, m.id.endsWith('Child.svelte') ? m.code.replace(/showBadge/g, 'x').replace('.unused { color: red; }', '') : m.code]),
+          .map((m) => [
+            m.id,
+            m.id.endsWith('Child.svelte') ? m.code.replace(/showBadge/g, 'x').replace('.unused { color: red; }', '') : m.code.replace("let { label = 'L' } = $props(); ", ''),
+          ]),
       ),
   }),
 }));
@@ -63,6 +66,19 @@ describe('ComponentRegistry.prepareShake', () => {
       rmSync(dir, { recursive: true, force: true });
       dir = undefined;
     }
+  });
+
+  test('keeps a component in runes mode when the shaker removed its last rune', async () => {
+    dir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-shake-reg-'));
+    const label = path.join(dir, 'Label.svelte');
+    const page = path.join(dir, 'Page.svelte');
+    writeFileSync(label, `<script>let { label = 'L' } = $props(); let n = 0;</script><button onclick={() => { n += 1; }}>{n}</button>`);
+    writeFileSync(page, `<script>import Label from './Label.svelte';</script><Label />`);
+    const registry = makeRegistry(true);
+
+    await registry.prepareShake([page]);
+
+    expect(shakenSources(registry).get(label)).toStartWith('<svelte:options runes={true} /><script>let n = 0;');
   });
 
   test('slims a component and caches its source by absolute path', async () => {

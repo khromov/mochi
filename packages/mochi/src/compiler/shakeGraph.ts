@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { parse, type AST } from 'svelte/compiler';
+import { compile, parse, type AST, type CompileOptions } from 'svelte/compiler';
 import { walk } from 'zimmerframe';
 import { relForDisplay } from '../utils';
 import { sourcePathKey } from './sourcePathKey';
@@ -11,7 +11,6 @@ type Metafile = NonNullable<Awaited<ReturnType<typeof Bun.build>>['metafile']>;
 type ResolvedImports = Map<string, Set<string>>;
 
 const MARKDOWN_FILE = /\.(md|svx)$/;
-const TS_FILE = /\.[mc]?ts$/;
 
 const keyOf = (file: string): string => sourcePathKey(path.resolve(file));
 
@@ -27,6 +26,7 @@ export class ShakeCapture {
   private readonly modules = new Map<string, { id: string; imports: ResolvedImports }>();
   private readonly divergent = new Set<string>();
   private readonly withFallback = new Set<string>();
+  private readonly islands = new Set<string>();
 
   recordComponent(filePath: string, preprocessed: string): void {
     const key = keyOf(filePath);
@@ -41,6 +41,16 @@ export class ShakeCapture {
   recordFallbacks(islandPaths: Iterable<string>): void {
     for (const island of islandPaths) {
       this.withFallback.add(keyOf(island));
+    }
+  }
+
+  /**
+   * Every hydrated, client-only and deferred island. Its props outlive the build that folded them: a server island can be
+   * rendered by path, and a manifest miss rebuilds the browser code from original sources.
+   */
+  recordIslands(islandPaths: Iterable<string>): void {
+    for (const island of islandPaths) {
+      this.islands.add(keyOf(island));
     }
   }
 
@@ -125,7 +135,7 @@ export class ShakeCapture {
       for (const specifier of component ? svelteSpecifiers(code) : jsTranspiler.scanImports(code).map((imp) => imp.path)) {
         imports[specifier] ??= null;
       }
-      return { id, kind: component ? 'svelte' : 'js', code, imports, entry: entries.has(key) };
+      return { id, kind: component ? 'svelte' : 'js', code, imports, entry: entries.has(key) || this.islands.has(key) };
     });
     return { modules: await Promise.all(modules), preserve: [...this.withFallback].filter((key) => included.has(key)).map(idOf) };
   }
@@ -158,13 +168,16 @@ function resolvedImports({ inputs, outputs }: Metafile): [input: string, imports
       const specifier = imp.original ?? imp.path;
       const targets = imports.get(specifier) ?? new Set();
       imports.set(specifier, targets);
-      if (imp.external) {
+      // With `splitting`, an `import()` or `require()` can point at an output chunk, which Bun also marks as external; it
+      // names the chunk's source on the record only from 1.4.3.
+      const chunk = outputs[imp.path];
+      const source = imp.path in inputs ? imp.path : (imp.entryPoint ?? chunk?.entryPoint);
+      if (imp.external && !chunk && source === undefined) {
         continue;
       }
-      // With `splitting`, a dynamic import's `path` is the output chunk; Bun names its source on the record only from 1.4.3.
-      const target = imp.kind === 'dynamic-import' && !(imp.path in inputs) ? (imp.entryPoint ?? outputs[imp.path]?.entryPoint) : imp.path;
+      const target = source ?? (chunk || imp.kind === 'dynamic-import' ? undefined : imp.path);
       if (target === undefined) {
-        throw new Error(`Bun did not report what the dynamic import "${specifier}" in ${relForDisplay(path.resolve(input))} resolves to`);
+        throw new Error(`Bun did not report what the import "${specifier}" in ${relForDisplay(path.resolve(input))} resolves to`);
       }
       targets.add(keyOf(target));
     }
@@ -172,13 +185,34 @@ function resolvedImports({ inputs, outputs }: Metafile): [input: string, imports
   });
 }
 
+/**
+ * `slimmed`, still in runes mode if `original` was: without its last rune Svelte would compile it in legacy mode, where a
+ * plain `let` is reactive. Throws if `slimmed` does not compile.
+ */
+export function keepRunesMode(original: string, slimmed: string, options: CompileOptions): string {
+  const usesRunes = (source: string): boolean => compile(source, { ...options, generate: false }).metadata.runes;
+  if (usesRunes(slimmed) || !usesRunes(original)) {
+    return slimmed;
+  }
+  const existing = parse(slimmed, { modern: true }).options;
+  if (!existing) {
+    return `<svelte:options runes={true} />${slimmed}`;
+  }
+  const attributes = existing.start + '<svelte:options'.length;
+  return `${slimmed.slice(0, attributes)} runes={true}${slimmed.slice(attributes)}`;
+}
+
 const jsTranspiler = new Bun.Transpiler({ loader: 'js' });
 const tsTranspiler = new Bun.Transpiler({ loader: 'ts' });
+const jsxTranspiler = new Bun.Transpiler({ loader: 'tsx' });
 
-/** Without its types: a type-only import or re-export resolves to nothing that Bun reports. */
+/** Without its types and JSX: the shaker parses neither, and a type-only import resolves to nothing that Bun reports. */
 async function scriptSource(file: string): Promise<string> {
   const source = await Bun.file(file).text();
-  return TS_FILE.test(file) ? tsTranspiler.transformSync(source) : source;
+  if (/\.[jt]sx$/.test(file)) {
+    return jsxTranspiler.transformSync(source);
+  }
+  return /\.[mc]?ts$/.test(file) ? tsTranspiler.transformSync(source) : source;
 }
 
 function svelteSpecifiers(code: string): string[] {

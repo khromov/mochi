@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import type { ShakeGraph } from 'mochi-framework';
 import { svelteShakerBackend } from './index';
 
 const child = `<script>let { showBadge = false, label } = $props();</script>
@@ -6,11 +7,11 @@ const child = `<script>let { showBadge = false, label } = $props();</script>
 <strong>{label}</strong>
 <style>.badge { color: gold; } .unused { color: red; }</style>`;
 
-function graph(parent: string) {
+function graph(parent: string): ShakeGraph {
   return {
     modules: [
-      { id: '/app/Child.svelte', kind: 'svelte' as const, code: child, imports: {}, entry: false },
-      { id: '/app/Parent.svelte', kind: 'svelte' as const, code: parent, imports: { './Child.svelte': '/app/Child.svelte' }, entry: true },
+      { id: '/app/Child.svelte', kind: 'svelte', code: child, imports: {}, entry: false },
+      { id: '/app/Parent.svelte', kind: 'svelte', code: parent, imports: { './Child.svelte': '/app/Child.svelte' }, entry: true },
     ],
     preserve: [],
   };

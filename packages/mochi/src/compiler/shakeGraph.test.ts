@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { ShakeCapture } from './shakeGraph';
+import { compile } from 'svelte/compiler';
+import { keepRunesMode, ShakeCapture } from './shakeGraph';
 import type { ShakeModule } from './svelteShaker';
 
 type Metafile = Parameters<ShakeCapture['recordBuild']>[0];
@@ -12,6 +13,34 @@ const metafile = (inputs: Record<string, Partial<Import>[]>, outputs: Record<str
   ({ inputs: Object.fromEntries(Object.entries(inputs).map(([file, imports]) => [file, { bytes: 0, imports }])), outputs }) as unknown as Metafile;
 
 const importOf = (specifier: string, target: string): Partial<Import> => ({ path: target, kind: 'import-statement', original: specifier });
+
+describe('keepRunesMode', () => {
+  const original = `<script>let { label = 'L' } = $props(); let n = 0;</script><button onclick={() => { n += 1; }}>{label}{n}</button>`;
+  const folded = `<script>let n = 0;</script><button onclick={() => { n += 1; }}>{"L"}{n}</button>`;
+  const runesIn = (source: string): boolean => compile(source, { generate: false }).metadata.runes;
+
+  test('keeps a component in runes mode once its last rune is gone', () => {
+    expect(runesIn(folded)).toBe(false);
+    expect(runesIn(keepRunesMode(original, folded, {}))).toBe(true);
+  });
+
+  test('extends the options a component already has', () => {
+    const options = '<svelte:options namespace="svg" />';
+    const kept = keepRunesMode(options + original, options + folded, {});
+    expect(kept).toContain('namespace="svg"');
+    expect(runesIn(kept)).toBe(true);
+  });
+
+  test('changes nothing for a legacy component, or one that still has a rune', () => {
+    const legacy = '<script>export let label; let n = 0;</script>{label}{n}';
+    expect(keepRunesMode(legacy, folded, {})).toBe(folded);
+    expect(keepRunesMode(original, original, {})).toBe(original);
+  });
+
+  test('rejects output that does not compile', () => {
+    expect(() => keepRunesMode(original, '{#if}', {})).toThrow();
+  });
+});
 
 describe('ShakeCapture', () => {
   let dir: string;
@@ -85,6 +114,54 @@ describe('ShakeCapture', () => {
     expect(modules.find((m) => m.id === page)!.imports).toEqual({ './Child.svelte': child });
 
     expect(() => new ShakeCapture().recordBuild(metafile(inputs))).toThrow('./Child.svelte');
+  });
+
+  test('follows an import() or require() that Bun split into a chunk and marked external', async () => {
+    writeFileSync(script, `export const load = () => import('./Child.svelte'); export const now = () => require('./Other.svelte'); export { mount } from 'svelte';`);
+    const capture = new ShakeCapture();
+    capture.recordComponent(child, '<i></i>');
+    capture.recordComponent(other, '<i></i>');
+    const inputs = {
+      [script]: [
+        { path: './chunk-1.js', kind: 'dynamic-import' as const, original: './Child.svelte', external: true },
+        { path: './chunk-2.js', kind: 'require-call' as const, original: './Other.svelte', external: true, entryPoint: other },
+        { path: 'svelte', kind: 'import-statement' as const, external: true },
+      ],
+      [child]: [],
+      [other]: [],
+    };
+    capture.recordBuild(metafile(inputs as Parameters<typeof metafile>[0], { './chunk-1.js': { entryPoint: child }, './chunk-2.js': {} }));
+
+    const { modules } = await capture.toGraph([], included);
+
+    expect(modules.find((m) => m.id === script)!.imports).toEqual({ './Child.svelte': child, './Other.svelte': other, svelte: null });
+    expect(() => new ShakeCapture().recordBuild(metafile(inputs as Parameters<typeof metafile>[0], { './chunk-1.js': {} }))).toThrow('./Child.svelte');
+  });
+
+  test('hands the shaker plain JavaScript for a .tsx module', async () => {
+    const tsx = path.join(dir, 'open.tsx');
+    writeFileSync(tsx, `import Child from './Child.svelte';\nexport const open = (target: HTMLElement): unknown => [Child, target, <b>x</b>];`);
+    const capture = new ShakeCapture();
+    capture.recordComponent(child, '<i></i>');
+    capture.recordBuild(metafile({ [tsx]: [importOf('./Child.svelte', child)], [child]: [] }));
+
+    const { modules } = await capture.toGraph([], included);
+
+    const { code } = modules.find((m) => m.id === tsx)!;
+    expect(code).not.toContain('HTMLElement');
+    expect(code).not.toContain('<b>');
+  });
+
+  test('leaves the props of an island as written', async () => {
+    const capture = new ShakeCapture();
+    capture.recordComponent(page, `<script>import Child from './Child.svelte';</script><Child mochi:defer a />`);
+    capture.recordComponent(child, '<i></i>');
+    capture.recordIslands([child]);
+    capture.recordBuild(metafile({ [page]: [importOf('./Child.svelte', child)], [child]: [] }));
+
+    const { modules } = await capture.toGraph([page], included);
+
+    expect(modules.find((m) => m.id === child)!.entry).toBe(true);
   });
 
   test('refuses what one graph cannot describe', async () => {

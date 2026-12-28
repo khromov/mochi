@@ -120,6 +120,99 @@ export const open = (target: HTMLElement): unknown => mount(Mounted as Component
     expect(result.ssr).not.toContain('FOLDED');
   }, 120_000);
 
+  // Bun splits these into chunks of their own, and then no longer names the component as the import's target.
+  test('keeps what only an import() or a require() needs', async () => {
+    const result = await build(
+      {
+        'Folded.svelte': widget('FOLDED'),
+        'Imported.svelte': widget('IMPORTED'),
+        'Required.svelte': widget('REQUIRED'),
+        'Mounted.svelte': widget('MOUNTED'),
+        'BelowExcluded.svelte': widget('BELOW_EXCLUDED'),
+        'load.ts': `declare const require: (id: string) => { default: unknown };
+export const imported = () => import('./Imported.svelte');
+export const required = () => require('./Required.svelte').default;`,
+        'Excluded.svelte': `<script>const below = import('./BelowExcluded.svelte');</script>
+{#await below then m}<m.default extra={true} label="e" />{/await}`,
+        'Island.svelte': `<script>
+  import { mount } from 'svelte';
+  async function open(target) { mount((await import('./Mounted.svelte')).default, { target, props: { extra: true, label: 'm' } }); }
+</script>
+<button onclick={(e) => open(e.currentTarget)}>open</button>`,
+        'Home.svelte': `<script>
+  import Folded from './Folded.svelte';
+  import Imported from './Imported.svelte';
+  import Required from './Required.svelte';
+  import Mounted from './Mounted.svelte';
+  import BelowExcluded from './BelowExcluded.svelte';
+  import Excluded from './Excluded.svelte';
+  import Island from './Island.svelte';
+  import { imported, required } from './load';
+  const Now = required();
+</script>
+<Folded label="a" /><Imported label="b" /><Required label="c" /><Mounted label="d" /><BelowExcluded label="e" />
+{#await imported() then m}<m.default extra={true} label="f" />{/await}
+<Now extra={true} label="g" /><Excluded /><Island mochi:hydrate />`,
+      },
+      `optimize: { enabled: true, exclude: ['src/Excluded.svelte'] }`,
+    );
+    expectShaken(result);
+    expect(result.ssr).toContain('IMPORTED');
+    expect(result.ssr).toContain('REQUIRED');
+    expect(result.ssr).toContain('BELOW_EXCLUDED');
+    expect(result.client).toContain('MOUNTED');
+    expect(result.ssr).not.toContain('FOLDED');
+  }, 120_000);
+
+  // An email can render a server island by path, and a manifest miss rebuilds every island's browser code unshaken.
+  test('leaves the props of islands as written, and still slims what they render', async () => {
+    const result = await build({
+      'Child.svelte': widget('FOLDED'),
+      'Deferred.svelte': `<script>import Child from './Child.svelte'; let { extra = false } = $props();</script>{#if extra}<b>DEFERRED</b>{/if}<Child label="d" />`,
+      'Hydrated.svelte': `<script>import Child from './Child.svelte'; let { extra = false } = $props();</script>{#if extra}<b>HYDRATED</b>{/if}<Child label="h" />`,
+      'Home.svelte': `<script>import Deferred from './Deferred.svelte'; import Hydrated from './Hydrated.svelte';</script><Deferred mochi:defer /><Hydrated mochi:hydrate />`,
+    });
+    expectShaken(result);
+    expect(result.ssr).toContain('DEFERRED');
+    expect(result.client).toContain('HYDRATED');
+    expect(result.ssr).not.toContain('FOLDED');
+    expect(result.client).not.toContain('FOLDED');
+  }, 120_000);
+
+  test('does not blame the engine for an app that one graph cannot describe', async () => {
+    const result = await build(
+      {
+        'App.svelte': `<button>x</button>`,
+        'Home.svelte': `<script>import App from './App.svelte';</script><App mochi:hydrate />`,
+      },
+      'optimize: true',
+      `import { initExtensions } from '../../mochi/src/extensions';
+initExtensions({ filters: { 'compile:preprocessors': (_, { target }) => [{ markup: ({ content }) => ({ code: content + '<i>' + target + '</i>' }) }] } });`,
+    );
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain('optimization skipped');
+    expect(result.output).toContain('src/App.svelte');
+    expect(result.output).not.toContain('github.com/baseballyama');
+  }, 120_000);
+
+  test('announces an imported image once, at the path that ships', async () => {
+    const result = await build(
+      {
+        'Pic.svelte': `<script>import dot from './dot.png';</script><img src={dot.src} alt="" />`,
+        'Home.svelte': `<script>import Pic from './Pic.svelte';</script><Pic mochi:hydrate />`,
+      },
+      'optimize: true',
+      `import { existsSync, writeFileSync } from 'node:fs';
+import { initExtensions } from '../../mochi/src/extensions';
+writeFileSync('src/dot.png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
+const emitted = new Set();
+initExtensions({ eventHooks: { 'image:localAssetEmitted': ({ diskPath }) => { emitted.add(diskPath); } } });
+process.on('exit', () => console.log('emitted', emitted.size, 'missing', [...emitted].filter((p) => !existsSync(p)).length));`,
+    );
+    expect(result.exitCode).toBe(0);
+    expect(result.output).toContain('emitted 1 missing 0');
+  }, 120_000);
+
   // Mochi renders the children of these islands as their placeholder, which the island itself knows nothing about.
   test('keeps the fallback of an island', async () => {
     const result = await build({
