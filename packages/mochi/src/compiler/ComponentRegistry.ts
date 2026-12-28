@@ -2,6 +2,7 @@ import { preprocess as sveltePreprocess, type CompileOptions, type PreprocessorG
 import path from 'node:path';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import type { BunPlugin } from 'bun';
 import { relForDisplay, resolveArgsPath, toCompileErrorLogs, toPosixPath } from '../utils';
 import { logger } from '../utils/log';
@@ -42,6 +43,7 @@ import { PRERENDER_MODULE_FILTER, createPrerenderModuleLoader, currentPrerenderE
 import { EMAIL_TEMPLATE_DIR } from '../email/templates';
 import { freshImport } from './freshImport';
 import { resolveSvelteShaker } from './svelteShaker';
+import { ShakeCapture } from './shakeGraph';
 import { clientBundleNaming, minifyBuildOutputs, resolveOxcMinify, type MochiJsMinifier } from './jsMinifier';
 import { findOxcDroppedCalls, formatOxcDroppedCall } from './oxcDroppedCalls';
 import prettyBytes from '../vendor/pretty-bytes';
@@ -231,17 +233,13 @@ export class ComponentRegistry extends RegistryCore {
 
   /**
    * Runs the whole-program svelte-shaker pass and caches the slimmed source for the compile `onLoad` handlers. A no-op
-   * in dev, where per-file HMR can't safely reuse a one-time whole-program shake, and any failure falls back to
-   * unshaken disk reads rather than breaking the build.
+   * in dev, where per-file HMR can't safely reuse a one-time whole-program shake. `entrypoints` are the components
+   * rendered by path. A failed shake falls back to unshaken disk reads rather than breaking the build.
    */
-  async prepareShake(appRoot = path.resolve('src')): Promise<void> {
+  async prepareShake(entrypoints: string[]): Promise<void> {
     const opt = this.optimize;
     const enabled = typeof opt === 'object' ? opt.enabled : !!opt;
     if (!enabled || this.development) {
-      return;
-    }
-    if (!fs.existsSync(appRoot)) {
-      logger.warn(`svelte-shaker: no source directory at ${appRoot}; nothing to shake`);
       return;
     }
     // Outside the try because a missing add-on is a config problem, not an engine bug: the loader already warned once
@@ -250,53 +248,77 @@ export class ComponentRegistry extends RegistryCore {
     if (!backend) {
       return;
     }
+    let capture: ShakeCapture;
     try {
-      const { shaken, originals } = await backend.shakeApp(appRoot);
-      if (shaken.size === 0) {
-        logger.warn(`svelte-shaker: no .svelte components found under ${appRoot}; nothing to shake`);
-      }
+      capture = await this.captureShakeGraph(entrypoints);
+    } catch (e) {
+      // The real build comes next and reports what is wrong with the app, island mistakes in their own words.
+      logger.warn(`svelte-shaker: optimization skipped, because bundling the app to analyse it failed: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    try {
       const cwd = process.cwd();
-      const exclude = typeof opt === 'object' ? (opt.exclude ?? []) : [];
-      let excluded = 0;
-      if (exclude.length > 0) {
-        const globs = exclude.map((p) => new Bun.Glob(p));
-        // Snapshot the keys: the loop deletes from `shaken` while iterating it.
-        // oxlint-disable-next-line no-useless-spread
-        for (const id of [...shaken.keys()]) {
-          // Glob patterns are written with forward slashes, so match against
-          // POSIX-ified paths or Windows never excludes anything.
-          const rel = toPosixPath(path.relative(cwd, id));
-          // Excluded files compile from original source. Safe regardless: the
-          // whole-app scan still covered them as call sites of other components.
-          if (globs.some((g) => g.match(rel) || g.match(toPosixPath(id)))) {
-            shaken.delete(id);
-            excluded++;
-          }
-        }
-      }
-      this.shakenSources = shaken;
+      const globs = (typeof opt === 'object' ? (opt.exclude ?? []) : []).map((p) => new Bun.Glob(p));
+      // Glob patterns are written with forward slashes, so match against
+      // POSIX-ified paths or Windows never excludes anything.
+      const isExcluded = (id: string): boolean => globs.some((g) => g.match(toPosixPath(path.relative(cwd, id))) || g.match(toPosixPath(id)));
+      const graph = await capture.toGraph(
+        entrypoints.map((f) => onRealCwd(path.resolve(f))),
+        isExcluded,
+      );
+      const slimmed = await backend.shake(graph);
 
-      // The shake map holds every in-scope component, returning untouched ones verbatim, so its size is the scan count.
-      // Diffing against the originals the engine already read finds what was actually slimmed without a second disk pass.
+      const components = graph.modules.filter((m) => m.kind === 'svelte');
       const changed: { name: string; before: number; after: number }[] = [];
-      for (const [id, out] of shaken) {
-        const original = originals.get(id) ?? out;
-        if (original !== out) {
-          changed.push({ name: relForDisplay(id), before: Buffer.byteLength(original, 'utf8'), after: Buffer.byteLength(out, 'utf8') });
+      // An unchanged component keeps compiling from disk, which finds what the capture already compiled in the cache.
+      this.shakenSources = new Map();
+      for (const { id, code } of components) {
+        const out = slimmed[id];
+        if (out !== undefined && out !== code) {
+          this.shakenSources.set(id, out);
+          changed.push({ name: relForDisplay(id), before: Buffer.byteLength(code, 'utf8'), after: Buffer.byteLength(out, 'utf8') });
         }
       }
-      logger.info(`svelte-shaker: slimmed ${changed.length} of ${shaken.size} component(s)${excluded > 0 ? `, ${excluded} excluded` : ''}`);
+      this.shakenGraph = capture;
+      const excluded = graph.modules.filter((m) => m.kind === 'js' && m.id.endsWith('.svelte')).length;
+      logger.info(`svelte-shaker: slimmed ${changed.length} of ${components.length} component(s)${excluded > 0 ? `, ${excluded} excluded` : ''}`);
       this.reportShake(changed);
     } catch (e) {
       // Empty cache -> every onLoad reads the original source, so a failed shake
       // never breaks the build (`shakenSources.get(path) ?? Bun.file(path)`).
       logger.warn('svelte-shaker: optimization skipped; building from original sources (output is unaffected).');
-      // Naming the engine version matters because it is declared as a `>=` floor: a regressed release can reach users.
+      // Naming the engine version matters because the add-on takes a range of them: a regressed release can reach users.
       logger.warn(
-        `svelte-shaker: this looks like a ${backend.name}@${backend.version} bug — please report it with the error below at https://github.com/baseballyama/svelte-shaker/issues`,
+        `svelte-shaker: if the error below looks like a ${backend.name}@${backend.version} bug, please report it at https://github.com/baseballyama/svelte-shaker/issues`,
       );
       logger.error(e);
       this.shakenSources = new Map();
+    }
+  }
+
+  /** Build the app once, with this registry's own loaders and Bun's own resolution, only to see which module uses which component. */
+  private async captureShakeGraph(entrypoints: string[]): Promise<ShakeCapture> {
+    const outDir = fs.mkdtempSync(path.join(tmpdir(), 'mochi-shake-'));
+    try {
+      const capture = new ShakeCapture();
+      const registry = new ComponentRegistry({
+        development: false,
+        outDir,
+        assetPrefix: this.assetPrefix,
+        svelteConfig: this.svelteConfig,
+        svelteCompiler: this.svelteCompiler,
+        markdown: this.markdown,
+        minifier: 'bun',
+        barrelWarnings: false,
+      });
+      registry.shakeCapture = capture;
+      registry.compileCache = this.compileCache;
+      await registry.compileAll(entrypoints, { deferClientBundle: true });
+      await registry.compileAll([...registry.getServerIslandPaths().values()], { deferClientBundle: true });
+      await registry.finalizeClientBundle();
+      return capture;
+    } finally {
+      fs.rmSync(outDir, { recursive: true, force: true });
     }
   }
 
@@ -384,8 +406,11 @@ export class ComponentRegistry extends RegistryCore {
       );
     }
 
-    for (const f of todo) {
-      mochiEvents.emit('compile:start', { path: f });
+    const capture = this.shakeCapture;
+    if (!capture) {
+      for (const f of todo) {
+        mochiEvents.emit('compile:start', { path: f });
+      }
     }
     const compileStart = performance.now();
     // Captured before either pass so a watcher reset landing between them cannot inline different values into one island.
@@ -474,7 +499,8 @@ export class ComponentRegistry extends RegistryCore {
           return { contents: js.code, loader: 'js' };
         });
         build.onLoad({ filter: /\.svelte$/ }, async (args) => {
-          const raw = shakenSources.get(args.path) ?? (await Bun.file(args.path).text());
+          const shaken = shakenSources.get(args.path);
+          const raw = shaken ?? (await Bun.file(args.path).text());
           const cached = compileCache.get('server', args.path, raw, serverFingerprint, compileCacheStats);
           if (cached) {
             fileHydratables.set(args.path, cached.hydratables);
@@ -488,11 +514,14 @@ export class ComponentRegistry extends RegistryCore {
             }
             return { contents: cached.js, loader: 'js' };
           }
-          const preprocessed = await applyUserPreprocessors(raw, args.path, 'server', development);
+          // The shaker was given preprocessed source, so what it returned needs no second pass.
+          const preprocessed = shaken ?? (await applyUserPreprocessors(raw, args.path, 'server', development));
+          capture?.recordComponent(args.path, preprocessed);
           // Vendored components from node_modules run through the same pass: they carry no `mochi:*` directives, but their
           // scoped CSS is tracked like any other.
           const preprocessResult = cachedPreprocessHydratable(preprocessed, args.path, preprocessCacheStats);
-          const { hydratables, serverIslands, errors, cssMarked } = preprocessResult;
+          const { hydratables, serverIslands, errors, cssMarked, fallbackIslands } = preprocessResult;
+          capture?.recordFallbacks(fallbackIslands);
           fileHydratables.set(args.path, hydratables);
           fileServerIslands.set(args.path, serverIslands);
           filePreprocessErrors.set(args.path, errors);
@@ -562,6 +591,21 @@ export class ComponentRegistry extends RegistryCore {
       metafile: true,
       throw: false,
     });
+
+    if (capture) {
+      if (!result.success) {
+        throw new Error(`Svelte SSR build failed:\n${formatBuildMessages(result.logs)}`);
+      }
+      capture.recordBuild(result.metafile!);
+      for (const si of allServerIslands) {
+        this.serverIslandPaths.set(si.name, si.resolvedPath);
+      }
+      this.hydratableComponents.push(...allHydratables);
+      return;
+    }
+    if (result.success) {
+      this.shakenGraph?.assertCovers(result.metafile!);
+    }
 
     // Detection recomputes nested-hydration and unresolved-island errors for every file in this batch, so prior ones for
     // the recompiled files are dropped first — otherwise a fixed mistake keeps 500-ing every page until a restart and an
@@ -974,6 +1018,7 @@ export class ComponentRegistry extends RegistryCore {
     const userCompilerOptions = this.svelteConfig.compilerOptions ?? {};
     const markdown = this.markdown;
     const shakenSources = this.shakenSources;
+    const capture = this.shakeCapture;
     const compileCacheStats = createCompileCacheStats();
     const backend = await resolveSvelteCompiler(this.svelteCompiler);
     const clientFingerprint = compileFingerprint(userCompilerOptions, development, backendId(backend));
@@ -1069,7 +1114,7 @@ export class ComponentRegistry extends RegistryCore {
         build.onLoad({ filter: /.*/, namespace: SERVER_ONLY_MODULE_NAMESPACE }, async (args) => {
           const source = await Bun.file(args.path).text();
           const scan = scanServerOnlyExports(source);
-          for (const w of scan.warnings) {
+          for (const w of capture ? [] : scan.warnings) {
             logger.warn(`[mochi] ${relForDisplay(args.path)}: ${w}`);
           }
           return { contents: buildServerOnlyStubModule(relForDisplay(args.path), scan), loader: 'js' };
@@ -1094,7 +1139,8 @@ export class ComponentRegistry extends RegistryCore {
             await reportCompiled(cached.js);
             return { contents: cached.js, loader: 'js' };
           }
-          const preprocessed = await applyUserPreprocessors(source, args.path, 'client', development);
+          const preprocessed = shaken ?? (await applyUserPreprocessors(source, args.path, 'client', development));
+          capture?.recordComponent(args.path, preprocessed);
           const { js } = backend.compile(
             preprocessed,
             mergeCompilerOptions(userCompilerOptions, {
@@ -1144,6 +1190,11 @@ export class ComponentRegistry extends RegistryCore {
     if (!result.success) {
       throw new Error(`Svelte client build failed:\n${formatBuildMessages(result.logs)}`);
     }
+    if (capture) {
+      capture.recordBuild(result.metafile!, Object.keys(filesMap));
+      return;
+    }
+    this.shakenGraph?.assertCovers(result.metafile!, Object.keys(filesMap));
 
     // Post-bundle, because a plugin can't reach the printed chunks: `onLoad` only sees pre-bundle modules Bun then
     // re-prints, and `onEnd` returns `void` after `outdir` is already written. Every chunk is minified before any is

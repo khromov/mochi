@@ -20,7 +20,7 @@ describe('ComponentRegistry.prepareShake (add-on not installed)', () => {
     const info = spyOn(logger, 'info').mockImplementation(() => {});
     const registry = new ComponentRegistry({ development: false, optimize: true });
 
-    await registry.prepareShake(process.cwd());
+    await registry.prepareShake([]);
 
     expect(shakenSources(registry).size).toBe(0);
     // A missing package is a config problem, not an engine bug: none of the failure-path noise applies.

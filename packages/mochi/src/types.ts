@@ -783,13 +783,13 @@ export interface MochiServeOptions {
    * Run the whole-program [svelte-shaker](https://github.com/baseballyama/svelte-shaker) pass before compiling, slimming
    * `.svelte` source (prop folding, dead-branch removal, CSS narrowing) so the Svelte compiler emits less code.
    *
-   * **Production only**, since shaking is whole-program and per-file HMR can't safely reuse a one-time shake; the scan covers
-   * `./src`. `mochi-framework build` reads this straight from your entry's `Mochi.serve()` call, keeping the manifest in sync.
+   * **`mochi-framework build` only**, which reads this straight from your entry's `Mochi.serve()` call: shaking needs every use
+   * of a component, so per-file HMR can't reuse it and a server without a prebuilt manifest compiles from the original sources.
    *
    * Pass `true` to shake everything, or an object with `enabled: true` plus `exclude`. Default: `false`.
    *
    * Requires the optional `@mochi-framework/svelte-shaker` package (`bun add -d @mochi-framework/svelte-shaker`); without
-   * it Mochi warns once at boot and compiles from the original sources.
+   * the build warns once and compiles from the original sources.
    */
   optimize?: boolean | MochiSvelteShakerOptions;
   /**

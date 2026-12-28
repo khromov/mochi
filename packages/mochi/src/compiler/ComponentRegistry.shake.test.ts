@@ -1,34 +1,25 @@
 import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { MochiSvelteShakerOptions } from '../types';
 import { logger } from '../utils/log';
+import type { ShakeGraph } from './svelteShaker';
 
 // The engine now lives in the optional `@mochi-framework/svelte-shaker` add-on, which owns its own real-engine tests.
 // What's under test here is the framework's plumbing around it — gating, exclude globs, the cache, the size report — so
-// a deterministic stub is a better fixture than the engine, whose exact output can shift on a floor-range bump.
+// a deterministic stub is a better fixture than the engine, whose exact output can shift on a version bump.
 // Per-file process isolation keeps this module mock from leaking into other tests.
 mock.module('./svelteShaker', () => ({
   resolveSvelteShaker: async () => ({
     name: 'stub-shaker',
     version: '0.0.0-test',
-    shakeApp: (appRoot: string) => {
-      const shaken = new Map<string, string>();
-      const originals = new Map<string, string>();
-      for (const name of readdirSync(appRoot)) {
-        if (!name.endsWith('.svelte')) {
-          continue;
-        }
-        const abs = path.join(appRoot, name);
-        const source = readFileSync(abs, 'utf8');
-        originals.set(abs, source);
-        // Only Child is slimmed; Parent comes back verbatim — mirroring a real whole-app scan, which returns every
-        // in-scope component but changes only some of them.
-        shaken.set(abs, name === 'Child.svelte' ? source.replace(/showBadge/g, 'x').replace('.unused { color: red; }', '') : source);
-      }
-      return Promise.resolve({ shaken, originals });
-    },
+    // Only Child is slimmed; the rest comes back verbatim, as from the engine, which returns every component.
+    shake: async ({ modules }: ShakeGraph) =>
+      Object.fromEntries(
+        modules
+          .filter((m) => m.kind === 'svelte')
+          .map((m) => [m.id, m.id.endsWith('Child.svelte') ? m.code.replace(/showBadge/g, 'x').replace('.unused { color: red; }', '') : m.code]),
+      ),
   }),
 }));
 
@@ -45,7 +36,7 @@ function makeRegistry(opt: boolean | MochiSvelteShakerOptions): InstanceType<typ
 
 /** A two-component app where `Child`'s `showBadge` prop never varies (foldable). */
 function writeFoldableApp(): { dir: string; child: string; parent: string } {
-  const dir = mkdtempSync(path.join(tmpdir(), 'shake-reg-'));
+  const dir = mkdtempSync(path.join(import.meta.dir, '..', '..', '.mochi-shake-reg-'));
   const child = path.join(dir, 'Child.svelte');
   const parent = path.join(dir, 'Parent.svelte');
   writeFileSync(
@@ -79,13 +70,13 @@ describe('ComponentRegistry.prepareShake', () => {
     dir = app.dir;
     const registry = makeRegistry(true);
 
-    await registry.prepareShake(app.dir);
+    await registry.prepareShake([app.parent]);
 
     const cache = shakenSources(registry);
-    // The whole-app scan covers every component, so both are cached...
-    expect(cache.has(app.parent)).toBe(true);
+    // Unchanged, so it compiles from disk...
+    expect(cache.has(app.parent)).toBe(false);
     const slimmedChild = cache.get(app.child);
-    // ...but Child's entry is the slimmed output: prop folded, CSS gone.
+    // ...while Child's entry is the slimmed output: prop folded, CSS gone.
     expect(slimmedChild).toBeDefined();
     expect(slimmedChild).not.toContain('showBadge');
     expect(slimmedChild).not.toContain('.unused');
@@ -96,13 +87,10 @@ describe('ComponentRegistry.prepareShake', () => {
     dir = app.dir;
     const registry = makeRegistry({ enabled: true, exclude: ['**/Child.svelte'] });
 
-    await registry.prepareShake(app.dir);
+    await registry.prepareShake([app.parent]);
 
-    const cache = shakenSources(registry);
-    // Excluded → absent from the cache, so the onLoad handler falls back to disk.
-    expect(cache.has(app.child)).toBe(false);
-    // The scan still covered Parent as a call site, so it remains cached.
-    expect(cache.has(app.parent)).toBe(true);
+    // Absent from the cache, so the onLoad handler falls back to disk.
+    expect(shakenSources(registry).has(app.child)).toBe(false);
   });
 
   test('logs a per-component before → after breakdown', async () => {
@@ -111,7 +99,7 @@ describe('ComponentRegistry.prepareShake', () => {
     const info = spyOn(logger, 'info');
     const registry = makeRegistry({ enabled: true });
 
-    await registry.prepareShake(app.dir);
+    await registry.prepareShake([app.parent]);
 
     const lines = info.mock.calls.map((c) => String(c[0]));
     // One of the two scanned components changed, so the count distinguishes changed from scanned.
@@ -125,31 +113,8 @@ describe('ComponentRegistry.prepareShake', () => {
     dir = app.dir;
     const registry = makeRegistry({ enabled: false });
 
-    await registry.prepareShake(app.dir);
+    await registry.prepareShake([app.parent]);
 
     expect(shakenSources(registry).size).toBe(0);
-  });
-
-  test('warns and stays empty when the source directory is missing', async () => {
-    const warn = spyOn(logger, 'warn');
-    const registry = makeRegistry(true);
-
-    await registry.prepareShake(path.join(tmpdir(), 'shake-does-not-exist-xyz'));
-
-    expect(shakenSources(registry).size).toBe(0);
-    expect(warn.mock.calls.some((c) => String(c[0]).includes('no source directory'))).toBe(true);
-    warn.mockRestore();
-  });
-
-  test('warns when the directory has no .svelte components', async () => {
-    dir = mkdtempSync(path.join(tmpdir(), 'shake-reg-empty-'));
-    const warn = spyOn(logger, 'warn');
-    const registry = makeRegistry(true);
-
-    await registry.prepareShake(dir);
-
-    expect(shakenSources(registry).size).toBe(0);
-    expect(warn.mock.calls.some((c) => String(c[0]).includes('no .svelte components'))).toBe(true);
-    warn.mockRestore();
   });
 });

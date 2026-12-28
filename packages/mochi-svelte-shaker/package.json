@@ -47,7 +47,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "svelte-shaker": ">=0.18.1 <0.20.0"
+    "svelte-shaker": ">=0.20.0 <0.21.0"
   },
   "peerDependencies": {
     "mochi-framework": ">=0.10.0",

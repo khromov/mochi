@@ -1,10 +1,23 @@
 import { logger } from '../utils/log';
 
-export interface ShakeAppResult {
-  /** absPath → slimmed `.svelte` source for every in-scope component. */
-  shaken: Map<string, string>;
-  /** absPath → original on-disk source, captured during the shake's own reads */
-  originals: Map<string, string>;
+/** One module of the app, as `svelte-shaker` takes it. */
+export interface ShakeModule {
+  /** Absolute path. */
+  id: string;
+  kind: 'svelte' | 'js';
+  /** For a component: the preprocessed source, as the Svelte compiler would get it. */
+  code: string;
+  /** Import specifier → the module it resolves to, or `null` when no component can be reached through it. */
+  imports: Record<string, string | null>;
+  /** Whether something outside the graph uses the module, as a route does its page. */
+  entry: boolean;
+}
+
+/** Every component of the app and every module that leads to one. */
+export interface ShakeGraph {
+  modules: ShakeModule[];
+  /** Ids of components whose call sites have to stay as written. */
+  preserve: string[];
 }
 
 /**
@@ -17,7 +30,8 @@ export interface SvelteShakerBackend {
   readonly name: string;
   /** Engine version, announced once at boot so a bump is visible in build logs. */
   readonly version: string;
-  shakeApp(appRoot: string): Promise<ShakeAppResult>;
+  /** Resolves to the slimmed source of every `svelte` module, by id. */
+  shake(graph: ShakeGraph): Promise<Record<string, string>>;
 }
 
 // Held in a variable so the `import()` below stays statically unanalysable: an absent optional peer must surface as a
@@ -27,7 +41,7 @@ const SHAKER_SPECIFIER = '@mochi-framework/svelte-shaker';
 /** @internal Exported so the fallback path can be tested without a broken install. */
 export function isShakerBackend(value: unknown): value is SvelteShakerBackend {
   const b = value as Partial<SvelteShakerBackend> | undefined;
-  return typeof b?.shakeApp === 'function' && typeof b.name === 'string' && typeof b.version === 'string';
+  return typeof b?.shake === 'function' && typeof b.name === 'string' && typeof b.version === 'string';
 }
 
 /**

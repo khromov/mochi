@@ -665,9 +665,6 @@ export class Mochi {
         barrelWarnings: options.barrelWarnings,
         fonts: options.fonts,
       });
-      // No-op in dev or when the option is off; production-without-manifest
-      // compiles at startup, so the shake must run before the first compile.
-      await compiling.prepareShake();
       if (development) {
         devRegistry = compiling;
         // outDir is the dev-only dir (.mochi/dev). Wipe it whole each startup so
@@ -685,6 +682,10 @@ export class Mochi {
             `and server islands compile on the first request, making cold starts and initial responses ` +
             `much slower. Run \`mochi-framework build\` before \`start\` to precompile and bake the manifest.`,
         );
+        // Any component can still be rendered by path later, with props the shaker would have had to know about.
+        if (typeof options.optimize === 'object' ? options.optimize.enabled : options.optimize) {
+          logger.warn('svelte-shaker: `optimize` only applies to `mochi-framework build`, so this server compiles from the original sources.');
+        }
       }
       registry = compiling;
     }

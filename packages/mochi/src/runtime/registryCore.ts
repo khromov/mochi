@@ -12,6 +12,7 @@ import type { MarkdownConfig, MochiBarrelWarningOptions, MochiFontOptions, Mochi
 import type { HydratableComponent } from '../compiler/svelteAstPreprocess';
 import { CompileCache } from '../compiler/compileCache';
 import type { MochiSvelteConfig } from '../compiler/svelteConfig';
+import type { ShakeCapture } from '../compiler/shakeGraph';
 import type { MochiSvelteCompiler } from '../compiler/svelteCompilerBackend';
 import { decodeSourcePath } from '../compiler/manifestPaths';
 import { HYDRATABLE_CONTEXT_KEY } from '../islands/isHydratable';
@@ -241,11 +242,15 @@ export class RegistryCore {
   protected pendingBarrels: HeavyBarrel[] = [];
   /** absPath → slimmed `.svelte` source from the last `prepareShake()`; empty when shaking is off. */
   protected shakenSources: Map<string, string> = new Map();
+  /** Set on the throwaway registry whose builds only record the component graph for `prepareShake()`. */
+  protected shakeCapture: ShakeCapture | undefined;
+  /** What `shakenSources` was decided on; every later build of this registry is held to it. */
+  protected shakenGraph: ShakeCapture | undefined;
   protected errors: MochiCompileError[] = [];
   /** Bumped each time `buildClientBundle()` runs; read+reset by `recompileAll()`. */
   protected clientBundleCallCount = 0;
   /** Instance-scoped so two registries with different markdown/preprocessor config can't serve each other stale output for the same path — see {@link CompileCache}. */
-  readonly compileCache = new CompileCache();
+  compileCache = new CompileCache();
 
   constructor(opts: ComponentRegistryOptions = {}) {
     this.development = opts.development ?? true;
