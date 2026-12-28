@@ -18,6 +18,8 @@ export interface VisitorOptions {
   blockStorage?: boolean;
   /** Loads every page as if it were inside an iframe. */
   framed?: boolean;
+  /** Fetches linked stylesheets, which happy-dom leaves off by default, for a test that reads computed styles. */
+  loadStylesheets?: boolean;
 }
 
 /** A browser tab running the interstitial's real client bundle against a real server. */
@@ -37,6 +39,7 @@ export class Visitor {
       settings: {
         enableJavaScriptEvaluation: true,
         suppressInsecureJavaScriptEnvironmentWarning: true,
+        enableCSSFileLoading: options.loadStylesheets ?? false,
         device: { prefersColorScheme: options.colorScheme ?? 'light' },
         navigation: {
           beforeContentCallback: (window) => {
