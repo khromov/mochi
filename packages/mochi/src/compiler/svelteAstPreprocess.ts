@@ -102,7 +102,7 @@ export interface PreprocessResult {
  * Independently of directives, a component whose scoped CSS can only match its own markup gets a `markRenderedCss`
  * prologue so the page links its stylesheet only when it rendered (see `cssTracking.ts`).
  */
-export function preprocessHydratable(source: string, filePath: string): PreprocessResult {
+export function preprocessHydratable(source: string, filePath: string, islandNamespace = ''): PreprocessResult {
   const hasDirectives = source.includes('mochi:hydrate') || source.includes('mochi:defer') || source.includes('mochi:clientOnly');
   if (!hasDirectives && !source.includes('<style')) {
     return { transformed: source, hydratables: [], serverIslands: [], errors: [], cssMarked: false };
@@ -222,7 +222,7 @@ export function preprocessHydratable(source: string, filePath: string): Preproce
       // Per-component-file identity keying the `component-name` attribute, the server-island endpoint path, the
       // props-encryption AAD, the `__MOCHI_*__<id>__` placeholders, and the registry maps — see `islandIdentity`
       // for why the bare `comp.name` below, still used for the Svelte tag and error text, can't serve as the key.
-      const islandKey = islandIdentity(comp.name, resolved, exportName);
+      const islandKey = islandIdentity(comp.name, resolved, exportName, islandNamespace);
 
       for (const attr of comp.attributes) {
         if (attr.type === 'Attribute' && attr.name === 'islandId') {
@@ -499,12 +499,13 @@ export function preprocessHydratable(source: string, filePath: string): Preproce
  * so two machines building the same commit produce identical island names, and
  * with them identical client bundle filenames and SSR'd HTML. Named exports mix
  * the export name into the hash so two exports of one module (or two local
- * aliases of different exports) stay distinct.
+ * aliases of different exports) stay distinct. So does a namespace, which tells
+ * apart the islands of two registries that serve the same app.
  */
-function islandIdentity(name: string, resolvedPath: string, exportName: string): string {
+function islandIdentity(name: string, resolvedPath: string, exportName: string, namespace: string): string {
   const encoded = encodeSourcePath(resolvedPath);
   const identity = exportName === 'default' ? encoded : `${encoded}#${exportName}`;
-  return `${name}_${Bun.hash(identity).toString(36)}`;
+  return `${name}_${Bun.hash(namespace + identity).toString(36)}`;
 }
 
 interface MochiDirectives {

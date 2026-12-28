@@ -1,15 +1,16 @@
-import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test';
+import { afterEach, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { MarkdownConfig, MochiSvelteShakerOptions } from '../types';
 import { initExtensions } from '../extensions';
+import { initMochiConfig } from '../mochiConfig';
 import { MochiCookieJar } from '../runtime/cookies';
 import { requestContext, type MochiRequestContext } from '../runtime/requestContext';
 import { logger } from '../utils/log';
 import type { ShakeModule } from './svelteShaker';
 
 // The real engine is tested in `@mochi-framework/svelte-shaker`, which owns it. Under test here is what the framework does
-// around it, so a stub that records its input and removes a fixed piece of markup is the better fixture.
+// around it, so a stub that records its input, removes a fixed piece of markup and stamps its output is the better fixture.
 let received: ShakeModule[] = [];
 mock.module('./svelteShaker', () => ({
   resolveSvelteShaker: async () => ({
@@ -17,7 +18,7 @@ mock.module('./svelteShaker', () => ({
     version: '0.0.0-test',
     shakeModules: async (modules: ShakeModule[]) => {
       received = modules;
-      return new Map(modules.filter((m) => m.kind === 'svelte').map((m) => [m.id, m.code.replace('{#if badge}<b>BADGE</b>{/if}', '')]));
+      return new Map(modules.filter((m) => m.kind === 'svelte').map((m) => [m.id, m.code.replace('{#if badge}<b>BADGE</b>{/if}', '').replace('ORIGINAL', 'SHAKEN')]));
     },
   }),
 }));
@@ -118,19 +119,6 @@ describe('prepareShake', () => {
     warn.mockRestore();
   });
 
-  test('compiles from original sources again once an entrypoint outside the shake turns up', async () => {
-    const at = writeApp({
-      'Child.svelte': CHILD,
-      'Page.svelte': `<script>import Child from './Child.svelte';</script>\n<Child label="a" />`,
-      'Late.svelte': `<script>import Child from './Child.svelte';</script>\n<Child label="b" badge />`,
-    });
-    const registry = makeRegistry(at);
-    await registry.prepareShake([at('Page.svelte')]);
-
-    expect(await render(registry, at('Page.svelte'))).not.toContain('BADGE');
-    expect(await render(registry, at('Late.svelte'))).toContain('BADGE');
-  });
-
   test('does not run the user preprocessors a second time on shaken source', async () => {
     const at = writeApp({ 'Page.svelte': `<script>let { badge } = $props();</script>\n{#if badge}<b>BADGE</b>{/if}<i>x</i>` });
     initExtensions({
@@ -144,6 +132,97 @@ describe('prepareShake', () => {
     expect(shakenSources(registry).has(at('Page.svelte'))).toBe(true);
     expect(html.match(/<u>once<\/u>/g)).toHaveLength(1);
     initExtensions({});
+  });
+});
+
+// Hydration needs the server module and the browser code of an island to come from the same source. In production without a
+// manifest, components keep compiling while pages are served, and the shake cannot cover an entrypoint it never saw.
+describe('an entrypoint the shake did not see', () => {
+  const APP = {
+    'Kid.svelte': `<script>let { badge = false } = $props();</script>\n<i>ORIGINAL</i>{#if badge}<b>BADGE</b>{/if}`,
+    'Isl.svelte': `<script>import Kid from './Kid.svelte';</script>\n<Kid />`,
+    'Slow.svelte': `<script>import Isl from './Isl.svelte';</script>\n<Isl mochi:hydrate />`,
+    'Page.svelte': `<script>import Isl from './Isl.svelte'; import Slow from './Slow.svelte';</script>\n<Isl mochi:hydrate /><Slow mochi:defer />`,
+    'Welcome.svelte': `<p>hi</p>`,
+    'Late.svelte': `<script>import Isl from './Isl.svelte'; import Kid from './Kid.svelte';</script>\n<Isl mochi:hydrate /><Kid badge />`,
+  };
+
+  async function boot(): Promise<{ registry: InstanceType<typeof ComponentRegistry>; at: (file: string) => string }> {
+    const at = writeApp(APP);
+    const registry = makeRegistry(at);
+    await registry.prepareShake([at('Page.svelte')]);
+    await registry.compileAll([at('Page.svelte')]);
+    return { registry, at };
+  }
+
+  // A deferred island seals its props with the key from here.
+  beforeAll(() => initMochiConfig({ development: false }));
+
+  const versionsIn = (code: string): string[] => ['ORIGINAL', 'SHAKEN'].filter((version) => code.includes(version));
+
+  /** Which version of `Kid` the one island in `file` has in its server HTML, and which in the browser code it loads. */
+  async function islandVersions(registry: InstanceType<typeof ComponentRegistry>, file: string): Promise<{ server: string[]; browser: string[] }> {
+    const html = await render(registry, file);
+    const [, url, island] = /<mochi-hydratable-island[^>]* component-url="([^"]+)"[^>]*>(.*?)<\/mochi-hydratable-island>/s.exec(html)!;
+    const loaded = new Map<string, string>();
+    const queue = [url!];
+    while (queue.length > 0) {
+      const next = queue.pop()!;
+      if (!loaded.has(next)) {
+        const code = registry.getClientFile(next)!;
+        loaded.set(next, code);
+        queue.push(...(code.match(/\/_mochi\/client\/[\w.-]+\.js/g) ?? []));
+      }
+    }
+    return { server: versionsIn(island!), browser: versionsIn([...loaded.values()].join('\n')) };
+  }
+
+  const SHAKEN = { server: ['SHAKEN'], browser: ['SHAKEN'] };
+
+  test('an email rendered before a server island is first fetched leaves both on shaken source', async () => {
+    const { registry, at } = await boot();
+
+    expect((await registry.renderStatic(at('Welcome.svelte'))).body).toContain('hi');
+
+    expect(await islandVersions(registry, at('Slow.svelte'))).toEqual(SHAKEN);
+    expect(await islandVersions(registry, at('Page.svelte'))).toEqual(SHAKEN);
+  });
+
+  test('an email rendered while a server island compiles does too', async () => {
+    const { registry, at } = await boot();
+
+    await Promise.all([registry.compileAll([at('Slow.svelte')]), registry.renderStatic(at('Welcome.svelte'))]);
+
+    expect(await islandVersions(registry, at('Slow.svelte'))).toEqual(SHAKEN);
+    expect(await islandVersions(registry, at('Page.svelte'))).toEqual(SHAKEN);
+  });
+
+  test('one with a hydrated island gets original source on both sides, and changes nothing for the others', async () => {
+    const { registry, at } = await boot();
+    const before = await render(registry, at('Page.svelte'));
+
+    expect(await islandVersions(registry, at('Late.svelte'))).toEqual({ server: ['ORIGINAL'], browser: ['ORIGINAL'] });
+
+    expect(await islandVersions(registry, at('Slow.svelte'))).toEqual(SHAKEN);
+    expect(await islandVersions(registry, at('Page.svelte'))).toEqual(SHAKEN);
+    // A document that is already in a browser still has to find its scripts.
+    expect(await render(registry, at('Page.svelte'))).toBe(before);
+  });
+
+  test('renders what a prop the shake removed is for', async () => {
+    const { registry, at } = await boot();
+
+    expect(await render(registry, at('Late.svelte'))).toContain('<b>BADGE</b>');
+    expect(await render(registry, at('Page.svelte'))).not.toContain('BADGE');
+  });
+
+  test('reports its compile errors', async () => {
+    const { registry, at } = await boot();
+    writeFileSync(at('Broken.svelte'), `<Missing mochi:hydrate />`);
+
+    await registry.compileAll([at('Broken.svelte')]).catch(() => {});
+
+    expect(registry.getErrors()).toMatchObject([{ kind: 'unresolved-island', component: 'Missing' }]);
   });
 });
 

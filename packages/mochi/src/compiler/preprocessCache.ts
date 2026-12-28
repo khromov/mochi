@@ -12,8 +12,9 @@ export function createPreprocessCacheStats(): PreprocessCacheStats {
   return { hits: 0, misses: 0 };
 }
 
-export function cachedPreprocessHydratable(source: string, filePath: string, stats?: PreprocessCacheStats): PreprocessResult {
-  const entry = memCache.get(filePath);
+export function cachedPreprocessHydratable(source: string, filePath: string, stats?: PreprocessCacheStats, islandNamespace = ''): PreprocessResult {
+  const key = islandNamespace + filePath;
+  const entry = memCache.get(key);
   // String `===` is a value compare, so any byte change in the source invalidates the entry.
   if (entry && entry.source === source) {
     if (stats) {
@@ -24,8 +25,8 @@ export function cachedPreprocessHydratable(source: string, filePath: string, sta
     }
     return entry.result;
   }
-  const result = preprocessHydratable(source, filePath);
-  memCache.set(filePath, { source, result });
+  const result = preprocessHydratable(source, filePath, islandNamespace);
+  memCache.set(key, { source, result });
   if (stats) {
     stats.misses++;
   }

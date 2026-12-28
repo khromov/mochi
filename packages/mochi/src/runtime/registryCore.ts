@@ -87,6 +87,8 @@ export interface ComponentRegistryOptions {
    * would never surface there. Default: `false`.
    */
   bufferBarrelWarnings?: boolean;
+  /** Mixed into every island name, for a registry that serves an app next to another one. Default: none. */
+  islandNamespace?: string;
 }
 
 // Runs once per compiled-component entry (compileAll / fromManifest) so renderComponent reads these lookups instead of
@@ -241,8 +243,11 @@ export class RegistryCore {
   protected pendingBarrels: HeavyBarrel[] = [];
   /** absPath → slimmed component source from the last `prepareShake()`, already preprocessed; empty when shaking is off. */
   protected shakenSources: Map<string, string> = new Map();
-  /** The entrypoints `shakenSources` is valid for; compiling any other one drops it. */
+  /** The entrypoints `shakenSources` is valid for; any other one compiles in `originals`. */
   protected shakenEntries: Set<string> = new Set();
+  /** Compiles and renders, from original sources, whatever the shake did not see; created by the first such entrypoint. */
+  protected originals: RegistryCore | undefined;
+  protected readonly islandNamespace: string;
   protected errors: MochiCompileError[] = [];
   /** Bumped each time `buildClientBundle()` runs; read+reset by `recompileAll()`. */
   protected clientBundleCallCount = 0;
@@ -269,6 +274,12 @@ export class RegistryCore {
     this.barrelIgnore = new Set(typeof bw === 'object' ? (bw.ignore ?? []) : []);
     this.barrelMinBytes = (typeof bw === 'object' ? bw.minBytes : undefined) ?? 50 * 1024;
     this.barrelBuffering = opts.bufferBarrelWarnings ?? false;
+    this.islandNamespace = opts.islandNamespace ?? '';
+  }
+
+  /** The registry whose pages emit the server island `name`. It has to render it too, because a document can run only one browser bundle. */
+  getServerIslandOwner(name: string): RegistryCore {
+    return this.originals?.serverIslandPaths.has(name) ? this.originals : this;
   }
 
   getServerIslandPath(name: string): string | undefined {
@@ -349,6 +360,9 @@ export class RegistryCore {
     await this.compile(filename);
     const key = sourcePath(filename);
     const entry = this.compiledComponents.get(key);
+    if (!entry && this.originals) {
+      return this.originals.renderStatic(filename, props);
+    }
     if (!entry) {
       throw new Error(`renderStatic: failed to compile ${filename}`);
     }
@@ -428,7 +442,11 @@ export class RegistryCore {
   ): Promise<RenderResult> {
     await this.compile(filename);
     const entryKey = sourcePath(filename);
-    const { module: mod, cssComponents, hydratables, hydratablesByName, hydratablesByPath, islandPaths } = this.compiledComponents.get(entryKey)!;
+    const entry = this.compiledComponents.get(entryKey);
+    if (!entry && this.originals) {
+      return this.originals.renderComponent(filename, props, opts);
+    }
+    const { module: mod, cssComponents, hydratables, hydratablesByName, hydratablesByPath, islandPaths } = entry!;
 
     const development = this.development;
     const componentBaseName = path.basename(filename, path.extname(filename));
@@ -796,16 +814,16 @@ export class RegistryCore {
   }
 
   getClientFile(urlPath: string): string | undefined {
-    return this.clientFiles.get(urlPath);
+    return this.clientFiles.get(urlPath) ?? this.originals?.getClientFile(urlPath);
   }
 
   getFontAsset(urlPath: string): { diskPath: string; contentType: string } | undefined {
-    return this.fontAssets.get(urlPath) ?? this.devStaleFontAssets.get(urlPath);
+    return this.fontAssets.get(urlPath) ?? this.devStaleFontAssets.get(urlPath) ?? this.originals?.getFontAsset(urlPath);
   }
 
   /** A non-font asset Bun wrote beside a bundled stylesheet, served from where that stylesheet's relative `url()` lands. */
   getImportedCssAsset(urlPath: string): { diskPath: string; contentType: string } | undefined {
-    return this.importCssAssets.get(urlPath);
+    return this.importCssAssets.get(urlPath) ?? this.originals?.getImportedCssAsset(urlPath);
   }
 
   getFontAssets(): Map<string, { diskPath: string; contentType: string }> {
@@ -828,7 +846,7 @@ export class RegistryCore {
   }
 
   getErrors(): MochiCompileError[] {
-    return this.errors;
+    return this.originals ? [...this.errors, ...this.originals.getErrors()] : this.errors;
   }
 
   /** Whether a served stylesheet URL is a variant bundled for a font-subset request. */

@@ -1759,7 +1759,8 @@ export class Mochi {
       const hydrateMode = isAlsoHydrateMode(rawHydrateMode) ? rawHydrateMode : null;
 
       // Look up the component path
-      const componentPath = registry.getServerIslandPath(componentName);
+      const owner = registry.getServerIslandOwner(componentName);
+      const componentPath = owner.getServerIslandPath(componentName);
       if (!componentPath) {
         return new Response('Unknown server island component', { status: 404 });
       }
@@ -1775,7 +1776,7 @@ export class Mochi {
         // find this island; `compileAll` warns about any manifest miss, so the
         // request-path compile this endpoint is supposed to prevent is never
         // silent.
-        await registry.compile(componentPath);
+        await owner.compile(componentPath);
         let result: RenderResult;
         try {
           // Namespacing via `idPrefix` keeps `$props.id()` values from this
@@ -1783,7 +1784,7 @@ export class Mochi {
           // emitted (both renders otherwise start their uid counter at `s1`).
           // Svelte rejects prefixes containing `--`, so guard against tokens
           // signed by an older deploy carrying an incompatible id.
-          result = await registry.renderComponent(componentPath, props as Record<string, unknown>, {
+          result = await owner.renderComponent(componentPath, props as Record<string, unknown>, {
             stripMarkers: false,
             ...(islandId && !islandId.includes('--') ? { idPrefix: islandId } : {}),
             // An also-hydrate island's standalone render seeds the
@@ -1792,7 +1793,7 @@ export class Mochi {
             // islands. Pure `mochi:defer` never hydrates, so no context.
             ...(hydrateMode !== null ? { context: new Map<unknown, unknown>([[HYDRATABLE_CONTEXT_KEY, true]]) } : {}),
             // Named-export islands render that export, not the module's default.
-            ...(registry.getServerIslandExport(componentName) ? { exportName: registry.getServerIslandExport(componentName) } : {}),
+            ...(owner.getServerIslandExport(componentName) ? { exportName: owner.getServerIslandExport(componentName) } : {}),
           });
         } catch (err) {
           const e = err instanceof Error ? err : new Error(String(err));
@@ -1820,7 +1821,7 @@ export class Mochi {
         let body = result.body;
 
         if (isAlsoHydrateMode(hydrateMode)) {
-          const componentUrl = registry.getComponentEntryUrl(componentName);
+          const componentUrl = owner.getComponentEntryUrl(componentName);
           const serializedProps = devalueStringify(props);
 
           let hydrateAttrs = `component-name="${componentName}"`;
@@ -1839,15 +1840,15 @@ export class Mochi {
         // island's own scoped CSS is excluded, since the wrapper's `css-url` attribute already loads it.
         // A font-subset stylesheet is left to the host page, whose variant holds this island's glyphs because its import
         // graph includes the island; a second variant of the family would hide the page's text at a weight this one pins.
-        const ownCss = registry.getComponentCssUrl(componentPath);
-        const extraCss = result.cssUrls.filter((url) => url !== ownCss && !registry.isFontSubsetStylesheet(url));
+        const ownCss = owner.getComponentCssUrl(componentPath);
+        const extraCss = result.cssUrls.filter((url) => url !== ownCss && !owner.isFontSubsetStylesheet(url));
         if (extraCss.length > 0) {
           body = extraCss.map(cssLinkTag).join('') + body;
         }
 
         // A page whose only hydratables are deferred ships no bootstrap, and a `<script>` in the fragment would stay
         // inert, so the fragment names it in a marker that the wrapper element imports (see ServerIsland.ts).
-        const bootstrapUrl = result.bootstrapUrl ?? (isAlsoHydrateMode(hydrateMode) ? registry.getIslandBootstrapUrl() : null);
+        const bootstrapUrl = result.bootstrapUrl ?? (isAlsoHydrateMode(hydrateMode) ? owner.getIslandBootstrapUrl() : null);
         if (bootstrapUrl) {
           body = `<template ${BOOTSTRAP_MARKER_ATTR}="${escapeHtmlAttr(bootstrapUrl)}"></template>` + body;
         }

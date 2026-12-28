@@ -100,6 +100,9 @@ const builtinTsPreprocessor: PreprocessorGroup = {
 // layout on disk and in the published package.
 const SRC_DIR = path.join(path.dirname(Bun.fileURLToPath(import.meta.url)), '..');
 
+// Sets the files and the islands of `originalsRegistry()` apart from those of the registry it belongs to.
+const ORIGINALS_NAMESPACE = 'originals';
+
 const MARKDOWN_EXTENSIONS = ['.md', '.svx'];
 const MARKDOWN_FILE_FILTER = /\.(md|svx)$/;
 
@@ -115,6 +118,7 @@ function createMarkdownLoader(opts: {
   shakenSources: Map<string, string>;
   recorder?: BundleRecorder;
   hydration?: {
+    islandNamespace: string;
     fileHydratables: Map<string, HydratableComponent[]>;
     allHydratables: HydratableComponent[];
     allServerIslands: ServerIslandComponent[];
@@ -172,7 +176,7 @@ function createMarkdownLoader(opts: {
     let preprocessErrors: PreprocessIslandError[] = [];
     let cssMarked = false;
     if (opts.hydration) {
-      const preprocessed = cachedPreprocessHydratable(svelteSource, args.path, opts.hydration.preprocessCacheStats);
+      const preprocessed = cachedPreprocessHydratable(svelteSource, args.path, opts.hydration.preprocessCacheStats, opts.hydration.islandNamespace);
       hydratables = preprocessed.hydratables;
       serverIslands = preprocessed.serverIslands;
       preprocessErrors = preprocessed.errors;
@@ -331,6 +335,26 @@ export class ComponentRegistry extends RegistryCore {
     return { modules: await buildShakeGraph(bundles, [...entries, ...hydrated], isExcluded), entries };
   }
 
+  /**
+   * The registry for entrypoints the shake never saw, which may pass a prop it removed. A second registry, so that neither
+   * ever holds an island whose server module and browser code come from different sources.
+   */
+  private originalsRegistry(): RegistryCore {
+    this.originals ??= new ComponentRegistry({
+      development: this.development,
+      outDir: path.join(this.outDir, ORIGINALS_NAMESPACE),
+      assetPrefix: this.assetPrefix,
+      svelteConfig: this.svelteConfig,
+      svelteCompiler: this.svelteCompiler,
+      markdown: this.markdown,
+      minifier: this.minifier,
+      barrelWarnings: this.barrelWarningsEnabled && { ignore: [...this.barrelIgnore], minBytes: this.barrelMinBytes },
+      fonts: { inlineThreshold: this.fontInlineThreshold, dropLegacyWoff: this.fontDropLegacyWoff },
+      islandNamespace: ORIGINALS_NAMESPACE,
+    });
+    return this.originals;
+  }
+
   /** Log a per-component before→after source-byte breakdown for the changed components. */
   private reportShake(rows: { name: string; before: number; after: number }[]): void {
     if (rows.length === 0) {
@@ -406,6 +430,7 @@ export class ComponentRegistry extends RegistryCore {
     const compileCache = this.compileCache;
     const markdown = this.markdown;
     const shakenSources = this.shakenSources;
+    const islandNamespace = this.islandNamespace;
     const cssTrackingUpdates = new Map<string, boolean>();
     const recordCssTracking = (filePath: string, tracked: boolean): void => {
       cssTrackingUpdates.set(filePath, tracked);
@@ -496,7 +521,7 @@ export class ComponentRegistry extends RegistryCore {
           recorder?.components.set(args.path, preprocessed);
           // Vendored components from node_modules run through the same pass: they carry no `mochi:*` directives, but their
           // scoped CSS is tracked like any other.
-          const preprocessResult = cachedPreprocessHydratable(preprocessed, args.path, preprocessCacheStats);
+          const preprocessResult = cachedPreprocessHydratable(preprocessed, args.path, preprocessCacheStats, islandNamespace);
           const { hydratables, serverIslands, errors, cssMarked } = preprocessResult;
           fileHydratables.set(args.path, hydratables);
           fileServerIslands.set(args.path, serverIslands);
@@ -540,7 +565,7 @@ export class ComponentRegistry extends RegistryCore {
               compileCacheStats,
               shakenSources,
               recorder,
-              hydration: { fileHydratables, allHydratables, allServerIslands, filePreprocessErrors, preprocessCacheStats, recordCssTracking },
+              hydration: { islandNamespace, fileHydratables, allHydratables, allServerIslands, filePreprocessErrors, preprocessCacheStats, recordCssTracking },
             }),
           );
         }
@@ -593,7 +618,12 @@ export class ComponentRegistry extends RegistryCore {
   override async compileAll(filenames: string[], opts: { force?: boolean; deferClientBundle?: boolean } = {}): Promise<void> {
     // Every source-keyed map uses the resolved absolute path, so a component registered as `./src/X.svelte` or as an
     // absolute path hits the same entry, including entries restored from a manifest built elsewhere.
-    const resolved = [...new Set(filenames.map((f) => onRealCwd(path.resolve(f))))];
+    const requested = [...new Set(filenames.map((f) => onRealCwd(path.resolve(f))))];
+    const unseen = this.shakenSources.size > 0 ? requested.filter((f) => !this.shakenEntries.has(f)) : [];
+    if (unseen.length > 0) {
+      await this.originalsRegistry().compileAll(unseen, opts);
+    }
+    const resolved = requested.filter((f) => !unseen.includes(f));
     const todo = opts.force ? resolved : resolved.filter((f) => !this.compiledComponents.has(f));
     if (todo.length === 0) {
       return;
@@ -615,10 +645,6 @@ export class ComponentRegistry extends RegistryCore {
 
     for (const f of todo) {
       mochiEvents.emit('compile:start', { path: f });
-    }
-    // The shake took its entrypoints for the whole app, so one it never saw may pass a prop it removed.
-    if (todo.some((f) => !this.shakenEntries.has(f))) {
-      this.shakenSources = new Map();
     }
     const compileStart = performance.now();
     // Captured before either pass so a watcher reset landing between them cannot inline different values into one island.
