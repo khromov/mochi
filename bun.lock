@@ -186,7 +186,7 @@
       "name": "@mochi-framework/svelte-shaker",
       "version": "0.0.1",
       "dependencies": {
-        "svelte-shaker": ">=0.18.1",
+        "svelte-shaker": ">=0.18.1 <0.20.0",
       },
       "devDependencies": {
         "@types/bun": "1.5.0",
