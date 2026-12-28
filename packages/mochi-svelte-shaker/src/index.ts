@@ -8,7 +8,13 @@
  * shaken source — islands silently degraded to plain components (covered by a test in index.test.ts). Other regressions
  * still surface only as a shake abort, which the fallback in mochi-framework's ComponentRegistry swallows: the build
  * succeeds while every component quietly stops being slimmed. Verify a bump with a real `bun run build:site` and check
- * the "slimmed N of M" line. mochi-framework imports this package dynamically, so only production builds load it.
+ * the "slimmed N of M" line.
+ *
+ * Ceiling of 0.20.0: that release removes `svelteShaker` and `svelte-shaker/node`, so this module would fail to import and
+ * every app would get unshaken sources with only a warning. The replacement, `shake()`, takes a module graph instead of
+ * a directory.
+ *
+ * mochi-framework imports this package dynamically, so only production builds load it.
  */
 import { svelteShaker } from 'svelte-shaker';
 import { collectSvelteFiles, fsResolve, fsReadFile } from 'svelte-shaker/node';
