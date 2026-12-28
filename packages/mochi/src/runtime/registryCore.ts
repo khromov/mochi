@@ -239,8 +239,10 @@ export class RegistryCore {
   protected readonly warnedOxcDroppedCalls = new Set<string>();
   /** Buffer used when `bufferBarrelWarnings` is on: barrels collected across the build, flushed as one grouped summary by `flushBarrelWarnings()`. */
   protected pendingBarrels: HeavyBarrel[] = [];
-  /** absPath → slimmed `.svelte` source from the last `prepareShake()`; empty when shaking is off. */
+  /** absPath → slimmed component source from the last `prepareShake()`, already preprocessed; empty when shaking is off. */
   protected shakenSources: Map<string, string> = new Map();
+  /** The entrypoints `shakenSources` is valid for; compiling any other one drops it. */
+  protected shakenEntries: Set<string> = new Set();
   protected errors: MochiCompileError[] = [];
   /** Bumped each time `buildClientBundle()` runs; read+reset by `recompileAll()`. */
   protected clientBundleCallCount = 0;

@@ -641,6 +641,8 @@ export class Mochi {
     let registry: RegistryCore;
     // The dev watcher needs the compiling subclass; production keeps the runtime half until a manifest miss loads it.
     let devRegistry: ComponentRegistry | undefined;
+    // Production without a manifest, which is the only boot that shakes: a manifest was shaken by the build, and dev never is.
+    let coldRegistry: ComponentRegistry | undefined;
     if (standalone) {
       registry = await RegistryCore.fromStandalone(standalone, { fonts: options.fonts });
     } else if (!development && existsSync(manifestPath)) {
@@ -665,9 +667,6 @@ export class Mochi {
         barrelWarnings: options.barrelWarnings,
         fonts: options.fonts,
       });
-      // No-op in dev or when the option is off; production-without-manifest
-      // compiles at startup, so the shake must run before the first compile.
-      await compiling.prepareShake();
       if (development) {
         devRegistry = compiling;
         // outDir is the dev-only dir (.mochi/dev). Wipe it whole each startup so
@@ -677,6 +676,7 @@ export class Mochi {
           mkdirSync(path.join(outDir, sub), { recursive: true });
         }
       } else {
+        coldRegistry = compiling;
         // Production without a prebuilt manifest is valid but much slower, compiling components at boot and server islands
         // on the request path; the error level keeps a forgotten build from masquerading as a healthy deploy.
         logger.error(
@@ -784,6 +784,7 @@ export class Mochi {
         }
       }
     }
+    await coldRegistry?.prepareShake(ssrEntrypoints);
     await registry.compileAll(ssrEntrypoints);
 
     // Prod-with-manifest restores this from disk (baked by `build()`); otherwise

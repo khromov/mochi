@@ -6,6 +6,7 @@ description: 'Optimize and slim .svelte sources before compilation with the whol
 
 <script>
   import Callout from './_components/Callout.svelte';
+  import VersionNote from './_components/VersionNote.svelte';
 </script>
 
 ## Svelte Shaker
@@ -39,7 +40,7 @@ Shaking runs in **production only**. It is a whole-program pass — folding in o
 
 ### Excluding components
 
-If the shaker mis-transforms a component or you hit build-time errors, pass `{ exclude }` with cwd-relative globs to compile those files from their original source. Excluding is safe — the whole-app scan still covers an excluded file as a call site of the components that import it. Only its own output is left unshaken.
+If the shaker mis-transforms a component or you hit build-time errors, pass `{ exclude }` with cwd-relative globs to compile those files from their original source. The props of an excluded component stay as written, and so do the props of the components it renders.
 
 ```ts
 await Mochi.serve({
@@ -89,8 +90,18 @@ svelte-shaker: source size before → after
   total (15 changed)              48.9 kB → 41.2 kB  (-15.7%)
 ```
 
-`slimmed N of M` reports how many components the shaker changed versus the total scanned.
+`slimmed N of M` reports how many components the shaker changed versus how many your app uses.
 
 ### Scope
 
-Only components under `./src` are scanned. Prop folding is sound only when every call site of a component is in scope, so components imported from outside `./src` (a shared package) are left untouched. If the add-on is not installed, or shaking fails, Mochi logs a warning and falls back to the original source.
+<VersionNote since="0.10.0" message="Earlier versions scan the .svelte files in ./src, and can remove markup that a .ts file or a markdown page needs." />
+
+The shaker sees every component your app uses: under `./src`, in a package, in markdown, or mounted from a `.ts` file. To find them, Mochi bundles the app once before the real build, so a build with `optimize` takes longer.
+
+Some components get props that no call site shows. Their props stay as written, and the components they render are still slimmed:
+
+- pages, the error page, the protection page, and email templates
+- islands: `mochi:hydrate*`, `mochi:defer*`, and `mochi:clientOnly*`
+- a component you pass around as a value, such as `mount(Widget)`
+
+If the add-on is missing or too old, or shaking fails, Mochi logs a warning and builds from the original source.

@@ -783,8 +783,9 @@ export interface MochiServeOptions {
    * Run the whole-program [svelte-shaker](https://github.com/baseballyama/svelte-shaker) pass before compiling, slimming
    * `.svelte` source (prop folding, dead-branch removal, CSS narrowing) so the Svelte compiler emits less code.
    *
-   * **Production only**, since shaking is whole-program and per-file HMR can't safely reuse a one-time shake; the scan covers
-   * `./src`. `mochi-framework build` reads this straight from your entry's `Mochi.serve()` call, keeping the manifest in sync.
+   * **Production only**, since shaking is whole-program and per-file HMR can't safely reuse a one-time shake. Mochi bundles the
+   * app once beforehand to find every use of a component, so the build takes longer. `mochi-framework build` reads this
+   * straight from your entry's `Mochi.serve()` call, keeping the manifest in sync.
    *
    * Pass `true` to shake everything, or an object with `enabled: true` plus `exclude`. Default: `false`.
    *
@@ -886,8 +887,8 @@ export interface MochiSvelteShakerOptions {
   /** When `false`, shaking is skipped even though an options object is present, keeping `exclude` config visible while the pass is off. */
   enabled: boolean;
   /**
-   * Glob patterns (cwd-relative) of `.svelte` files that compile from their original source instead of svelte-shaker's output,
-   * to dodge a component the shaker mis-transforms (e.g. a `class:` shorthand on a folded prop). Scoped to the listed files alone.
+   * Glob patterns (cwd-relative) of components that compile from their original source instead of svelte-shaker's output, to
+   * dodge one the shaker mis-transforms. Their props stay as written, and so do the props of the components they render.
    * Example: `['src/components/ThemeToggle.svelte', 'src/legacy/**']`.
    */
   exclude?: string[];

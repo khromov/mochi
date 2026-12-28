@@ -164,7 +164,6 @@ export async function build(options: MochiBuildOptions): Promise<void> {
       // `--dev` build keeps the dev server's immediate per-package lines.
       bufferBarrelWarnings: !development,
     });
-    await timed('shake', () => registry.prepareShake());
 
     // One `Bun.build` for every `Mochi.page()` handler emits transitive deps as shared chunks alongside the per-page
     // `.server.js` files instead of inlining them into each page.
@@ -196,6 +195,8 @@ export async function build(options: MochiBuildOptions): Promise<void> {
     // from a route. Walking the conventional directory is what keeps them out of a cold compile on the first send.
     const emailTemplates = scanEmailTemplates();
     ssrEntrypoints.push(...emailTemplates);
+
+    await timed('shake', () => registry.prepareShake(ssrEntrypoints));
 
     if (ssrEntrypoints.length > 0) {
       await timed('pages', () => registry.compileAll(ssrEntrypoints, { deferClientBundle: true }));

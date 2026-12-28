@@ -4,8 +4,8 @@ import { logger } from '../utils/log';
 
 const fake: SvelteShakerBackend = {
   name: 'svelte-shaker',
-  version: '0.18.1',
-  shakeApp: async () => ({ shaken: new Map(), originals: new Map() }),
+  version: '0.20.0',
+  shakeModules: async () => new Map(),
 };
 
 afterEach(() => {
@@ -38,15 +38,16 @@ describe('loadSvelteShaker', () => {
   test.each([
     ['no exports', {}],
     ['null module', null],
-    ['missing shakeApp', { svelteShakerBackend: { name: 'svelte-shaker', version: '0.18.1' } }],
-    ['missing version', { svelteShakerBackend: { name: 'svelte-shaker', shakeApp: () => {} } }],
-    ['missing name', { svelteShakerBackend: { version: '0.18.1', shakeApp: () => {} } }],
+    ['missing shakeModules', { svelteShakerBackend: { name: 'svelte-shaker', version: '0.20.0' } }],
+    ['an adapter with an older interface', { svelteShakerBackend: { name: 'svelte-shaker', version: '0.18.2', shakeApp: () => {} } }],
+    ['missing version', { svelteShakerBackend: { name: 'svelte-shaker', shakeModules: () => {} } }],
+    ['missing name', { svelteShakerBackend: { version: '0.20.0', shakeModules: () => {} } }],
   ])('returns null for a malformed module (%s)', async (_label, mod) => {
     const warn = spyOn(logger, 'warn').mockImplementation(() => {});
 
     expect(await loadSvelteShaker(() => Promise.resolve(mod))).toBeNull();
 
-    expect(warn.mock.calls.some((c) => String(c[0]).includes('did not export a usable'))).toBe(true);
+    expect(warn.mock.calls.some((c) => String(c[0]).includes('did not export a usable') && String(c[0]).includes('@mochi-framework/svelte-shaker@latest'))).toBe(true);
     warn.mockRestore();
   });
 
@@ -74,7 +75,7 @@ describe('resolveSvelteShaker', () => {
     expect(await resolveSvelteShaker(present)).toBe(fake);
     expect(await resolveSvelteShaker(present)).toBe(fake);
 
-    expect(info.mock.calls.filter((c) => String(c[0]).includes('svelte-shaker@0.18.1'))).toHaveLength(1);
+    expect(info.mock.calls.filter((c) => String(c[0]).includes('svelte-shaker@0.20.0'))).toHaveLength(1);
     info.mockRestore();
   });
 });
@@ -82,7 +83,7 @@ describe('resolveSvelteShaker', () => {
 describe('isShakerBackend', () => {
   test.each([
     [fake, true],
-    [{ ...fake, shakeApp: 'nope' }, false],
+    [{ ...fake, shakeModules: 'nope' }, false],
     [{ name: 'x', version: '1' }, false],
     [{}, false],
     [null, false],

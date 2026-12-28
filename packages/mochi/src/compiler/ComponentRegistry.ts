@@ -26,7 +26,7 @@ import { mergeCompilerOptions } from './svelteConfig';
 import { backendId, resolveSvelteCompiler, type SvelteCompilerBackend } from './svelteCompilerBackend';
 import { applyFilter } from '../extensions';
 import { compilerFilename, encodeSourcePath } from './manifestPaths';
-import { sourcePathKey } from './sourcePathKey';
+import { realpathOrSelf, sourcePathKey } from './sourcePathKey';
 import { onRealCwd } from '../utils/canonicalCwd';
 import { buildServerOnlyStubModule, scanServerOnlyExports } from './serverOnlyScan';
 import { serverOnlyModuleGuard } from './serverOnlyModuleGuard';
@@ -41,7 +41,8 @@ import { createImageAssetLoader, IMAGE_FILE_FILTER } from './imageAssetLoader';
 import { PRERENDER_MODULE_FILTER, createPrerenderModuleLoader, currentPrerenderEvaluationCache, type PrerenderContext, type PrerenderEvaluationCache } from './prerenderModules';
 import { EMAIL_TEMPLATE_DIR } from '../email/templates';
 import { freshImport } from './freshImport';
-import { resolveSvelteShaker } from './svelteShaker';
+import { resolveSvelteShaker, type ShakeModule } from './svelteShaker';
+import { BundleRecorder, buildShakeGraph } from './shakeGraph';
 import { clientBundleNaming, minifyBuildOutputs, resolveOxcMinify, type MochiJsMinifier } from './jsMinifier';
 import { findOxcDroppedCalls, formatOxcDroppedCall } from './oxcDroppedCalls';
 import prettyBytes from '../vendor/pretty-bytes';
@@ -99,15 +100,6 @@ const builtinTsPreprocessor: PreprocessorGroup = {
 // layout on disk and in the published package.
 const SRC_DIR = path.join(path.dirname(Bun.fileURLToPath(import.meta.url)), '..');
 
-// `.native` also canonicalises case on a case-insensitive disk, which the JS fallback does not.
-function realpathOrSelf(p: string): string {
-  try {
-    return fs.realpathSync.native(p);
-  } catch {
-    return p;
-  }
-}
-
 const MARKDOWN_EXTENSIONS = ['.md', '.svx'];
 const MARKDOWN_FILE_FILTER = /\.(md|svx)$/;
 
@@ -120,6 +112,8 @@ function createMarkdownLoader(opts: {
   backend: SvelteCompilerBackend;
   compileCache: CompileCache;
   compileCacheStats?: CompileCacheStats;
+  shakenSources: Map<string, string>;
+  recorder?: BundleRecorder;
   hydration?: {
     fileHydratables: Map<string, HydratableComponent[]>;
     allHydratables: HydratableComponent[];
@@ -130,14 +124,34 @@ function createMarkdownLoader(opts: {
   };
 }) {
   const highlight = opts.markdown.highlight;
-  const fingerprint = compileFingerprint(opts.userCompilerOptions, opts.development, backendId(opts.backend));
+  const baseFingerprint = compileFingerprint(opts.userCompilerOptions, opts.development, backendId(opts.backend));
+  const preprocess = async (raw: string, filename: string): Promise<string> => {
+    // mdsvex's `compile` declares a nested-Promise return type, so we accept
+    // `unknown` at the type level and await + validate at runtime. `await`
+    // flattens any thenable chain to the eventual `{ code; … } | undefined`.
+    const compiled = (await opts.markdown.compile(raw, {
+      filename,
+      extensions: MARKDOWN_EXTENSIONS,
+      rehypePlugins: opts.markdown.rehypePlugins,
+      remarkPlugins: opts.markdown.remarkPlugins,
+      highlight,
+    })) as { code?: unknown } | undefined;
+    if (!compiled || typeof compiled.code !== 'string') {
+      throw new Error(`markdown.compile returned no output for ${filename}`);
+    }
+    // mdsvex passes `<script lang="ts">` through untouched, so its output needs the same built-in TS pass as a regular
+    // `.svelte` file, behind the same safe `lang` fast-path as `applyUserPreprocessors`.
+    return compiled.code.includes('lang') ? (await sveltePreprocess(compiled.code, [builtinTsPreprocessor], { filename })).code : compiled.code;
+  };
   return async (args: { path: string }) => {
-    const raw = await Bun.file(args.path).text();
+    const shaken = opts.shakenSources.get(args.path);
+    const raw = shaken ?? (await Bun.file(args.path).text());
+    const fingerprint = shaken === undefined ? baseFingerprint : shakenFingerprint(baseFingerprint);
     // A hit replays the side effects the miss path would have produced (hydration metadata, scoped CSS) and skips mdsvex
     // and the svelte compile. Keying on raw source assumes mdsvex and the user preprocessors are pure in
     // (source, filename), the standard Vite/SvelteKit contract: a plugin reading a sibling `.json` won't re-run until
     // this file's own bytes change.
-    const cached = opts.compileCache.get(opts.target, args.path, raw, fingerprint, opts.compileCacheStats);
+    const cached = opts.recorder ? undefined : opts.compileCache.get(opts.target, args.path, raw, fingerprint, opts.compileCacheStats);
     if (cached) {
       if (opts.hydration) {
         opts.hydration.fileHydratables.set(args.path, cached.hydratables);
@@ -151,22 +165,8 @@ function createMarkdownLoader(opts: {
       }
       return { contents: cached.js, loader: 'js' as const };
     }
-    // mdsvex's `compile` declares a nested-Promise return type, so we accept
-    // `unknown` at the type level and await + validate at runtime. `await`
-    // flattens any thenable chain to the eventual `{ code; … } | undefined`.
-    const compiled = (await opts.markdown.compile(raw, {
-      filename: args.path,
-      extensions: MARKDOWN_EXTENSIONS,
-      rehypePlugins: opts.markdown.rehypePlugins,
-      remarkPlugins: opts.markdown.remarkPlugins,
-      highlight,
-    })) as { code?: unknown } | undefined;
-    if (!compiled || typeof compiled.code !== 'string') {
-      throw new Error(`markdown.compile returned no output for ${args.path}`);
-    }
-    // mdsvex passes `<script lang="ts">` through untouched, so its output needs the same built-in TS pass as a regular
-    // `.svelte` file, behind the same safe `lang` fast-path as `applyUserPreprocessors`.
-    let svelteSource = compiled.code.includes('lang') ? (await sveltePreprocess(compiled.code, [builtinTsPreprocessor], { filename: args.path })).code : compiled.code;
+    let svelteSource = shaken ?? (await preprocess(raw, args.path));
+    opts.recorder?.components.set(args.path, svelteSource);
     let hydratables: HydratableComponent[] = [];
     let serverIslands: ServerIslandComponent[] = [];
     let preprocessErrors: PreprocessIslandError[] = [];
@@ -202,6 +202,16 @@ function createMarkdownLoader(opts: {
   };
 }
 
+// A rehearsal must not emit an image: the shake may remove the only markup that uses it.
+function skipImageAsset(): { contents: string; loader: 'js' } {
+  return { contents: 'export default {};', loader: 'js' };
+}
+
+// A shaken source is already preprocessed, so it must never share a cache entry with a file that merely reads the same.
+function shakenFingerprint(fingerprint: string): string {
+  return `${fingerprint}|shaken`;
+}
+
 /**
  * The compiling half of the registry. A manifest-restored `RegistryCore` swaps its prototype to this class on a miss, so it
  * must declare no instance state of its own — no fields, `#private` ones included; keep state on `RegistryCore`.
@@ -230,74 +240,95 @@ export class ComponentRegistry extends RegistryCore {
   }
 
   /**
-   * Runs the whole-program svelte-shaker pass and caches the slimmed source for the compile `onLoad` handlers. A no-op
-   * in dev, where per-file HMR can't safely reuse a one-time whole-program shake, and any failure falls back to
-   * unshaken disk reads rather than breaking the build.
+   * Runs the whole-program svelte-shaker pass over the app behind `entrypoints` and caches the slimmed source for the compile
+   * `onLoad` handlers. A no-op in dev, where per-file HMR can't safely reuse a one-time whole-program shake, and any
+   * failure falls back to unshaken disk reads rather than breaking the build.
    */
-  async prepareShake(appRoot = path.resolve('src')): Promise<void> {
+  async prepareShake(entrypoints: string[]): Promise<void> {
+    this.shakenSources = new Map();
     const opt = this.optimize;
     const enabled = typeof opt === 'object' ? opt.enabled : !!opt;
     if (!enabled || this.development) {
       return;
     }
-    if (!fs.existsSync(appRoot)) {
-      logger.warn(`svelte-shaker: no source directory at ${appRoot}; nothing to shake`);
-      return;
-    }
-    // Outside the try because a missing add-on is a config problem, not an engine bug: the loader already warned once
-    // with install instructions, and `shakenSources` is already the empty map every onLoad falls back through.
+    // A missing or outdated add-on is a config problem, not an engine bug, and the loader already warned with instructions.
     const backend = await resolveSvelteShaker();
     if (!backend) {
       return;
     }
-    try {
-      const { shaken, originals } = await backend.shakeApp(appRoot);
-      if (shaken.size === 0) {
-        logger.warn(`svelte-shaker: no .svelte components found under ${appRoot}; nothing to shake`);
+    const cwd = process.cwd();
+    const globs = (typeof opt === 'object' ? (opt.exclude ?? []) : []).map((p) => new Bun.Glob(p));
+    const excluded = new Set<string>();
+    // Glob patterns are written with forward slashes, so match against POSIX-ified paths or Windows never excludes anything.
+    const isExcluded = (id: string): boolean => {
+      const hit = globs.some((g) => g.match(toPosixPath(path.relative(cwd, id))) || g.match(toPosixPath(id)));
+      if (hit) {
+        excluded.add(id);
       }
-      const cwd = process.cwd();
-      const exclude = typeof opt === 'object' ? (opt.exclude ?? []) : [];
-      let excluded = 0;
-      if (exclude.length > 0) {
-        const globs = exclude.map((p) => new Bun.Glob(p));
-        // Snapshot the keys: the loop deletes from `shaken` while iterating it.
-        // oxlint-disable-next-line no-useless-spread
-        for (const id of [...shaken.keys()]) {
-          // Glob patterns are written with forward slashes, so match against
-          // POSIX-ified paths or Windows never excludes anything.
-          const rel = toPosixPath(path.relative(cwd, id));
-          // Excluded files compile from original source. Safe regardless: the
-          // whole-app scan still covered them as call sites of other components.
-          if (globs.some((g) => g.match(rel) || g.match(toPosixPath(id)))) {
-            shaken.delete(id);
-            excluded++;
-          }
-        }
-      }
-      this.shakenSources = shaken;
+      return hit;
+    };
 
-      // The shake map holds every in-scope component, returning untouched ones verbatim, so its size is the scan count.
-      // Diffing against the originals the engine already read finds what was actually slimmed without a second disk pass.
+    let rehearsal: { modules: ShakeModule[]; entries: Set<string> };
+    try {
+      rehearsal = await this.rehearse(entrypoints, isExcluded);
+    } catch (e) {
+      logger.warn(
+        `svelte-shaker: optimization skipped; the app's module graph could not be built, so it compiles from original sources. (${e instanceof Error ? e.message : String(e)})`,
+      );
+      return;
+    }
+    try {
+      const shaken = await backend.shakeModules(rehearsal.modules);
       const changed: { name: string; before: number; after: number }[] = [];
-      for (const [id, out] of shaken) {
-        const original = originals.get(id) ?? out;
-        if (original !== out) {
-          changed.push({ name: relForDisplay(id), before: Buffer.byteLength(original, 'utf8'), after: Buffer.byteLength(out, 'utf8') });
+      for (const { id, kind, code } of rehearsal.modules) {
+        const after = shaken.get(id);
+        if (kind === 'svelte' && after !== undefined && after !== code) {
+          this.shakenSources.set(id, after);
+          changed.push({ name: relForDisplay(id), before: Buffer.byteLength(code, 'utf8'), after: Buffer.byteLength(after, 'utf8') });
         }
       }
-      logger.info(`svelte-shaker: slimmed ${changed.length} of ${shaken.size} component(s)${excluded > 0 ? `, ${excluded} excluded` : ''}`);
+      this.shakenEntries = rehearsal.entries;
+      logger.info(`svelte-shaker: slimmed ${changed.length} of ${shaken.size} component(s)${excluded.size > 0 ? `, ${excluded.size} excluded` : ''}`);
       this.reportShake(changed);
     } catch (e) {
       // Empty cache -> every onLoad reads the original source, so a failed shake
       // never breaks the build (`shakenSources.get(path) ?? Bun.file(path)`).
       logger.warn('svelte-shaker: optimization skipped; building from original sources (output is unaffected).');
-      // Naming the engine version matters because it is declared as a `>=` floor: a regressed release can reach users.
+      // Naming the engine version matters because it is declared as a range: a regressed release can reach users.
       logger.warn(
         `svelte-shaker: this looks like a ${backend.name}@${backend.version} bug — please report it with the error below at https://github.com/baseballyama/svelte-shaker/issues`,
       );
       logger.error(e);
       this.shakenSources = new Map();
     }
+  }
+
+  /**
+   * Links the app without emitting anything, because only the bundler can tell how it uses its components: one may be
+   * mounted from a `.ts` file, reached through a package, or rendered from markdown.
+   */
+  private async rehearse(entrypoints: string[], isExcluded: (componentPath: string) => boolean): Promise<{ modules: ShakeModule[]; entries: Set<string> }> {
+    const evaluations = currentPrerenderEvaluationCache();
+    const requireSuccess = (result: Bun.BuildOutput): void => {
+      if (!result.success) {
+        throw new Error(formatBuildMessages(result.logs));
+      }
+    };
+    const pages = [...new Set(entrypoints.map((f) => onRealCwd(path.resolve(f))))];
+    const server = new BundleRecorder();
+    const { result, allHydratables, allServerIslands } = await this.bundleSsr(pages, evaluations, { recorder: server });
+    requireSuccess(result);
+    const bundles = [server];
+    if (allHydratables.length > 0) {
+      const client = new BundleRecorder();
+      requireSuccess((await this.bundleClient(allHydratables, evaluations, { recorder: client })).result);
+      bundles.push(client);
+    }
+    // The island endpoint renders a server island by itself, with props sealed into a page an earlier deploy may have rendered.
+    const entries = new Set([...pages, ...allServerIslands.map((island) => island.resolvedPath)]);
+    // A hydrated island gets its props through the page, and the browser side is rebuilt unshaken after a manifest miss.
+    const hydrated = allHydratables.map((island) => island.resolvedPath);
+    return { modules: await buildShakeGraph(bundles, [...entries, ...hydrated], isExcluded), entries };
   }
 
   /** Log a per-component before→after source-byte breakdown for the changed components. */
@@ -357,40 +388,8 @@ export class ComponentRegistry extends RegistryCore {
     this.serverIslandClientJs = content;
   }
 
-  /**
-   * Compile a cohort of page entrypoints in one `Bun.build` with `splitting: true`, so shared transitive deps land in
-   * chunk files alongside each `<basename>.server.js` and are emitted exactly once across the cohort.
-   */
-  override async compileAll(filenames: string[], opts: { force?: boolean; deferClientBundle?: boolean } = {}): Promise<void> {
-    // Every source-keyed map uses the resolved absolute path, so a component registered as `./src/X.svelte` or as an
-    // absolute path hits the same entry, including entries restored from a manifest built elsewhere.
-    const resolved = [...new Set(filenames.map((f) => onRealCwd(path.resolve(f))))];
-    const todo = opts.force ? resolved : resolved.filter((f) => !this.compiledComponents.has(f));
-    if (todo.length === 0) {
-      return;
-    }
-
-    // A prebuilt manifest is meant to cover every component the app renders, so a miss costs a cold compile on the
-    // request that hit it — and means this deploy needs its Svelte sources and the compiler at runtime.
-    if (this.loadedFromManifest && !this.development && !opts.force) {
-      logger.warn(
-        `${todo.length} component(s) are missing from the prebuilt manifest and will be compiled now:\n` +
-          todo.map((f) => `  - ${relForDisplay(f)}`).join('\n') +
-          `\nCommon causes: an email template outside \`${EMAIL_TEMPLATE_DIR}/\` (the build walks that directory, since nothing imports a template from a route — move it there), ` +
-          `or another component rendered outside a route, which the build cannot discover. ` +
-          `Otherwise, \`mochi-framework build\` and the server must run from the same working directory (the project root), and both must use the same mochi-framework version. ` +
-          `Until it's fixed, this build needs its Svelte sources and the compiler at runtime. ` +
-          `If none of the above apply, this is a Mochi bug — please report it with a reproduction.`,
-      );
-    }
-
-    for (const f of todo) {
-      mochiEvents.emit('compile:start', { path: f });
-    }
-    const compileStart = performance.now();
-    // Captured before either pass so a watcher reset landing between them cannot inline different values into one island.
-    const evaluations = currentPrerenderEvaluationCache();
-
+  /** The server build of `entrypoints`; with a `recorder`, a rehearsal of it that emits nothing. */
+  private async bundleSsr(entrypoints: string[], evaluations: PrerenderEvaluationCache, { outdir, recorder }: { outdir?: string; recorder?: BundleRecorder }) {
     const cssMap = new Map<string, string>();
     const importedCssPaths = new Set<string>();
     const allHydratables: HydratableComponent[] = [];
@@ -411,12 +410,14 @@ export class ComponentRegistry extends RegistryCore {
     const recordCssTracking = (filePath: string, tracked: boolean): void => {
       cssTrackingUpdates.set(filePath, tracked);
     };
-    const imageAssetLoader = createImageAssetLoader({
-      outDir: this.outDir,
-      assetPrefix: this.assetPrefix,
-      assets: this.localImageAssets,
-      rejectUnknown: this.loadedFromManifest && !this.development,
-    });
+    const imageAssetLoader = recorder
+      ? skipImageAsset
+      : createImageAssetLoader({
+          outDir: this.outDir,
+          assetPrefix: this.assetPrefix,
+          assets: this.localImageAssets,
+          rejectUnknown: this.loadedFromManifest && !this.development,
+        });
 
     const prerenderModuleLoader = createPrerenderModuleLoader(this.prerenderContext(evaluations));
 
@@ -474,8 +475,11 @@ export class ComponentRegistry extends RegistryCore {
           return { contents: js.code, loader: 'js' };
         });
         build.onLoad({ filter: /\.svelte$/ }, async (args) => {
-          const raw = shakenSources.get(args.path) ?? (await Bun.file(args.path).text());
-          const cached = compileCache.get('server', args.path, raw, serverFingerprint, compileCacheStats);
+          const shaken = shakenSources.get(args.path);
+          const raw = shaken ?? (await Bun.file(args.path).text());
+          const fingerprint = shaken === undefined ? serverFingerprint : shakenFingerprint(serverFingerprint);
+          // A hit would leave the recorder without the preprocessed source.
+          const cached = recorder ? undefined : compileCache.get('server', args.path, raw, fingerprint, compileCacheStats);
           if (cached) {
             fileHydratables.set(args.path, cached.hydratables);
             fileServerIslands.set(args.path, cached.serverIslands);
@@ -488,7 +492,8 @@ export class ComponentRegistry extends RegistryCore {
             }
             return { contents: cached.js, loader: 'js' };
           }
-          const preprocessed = await applyUserPreprocessors(raw, args.path, 'server', development);
+          const preprocessed = shaken ?? (await applyUserPreprocessors(raw, args.path, 'server', development));
+          recorder?.components.set(args.path, preprocessed);
           // Vendored components from node_modules run through the same pass: they carry no `mochi:*` directives, but their
           // scoped CSS is tracked like any other.
           const preprocessResult = cachedPreprocessHydratable(preprocessed, args.path, preprocessCacheStats);
@@ -511,7 +516,7 @@ export class ComponentRegistry extends RegistryCore {
           if (cssCode) {
             cssMap.set(args.path, cssCode);
           }
-          compileCache.set('server', args.path, raw, serverFingerprint, {
+          compileCache.set('server', args.path, raw, fingerprint, {
             js: js.code,
             css: cssCode,
             hydratables,
@@ -533,6 +538,8 @@ export class ComponentRegistry extends RegistryCore {
               backend,
               compileCache,
               compileCacheStats,
+              shakenSources,
+              recorder,
               hydration: { fileHydratables, allHydratables, allServerIslands, filePreprocessErrors, preprocessCacheStats, recordCssTracking },
             }),
           );
@@ -540,17 +547,16 @@ export class ComponentRegistry extends RegistryCore {
       },
     };
 
-    const compileOutDir = path.resolve(`${this.outDir}/svelte-compile`);
     const result = await Bun.build({
-      entrypoints: todo,
-      plugins: [sveltePlugin],
+      entrypoints,
+      plugins: [recorder ? recorder.observe(sveltePlugin) : sveltePlugin],
       target: 'bun',
       conditions: ['svelte'],
       // Svelte stays external as a peer dep the consumer already provides; everything else bundles, and `splitting: true`
       // emits shared transitive deps into chunk files written once across the cohort.
       external: ['svelte', 'svelte/*'],
       splitting: true,
-      outdir: compileOutDir,
+      outdir,
       naming: {
         // Hash the entry name so entrypoints that share a basename (e.g.
         // PageOne.svelte in two different demo folders) don't collide on one
@@ -562,6 +568,75 @@ export class ComponentRegistry extends RegistryCore {
       metafile: true,
       throw: false,
     });
+    if (recorder && result.metafile) {
+      recorder.metafile = result.metafile;
+    }
+    return {
+      result,
+      cssMap,
+      importedCssPaths,
+      allHydratables,
+      allServerIslands,
+      preprocessCacheStats,
+      compileCacheStats,
+      fileHydratables,
+      fileServerIslands,
+      filePreprocessErrors,
+      cssTrackingUpdates,
+    };
+  }
+
+  /**
+   * Compile a cohort of page entrypoints in one `Bun.build` with `splitting: true`, so shared transitive deps land in
+   * chunk files alongside each `<basename>.server.js` and are emitted exactly once across the cohort.
+   */
+  override async compileAll(filenames: string[], opts: { force?: boolean; deferClientBundle?: boolean } = {}): Promise<void> {
+    // Every source-keyed map uses the resolved absolute path, so a component registered as `./src/X.svelte` or as an
+    // absolute path hits the same entry, including entries restored from a manifest built elsewhere.
+    const resolved = [...new Set(filenames.map((f) => onRealCwd(path.resolve(f))))];
+    const todo = opts.force ? resolved : resolved.filter((f) => !this.compiledComponents.has(f));
+    if (todo.length === 0) {
+      return;
+    }
+
+    // A prebuilt manifest is meant to cover every component the app renders, so a miss costs a cold compile on the
+    // request that hit it — and means this deploy needs its Svelte sources and the compiler at runtime.
+    if (this.loadedFromManifest && !this.development && !opts.force) {
+      logger.warn(
+        `${todo.length} component(s) are missing from the prebuilt manifest and will be compiled now:\n` +
+          todo.map((f) => `  - ${relForDisplay(f)}`).join('\n') +
+          `\nCommon causes: an email template outside \`${EMAIL_TEMPLATE_DIR}/\` (the build walks that directory, since nothing imports a template from a route — move it there), ` +
+          `or another component rendered outside a route, which the build cannot discover. ` +
+          `Otherwise, \`mochi-framework build\` and the server must run from the same working directory (the project root), and both must use the same mochi-framework version. ` +
+          `Until it's fixed, this build needs its Svelte sources and the compiler at runtime. ` +
+          `If none of the above apply, this is a Mochi bug — please report it with a reproduction.`,
+      );
+    }
+
+    for (const f of todo) {
+      mochiEvents.emit('compile:start', { path: f });
+    }
+    // The shake took its entrypoints for the whole app, so one it never saw may pass a prop it removed.
+    if (todo.some((f) => !this.shakenEntries.has(f))) {
+      this.shakenSources = new Map();
+    }
+    const compileStart = performance.now();
+    // Captured before either pass so a watcher reset landing between them cannot inline different values into one island.
+    const evaluations = currentPrerenderEvaluationCache();
+    const compileOutDir = path.resolve(`${this.outDir}/svelte-compile`);
+    const {
+      result,
+      cssMap,
+      importedCssPaths,
+      allHydratables,
+      allServerIslands,
+      preprocessCacheStats,
+      compileCacheStats,
+      fileHydratables,
+      fileServerIslands,
+      filePreprocessErrors,
+      cssTrackingUpdates,
+    } = await this.bundleSsr(todo, evaluations, { outdir: compileOutDir });
 
     // Detection recomputes nested-hydration and unresolved-island errors for every file in this batch, so prior ones for
     // the recompiled files are dropped first — otherwise a fixed mistake keeps 500-ing every page until a restart and an
@@ -966,11 +1041,9 @@ export class ComponentRegistry extends RegistryCore {
     }
   }
 
-  private async buildClientBundle(evaluations: PrerenderEvaluationCache = currentPrerenderEvaluationCache()): Promise<void> {
-    this.clientBundleCallCount += 1;
-    const bundleStart = performance.now();
+  /** The browser build of `hydratables`; with a `recorder`, a rehearsal of it that emits nothing. */
+  private async bundleClient(hydratables: HydratableComponent[], evaluations: PrerenderEvaluationCache, { outdir, recorder }: { outdir?: string; recorder?: BundleRecorder }) {
     const development = this.development;
-    const debugBarEnabled = this.debugBarEnabled;
     const userCompilerOptions = this.svelteConfig.compilerOptions ?? {};
     const markdown = this.markdown;
     const shakenSources = this.shakenSources;
@@ -982,23 +1055,8 @@ export class ComponentRegistry extends RegistryCore {
     // named exports of one file, or two pages aliasing the same file's default
     // under different local names, are distinct islands that each need an entry.
     const unique = new Map<string, HydratableComponent>();
-    for (const c of this.hydratableComponents) {
+    for (const c of hydratables) {
       unique.set(c.name, c);
-    }
-
-    // Local maps swap into the instance fields only once the build succeeds, so a failed `Bun.build` leaves the registry
-    // intact rather than 404-ing island JS until the next good build. CSS entries in `clientFiles` are per-component and
-    // stable, so they survive the swap.
-    const newClientFiles = new Map<string, string>();
-    const newComponentEntryUrls = new Map<string, string>();
-    let newIslandBootstrapUrl: string | null = null;
-
-    // The debug bar builds standalone (production-mode Svelte, own runtime) and only once per process — framework
-    // sources don't change under a running user app, so watcher rebuilds skip it entirely.
-    if (debugBarEnabled && !this.debugBarBundle) {
-      this.debugBarBuildPromise ??= buildDebugBarBundle({ development, backend, minifier: this.minifier });
-      // If the main build below throws before the swap-time await, a rejection here would otherwise go unhandled.
-      this.debugBarBuildPromise.catch(() => {});
     }
 
     const srcDir = SRC_DIR;
@@ -1024,18 +1082,20 @@ export class ComponentRegistry extends RegistryCore {
       filesMap[entryPath] = entrySource;
     }
 
-    const imageAssetLoader = createImageAssetLoader({
-      outDir: this.outDir,
-      assetPrefix: this.assetPrefix,
-      assets: this.localImageAssets,
-      rejectUnknown: this.loadedFromManifest && !this.development,
-    });
+    const imageAssetLoader = recorder
+      ? skipImageAsset
+      : createImageAssetLoader({
+          outDir: this.outDir,
+          assetPrefix: this.assetPrefix,
+          assets: this.localImageAssets,
+          rejectUnknown: this.loadedFromManifest && !this.development,
+        });
 
     const prerenderModuleLoader = createPrerenderModuleLoader(this.prerenderContext(evaluations));
 
     const minifier = await this.clientMinifier();
     // Only the client bundle goes through oxc, and only what oxc deletes is worth a warning.
-    const onCompiled = minifier === 'oxc' ? (filePath: string, source: string, compiled: string) => this.warnOxcDroppedCalls(filePath, source, compiled) : undefined;
+    const onCompiled = minifier === 'oxc' && !recorder ? (filePath: string, source: string, compiled: string) => this.warnOxcDroppedCalls(filePath, source, compiled) : undefined;
 
     const clientPlugin: BunPlugin = {
       name: 'svelte-client',
@@ -1069,7 +1129,7 @@ export class ComponentRegistry extends RegistryCore {
         build.onLoad({ filter: /.*/, namespace: SERVER_ONLY_MODULE_NAMESPACE }, async (args) => {
           const source = await Bun.file(args.path).text();
           const scan = scanServerOnlyExports(source);
-          for (const w of scan.warnings) {
+          for (const w of recorder ? [] : scan.warnings) {
             logger.warn(`[mochi] ${relForDisplay(args.path)}: ${w}`);
           }
           return { contents: buildServerOnlyStubModule(relForDisplay(args.path), scan), loader: 'js' };
@@ -1089,12 +1149,14 @@ export class ComponentRegistry extends RegistryCore {
           const source = shaken ?? (await Bun.file(args.path).text());
           // Line numbers must be the author's, which a shaken source no longer has.
           const reportCompiled = async (compiled: string) => onCompiled?.(args.path, shaken === undefined ? source : await Bun.file(args.path).text(), compiled);
-          const cached = compileCache.get('client', args.path, source, clientFingerprint, compileCacheStats);
+          const fingerprint = shaken === undefined ? clientFingerprint : shakenFingerprint(clientFingerprint);
+          const cached = recorder ? undefined : compileCache.get('client', args.path, source, fingerprint, compileCacheStats);
           if (cached) {
             await reportCompiled(cached.js);
             return { contents: cached.js, loader: 'js' };
           }
-          const preprocessed = await applyUserPreprocessors(source, args.path, 'client', development);
+          const preprocessed = shaken ?? (await applyUserPreprocessors(source, args.path, 'client', development));
+          recorder?.components.set(args.path, preprocessed);
           const { js } = backend.compile(
             preprocessed,
             mergeCompilerOptions(userCompilerOptions, {
@@ -1103,7 +1165,7 @@ export class ComponentRegistry extends RegistryCore {
               dev: development,
             }),
           );
-          compileCache.set('client', args.path, source, clientFingerprint, {
+          compileCache.set('client', args.path, source, fingerprint, {
             js: js.code,
             css: null,
             hydratables: [],
@@ -1117,7 +1179,7 @@ export class ComponentRegistry extends RegistryCore {
         if (markdown) {
           build.onLoad(
             { filter: MARKDOWN_FILE_FILTER },
-            createMarkdownLoader({ markdown, target: 'client', development, userCompilerOptions, backend, compileCache, compileCacheStats }),
+            createMarkdownLoader({ markdown, target: 'client', development, userCompilerOptions, backend, compileCache, compileCacheStats, shakenSources, recorder }),
           );
         }
       },
@@ -1128,7 +1190,7 @@ export class ComponentRegistry extends RegistryCore {
       files: filesMap,
       // The guard goes first so its `onResolve` sees a server-only specifier
       // before any of the client plugin's own handlers can claim it.
-      plugins: [serverOnlyModuleGuard, clientPlugin],
+      plugins: [serverOnlyModuleGuard, recorder ? recorder.observe(clientPlugin) : clientPlugin],
       target: 'browser',
       conditions: ['svelte', ...(development ? ['development'] : ['production'])],
       define: clientBuildDefine(development),
@@ -1136,9 +1198,40 @@ export class ComponentRegistry extends RegistryCore {
       splitting: true,
       naming: await clientBundleNaming(minifier),
       publicPath: `${this.assetPrefix}/client/`,
-      outdir: path.resolve(`${this.outDir}/svelte-client`),
+      outdir,
       metafile: true,
       throw: false,
+    });
+    if (recorder && result.metafile) {
+      recorder.metafile = result.metafile;
+      for (const [entryPath, entrySource] of Object.entries(filesMap)) {
+        recorder.recordGenerated(entryPath, entrySource);
+      }
+    }
+    return { result, entrypoints, unique, minifier, hydratableIslandPath, compileCacheStats };
+  }
+
+  private async buildClientBundle(evaluations: PrerenderEvaluationCache = currentPrerenderEvaluationCache()): Promise<void> {
+    this.clientBundleCallCount += 1;
+    const bundleStart = performance.now();
+    // Local maps swap into the instance fields only once the build succeeds, so a failed `Bun.build` leaves the registry
+    // intact rather than 404-ing island JS until the next good build. CSS entries in `clientFiles` are per-component and
+    // stable, so they survive the swap.
+    const newClientFiles = new Map<string, string>();
+    const newComponentEntryUrls = new Map<string, string>();
+    let newIslandBootstrapUrl: string | null = null;
+
+    // The debug bar builds standalone (production-mode Svelte, own runtime) and only once per process — framework
+    // sources don't change under a running user app, so watcher rebuilds skip it entirely.
+    if (this.debugBarEnabled && !this.debugBarBundle) {
+      const backend = await resolveSvelteCompiler(this.svelteCompiler);
+      this.debugBarBuildPromise ??= buildDebugBarBundle({ development: this.development, backend, minifier: this.minifier });
+      // If the main build below throws before the swap-time await, a rejection here would otherwise go unhandled.
+      this.debugBarBuildPromise.catch(() => {});
+    }
+
+    const { result, entrypoints, unique, minifier, hydratableIslandPath, compileCacheStats } = await this.bundleClient(this.hydratableComponents, evaluations, {
+      outdir: path.resolve(`${this.outDir}/svelte-client`),
     });
 
     if (!result.success) {
@@ -1168,7 +1261,7 @@ export class ComponentRegistry extends RegistryCore {
       const entryToComponent = new Map<string, string | null>();
       entryToComponent.set(sourcePathKey(toPosixPath(path.resolve(hydratableIslandPath))), null);
       for (const [, comp] of unique) {
-        const entryPath = toPosixPath(path.resolve(path.join(srcDir, `_hydrate-${comp.name}.js`)));
+        const entryPath = toPosixPath(path.resolve(path.join(SRC_DIR, `_hydrate-${comp.name}.js`)));
         entryToComponent.set(sourcePathKey(entryPath), comp.name);
       }
 

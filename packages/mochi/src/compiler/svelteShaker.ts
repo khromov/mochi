@@ -1,10 +1,16 @@
 import { logger } from '../utils/log';
 
-export interface ShakeAppResult {
-  /** absPath → slimmed `.svelte` source for every in-scope component. */
-  shaken: Map<string, string>;
-  /** absPath → original on-disk source, captured during the shake's own reads */
-  originals: Map<string, string>;
+/** One module of the app, in the shape svelte-shaker's `shake()` takes. */
+export interface ShakeModule {
+  id: string;
+  /** `'svelte'` for a component, `'js'` for any other module a component can be reached from. */
+  kind: 'svelte' | 'js';
+  /** For a component, its source after preprocessing, with the `mochi:*` directives still in it. */
+  code: string;
+  /** Every import specifier in `code` → the module it resolves to, or `null` when no component can be reached through it. */
+  imports: Record<string, string | null>;
+  /** Whether something the graph does not show uses the module, which keeps the props of its components as written. */
+  entry: boolean;
 }
 
 /**
@@ -17,7 +23,11 @@ export interface SvelteShakerBackend {
   readonly name: string;
   /** Engine version, announced once at boot so a bump is visible in build logs. */
   readonly version: string;
-  shakeApp(appRoot: string): Promise<ShakeAppResult>;
+  /**
+   * The source to compile for every component of `modules`, by id. The two packages are released apart, so an incompatible
+   * change needs a new method name: each side then rejects a partner that lacks the method.
+   */
+  shakeModules(modules: ShakeModule[]): Promise<Map<string, string>>;
 }
 
 // Held in a variable so the `import()` below stays statically unanalysable: an absent optional peer must surface as a
@@ -27,7 +37,7 @@ const SHAKER_SPECIFIER = '@mochi-framework/svelte-shaker';
 /** @internal Exported so the fallback path can be tested without a broken install. */
 export function isShakerBackend(value: unknown): value is SvelteShakerBackend {
   const b = value as Partial<SvelteShakerBackend> | undefined;
-  return typeof b?.shakeApp === 'function' && typeof b.name === 'string' && typeof b.version === 'string';
+  return typeof b?.shakeModules === 'function' && typeof b.name === 'string' && typeof b.version === 'string';
 }
 
 /**
@@ -47,7 +57,10 @@ export async function loadSvelteShaker(load: () => Promise<unknown> = () => impo
   }
   const exported = (mod as { svelteShakerBackend?: unknown } | null)?.svelteShakerBackend;
   if (!isShakerBackend(exported)) {
-    logger.warn(`svelte-shaker: ${SHAKER_SPECIFIER} did not export a usable \`svelteShakerBackend\` — building from original sources.`);
+    logger.warn(
+      `svelte-shaker: ${SHAKER_SPECIFIER} did not export a usable \`svelteShakerBackend\` — building from original sources. ` +
+        `If it is older than this mochi-framework, update it with \`bun add -d ${SHAKER_SPECIFIER}@latest\`.`,
+    );
     return null;
   }
   return exported;
