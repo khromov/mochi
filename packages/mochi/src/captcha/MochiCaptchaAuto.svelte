@@ -325,7 +325,8 @@
   // Asks at this page's own URL, because a proxy can drop the cookie on some paths and keep it on others.
   async function reloadUnlessCookieLost(mine: number) {
     const url = `${location.origin}${location.pathname}?${PROTECTION_CHECK_PARAM}`;
-    const status = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) }).then(
+    // Browsers from before late 2022 may lack AbortSignal.timeout, and a check without a time limit beats a visitor stuck on an uncaught error.
+    const status = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout?.(CHECK_TIMEOUT_MS) }).then(
       (res) => res.status,
       () => null,
     );

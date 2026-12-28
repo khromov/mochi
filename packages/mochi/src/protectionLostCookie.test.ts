@@ -175,6 +175,13 @@ describe('a verified visitor whose clearance cookie gets lost', () => {
     expect(tab.pageLoads).toBe(2);
   });
 
+  test('gets in on a browser that has no AbortSignal.timeout', async () => {
+    const tab = await visit({ rewriteHtml: (html) => html.replace('<head>', '<head><script>AbortSignal.timeout = undefined;</script>') });
+    await tab.waitForText(PAGE, 'cleared: members');
+    expect(tab.window.AbortSignal.timeout).toBeUndefined();
+    expect(tab.pageLoads).toBe(2);
+  });
+
   test.each([
     ['another frame reloaded after this one started to load', 1_000],
     ['the clock was set back', 3_600_000],
