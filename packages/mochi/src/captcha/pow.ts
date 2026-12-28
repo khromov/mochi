@@ -37,6 +37,12 @@ export const DEFAULT_CAPTCHA_SOLVE_BUDGET_MS = 60_000;
  */
 export const PROTECTION_SLIDE_MIN_AGE_MS = 1000;
 
+/** Query parameter that makes a page's protection gate answer a HEAD request with whether the clearance cookie arrived. */
+export const PROTECTION_CHECK_PARAM = 'mochi-protection-check';
+
+/** The gate's "no clearance cookie arrived", as a status that no firewall or proxy sends for reasons of its own. */
+export const PROTECTION_COOKIE_LOST_STATUS = 428;
+
 export function chainInput(prev: string, step: number): string {
   return `${prev}:step${step}`;
 }

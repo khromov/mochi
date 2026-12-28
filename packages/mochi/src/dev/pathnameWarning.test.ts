@@ -192,7 +192,7 @@ describe('a call that reads the route as well', () => {
       adminOnly!.replace(/^ *const isInside = .*$/m, "  const isInside = event.route === '/*' || inAdmin(event.route) || inAdmin(event.url.pathname);"),
     ];
     const protects = await docsBlocks('152-protection.md', 'protect:');
-    expect([handles.length, protects.length]).toEqual([11, 3]);
+    expect([handles.length, protects.length]).toEqual([11, 4]);
 
     let isAllowed = false;
     Object.assign(globalThis, { isAdmin: () => isAllowed, isMember: () => isAllowed, loadUser: () => ({}) });

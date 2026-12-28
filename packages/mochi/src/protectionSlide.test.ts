@@ -190,6 +190,28 @@ describe("Mochi.serve({ protection: { mode: 'slide' } })", () => {
     });
   });
 
+  describe('a browser that does not keep the clearance cookie', () => {
+    test.each([
+      ['with storage', false],
+      ['without storage', true],
+    ])('says so instead of showing the slider again, %s', async (_name, blockStorage) => {
+      const options: VisitorOptions = { blockCookies: true, blockStorage };
+      const tab = await openInterstitial(options);
+      tab.slideWithKeyboard();
+      await tab.waitForText(STATUS, 'This site needs cookies to check your browser.');
+      expect(tab.window.document.querySelector('[role="slider"]')).toBeNull();
+      await Bun.sleep(300);
+      expect(tab.pageLoads).toBe(1);
+
+      Object.assign(options, { blockCookies: false, blockStorage: false });
+      tab.clickRetry();
+      await tab.waitForText(HINT, 'Slide to confirm');
+      tab.slideWithKeyboard();
+      await tab.waitForText('[data-testid="protected-page"]', 'cleared: members');
+      expect(tab.pageLoads).toBe(3);
+    });
+  });
+
   describe('a page left open', () => {
     const expireAtOnce = (html: string) => html.replace(',900000]', ',1]');
 
