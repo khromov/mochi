@@ -87,8 +87,10 @@ export class ShakeCapture {
       const known = new Set([...(this.modules.get(importer)?.imports.values() ?? [])].flatMap((targets) => [...targets]));
       for (const target of [...imports.values()].flatMap((targets) => [...targets])) {
         if ((this.components.has(target) || target.endsWith('.svelte')) && !known.has(target)) {
+          // A key is lowercase on Windows, so name the file as Bun does.
+          const used = Object.keys(metafile.inputs).find((file) => keyOf(file) === target);
           throw new Error(
-            `[mochi] svelte-shaker: ${relForDisplay(path.resolve(input))} uses ${relForDisplay(target)}, but did not when the app was analysed, so the optimized output could be wrong. ` +
+            `[mochi] svelte-shaker: ${relForDisplay(path.resolve(input))} uses ${relForDisplay(used === undefined ? target : path.resolve(used))}, but did not when the app was analysed, so the optimized output could be wrong. ` +
               `Did a source file change during the build? Run it again.`,
           );
         }
@@ -103,8 +105,8 @@ export class ShakeCapture {
       throw new Error(`the server and the client build preprocess these components differently, so one shaken source cannot serve both: ${files}`);
     }
     const entries = new Set(entrypoints.map(keyOf));
-    for (const entry of entries) {
-      if (!this.modules.has(entry)) {
+    for (const entry of entrypoints) {
+      if (!this.modules.has(keyOf(entry))) {
         throw new Error(`Bun reported no module for the entrypoint ${relForDisplay(entry)}`);
       }
     }
