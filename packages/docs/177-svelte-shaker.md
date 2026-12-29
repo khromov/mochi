@@ -33,13 +33,13 @@ await Mochi.serve({
 
 <Callout type="info">
 
-Shaking runs in **production only**. It is a whole-program pass — folding in one component can change when an unrelated component's call site changes — so it cannot be reused per file across hot reloads. In development the flag is ignored and components compile from their original source.
+Shaking runs in **`mochi-framework build` only**. It is a whole-program pass — folding in one component can change when an unrelated component's call site changes — so it cannot be reused per file across hot reloads. A development server, and a production server without a prebuilt manifest, compile components from their original source.
 
 </Callout>
 
 ### Excluding components
 
-If the shaker mis-transforms a component or you hit build-time errors, pass `{ exclude }` with cwd-relative globs to compile those files from their original source. Excluding is safe — the whole-app scan still covers an excluded file as a call site of the components that import it. Only its own output is left unshaken.
+If the shaker mis-transforms a component or you hit build-time errors, pass `{ exclude }` with cwd-relative globs to compile those files from their original source. Excluding is safe: the components an excluded file uses keep every prop, because its own call sites stay as written.
 
 ```ts
 await Mochi.serve({
@@ -89,8 +89,19 @@ svelte-shaker: source size before → after
   total (15 changed)              48.9 kB → 41.2 kB  (-15.7%)
 ```
 
-`slimmed N of M` reports how many components the shaker changed versus the total scanned.
+`slimmed N of M` reports how many components the shaker changed versus the total in the app, including those from packages and from Mochi.
 
-### Scope
+### How it decides
 
-Only components under `./src` are scanned. Prop folding is sound only when every call site of a component is in scope, so components imported from outside `./src` (a shared package) are left untouched. If the add-on is not installed, or shaking fails, Mochi logs a warning and falls back to the original source.
+Prop folding is sound only when every use of a component is known. Mochi therefore bundles the app once before the real build, server and client, and hands the shaker the module graph Bun reports. That covers uses that no `.svelte` file shows:
+
+- `mount(Widget, { target, props })` in a `.ts` module
+- components used from `.md` / `.svx` files
+- markup that a `compile:preprocessors` filter emits
+- components from packages
+
+The props of an island stay as written, because an island can also be rendered outside the page that uses it. The components inside it are slimmed as usual.
+
+The extra pass adds to the build time. Its compiled components are reused, so an unchanged one is compiled once.
+
+Whenever the graph leaves a doubt — for example, a preprocessor that returns different source for `server` and `client` — or the shaker fails, Mochi logs a warning and builds from the original source. If the real build then uses a component where the first one did not, the build fails, because the shaken output could be wrong.

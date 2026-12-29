@@ -170,6 +170,7 @@ One block per version: every breaking change, who it affects, and what to do abo
 
 - Memory-pressure cache eviction is on in production and clears in-memory caches when the OS reports critical pressure. Set `memoryPressure: false` to keep the old behaviour.
 - `svelte-shaker` moved out of `mochi-framework` into the optional add-on `@mochi-framework/svelte-shaker`, so `optimize` builds unshaken, with a warning, until it is installed. Install `@mochi-framework/svelte-shaker`.
+- `optimize` only applies to `mochi-framework build`. A production server started without a prebuilt manifest compiles from the original sources, with a warning. Run the build before `start`.
 - `DEV` is no longer declared on `mochi-framework`, so importing it fails type-checking. Use `isDev`.
 - `runTests()` runs at most 6 test files in parallel. Set `MOCHI_MAX_CONCURRENCY=max` to restore the old fan-out.
 - `MochiServerStopEvent.reason` gained `'stop'`, and the `signal` on `mochi:shutdown` is now optional. Widen any exhaustive switch or non-optional read.

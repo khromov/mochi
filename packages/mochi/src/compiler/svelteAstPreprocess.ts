@@ -83,6 +83,8 @@ export interface PreprocessResult {
   errors: PreprocessIslandError[];
   /** Whether the output got the `markRenderedCss` prologue (see `instrumentCssTracking`); `isCssTracked` decides after compile. */
   cssMarked: boolean;
+  /** Paths of the `mochi:defer*` / `mochi:clientOnly*` islands given children, which render as their fallback. */
+  fallbackIslands: Set<string>;
 }
 
 /**
@@ -105,13 +107,13 @@ export interface PreprocessResult {
 export function preprocessHydratable(source: string, filePath: string): PreprocessResult {
   const hasDirectives = source.includes('mochi:hydrate') || source.includes('mochi:defer') || source.includes('mochi:clientOnly');
   if (!hasDirectives && !source.includes('<style')) {
-    return { transformed: source, hydratables: [], serverIslands: [], errors: [], cssMarked: false };
+    return { transformed: source, hydratables: [], serverIslands: [], errors: [], cssMarked: false, fallbackIslands: new Set() };
   }
   const ast = parse(source, { modern: true });
   const s = new MagicString(source);
   if (!hasDirectives) {
     const cssMarked = instrumentCssTracking(ast, s, filePath);
-    return { transformed: cssMarked ? s.toString() : source, hydratables: [], serverIslands: [], errors: [], cssMarked };
+    return { transformed: cssMarked ? s.toString() : source, hydratables: [], serverIslands: [], errors: [], cssMarked, fallbackIslands: new Set() };
   }
 
   // Svelte allows one `$props.id()` per component (`props_duplicate`), so an author's existing declaration has to be
@@ -177,6 +179,7 @@ export function preprocessHydratable(source: string, filePath: string): Preproce
   const errors: PreprocessIslandError[] = [];
   const seen = new Set<string>();
   const seenServer = new Set<string>();
+  const fallbackIslands = new Set<string>();
   // Set by the hydrate/visible branch alone, since only those islands SSR in-page and so need the context boundary imported below.
   let needsBoundary = false;
 
@@ -218,6 +221,9 @@ export function preprocessHydratable(source: string, filePath: string): Preproce
       }
       const exportName = entry.exportName;
       const dedupKey = `${resolved}\0${exportName}`;
+      if ((directives.server || directives.clientOnly) && comp.fragment.nodes.some((n) => n.type !== 'Text' || n.data.trim() !== '')) {
+        fallbackIslands.add(resolved);
+      }
 
       // Per-component-file identity keying the `component-name` attribute, the server-island endpoint path, the
       // props-encryption AAD, the `__MOCHI_*__<id>__` placeholders, and the registry maps — see `islandIdentity`
@@ -480,7 +486,7 @@ export function preprocessHydratable(source: string, filePath: string): Preproce
   }
   const cssMarked = instrumentCssTracking(ast, s, filePath);
 
-  return { transformed: s.toString(), hydratables, serverIslands, errors, cssMarked };
+  return { transformed: s.toString(), hydratables, serverIslands, errors, cssMarked, fallbackIslands };
 }
 
 /**
