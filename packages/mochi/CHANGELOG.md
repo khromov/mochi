@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.2](https://github.com/khromov/mochi/compare/mochi-framework-v0.9.1...mochi-framework-v0.9.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* **deps:** stay below svelte-shaker 0.20.0, which removes the API that `optimize` uses
+
 ## [0.9.1](https://github.com/khromov/mochi/compare/mochi-framework-v0.9.0...mochi-framework-v0.9.1) (2026-07-30)
 
 
