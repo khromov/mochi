@@ -20,7 +20,8 @@ WORKDIR /usr/src/app
 FROM base AS install
 COPY package.json bun.lock /temp/dev/
 COPY packages /temp/dev/packages
-RUN cd /temp/dev && bun install --frozen-lockfile
+# The fuzz workspace only brings the 51 MB Bombadil binaries, which no image runs.
+RUN cd /temp/dev && bun install --frozen-lockfile --filter '!mochi-fuzz'
 
 FROM base AS release
 ARG PORT=3333

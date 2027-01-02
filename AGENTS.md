@@ -22,6 +22,7 @@ Bun workspaces monorepo (`packages/*`):
 - `packages/msgpackr-extract-stub` — published as `@mochi-framework/msgpackr-extract-stub`; a pure-JS stub wired in via the root `overrides` so the native `msgpackr-extract` is never built.
 - `packages/video-animations` — Satori-based frame generation for promo videos (`bun run mochi:animate`). Satori (yoga) rounds element `left`/`top` to the integer pixel grid, so animate position via `transform: translate(${x}px, ${y}px)` with the element pinned at `left:0/top:0` — driving per-frame motion through `left`/`top` stair-steps and jitters ~1–2px. See `leaf()` in `src/frame.ts`.
 - `packages/remotion` — rendered video output assets.
+- `packages/fuzz` — `mochi-fuzz`: private [Bombadil](https://antithesishq.github.io/bombadil/) specs (`specs/*.ts`) and the runner behind `bun run fuzz`, which builds and boots `site` / `demos` itself (stop any dev server first), fuzzes each target in `src/targets.ts` with headless Chromium, and writes `out/REPORT.md`. Runs nightly in `.github/workflows/fuzz.yml`, never as a PR gate: runs are random, unseeded, and a replay often diverges, so every finding gets a deterministic regression test next to the code it fixes. Linux and Apple-silicon macOS only. Specs must not live in `demos` / `minimal` (template sources). A page that errors on purpose goes in `specs/lib/site.ts` with the reason; `Dockerfile` skips this workspace (`--filter '!mochi-fuzz'`) to keep the 51 MB binaries out of the images.
 
 Root `package.json` scripts delegate into packages with `bun --cwd=packages/<name> run …` or fan out with `bun --filter='*' run …`. Most framework work happens inside `packages/mochi/src/`; app work lives in `packages/site/src/` and `packages/demos/src/`.
 
@@ -49,6 +50,7 @@ bun run loc          # Lines-of-code report for all packages (.github/scripts/lo
 bun run deps         # Dependency report (packages/mochi/scripts/dep-report.ts)
 bun run cli-test     # create-mochi CLI regression test (.github/scripts/cli-regression-test.ts)
 bun run mochi:animate # Generate promo-video frames (packages/video-animations)
+bun run fuzz [target…] [--time 30s] [--parallelism 2] # Property-based browser fuzzing with Bombadil (packages/fuzz); `--list` names the targets
 ```
 
 Multi-package scripts (`build`, `test`, `typecheck`, `clean`, `start:all`) use `bun --filter='*' run <script>`, which fans out to every workspace, runs in topological order, and parallelises siblings. `bun run dev` instead uses `scripts/dev.ts`, which dynamically discovers packages exposing a `dev` script.

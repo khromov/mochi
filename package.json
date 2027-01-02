@@ -48,6 +48,7 @@
     "check-links": "bun scripts/check-links.ts",
     "check-llms": "bun scripts/check-llms.ts",
     "check-site": "bun scripts/site-health.ts",
+    "fuzz": "bun --cwd=packages/fuzz run fuzz",
     "check-vendored-versions": "bun scripts/check-vendored-versions.ts",
     "update": "bun update --interactive --recursive",
     "outdated": "bun outdated --filter='*'",

@@ -75,6 +75,14 @@
         "@types/semver": "^7.8.0",
       },
     },
+    "packages/fuzz": {
+      "name": "mochi-fuzz",
+      "devDependencies": {
+        "@antithesishq/bombadil": "^0.9.0",
+        "@types/bun": "1.5.0",
+        "typescript": "^6.0.3",
+      },
+    },
     "packages/minimal": {
       "name": "mochi-minimal",
       "dependencies": {
@@ -306,6 +314,8 @@
     "msgpackr-extract": "npm:@mochi-framework/msgpackr-extract-stub@*",
   },
   "packages": {
+    "@antithesishq/bombadil": ["@antithesishq/bombadil@0.9.0", "", { "bin": { "bombadil": "bin/bombadil.js" } }, "sha512-y1AYo/0XdtvEsvRjrffNGDgFPc3+yr0RiAON7aoPkGLUa75bIZqkSYbMCGkvTUOZQlX2t1wXA5nLnFpaQl9X9w=="],
+
     "@babel/code-frame": ["@babel/code-frame@7.29.7", "", { "dependencies": { "@babel/helper-validator-identifier": "^7.29.7", "js-tokens": "^4.0.0", "picocolors": "^1.1.1" } }, "sha512-Aup7aUOfpbAUg2ROOJN6Iw5f9DMBlzu0mIkm/malLQFN/YQgO48wCj0Kxa3sEHJvPVFg7siR+qRInwXd2qhQKw=="],
 
     "@babel/generator": ["@babel/generator@7.29.14", "", { "dependencies": { "@babel/parser": "^7.29.14", "@babel/types": "^7.29.14", "@jridgewell/gen-mapping": "^0.3.12", "@jridgewell/trace-mapping": "^0.3.28", "jsesc": "^3.0.2" } }, "sha512-qSY56jgW5JnSXzuekLVil6zaOQxOCtOHidr65KkaMBw772IuAY28Qx4ZykAcDn8+FRF15qk80XzKwgSc/RYW6g=="],
@@ -1345,6 +1355,8 @@
     "mochi-docs": ["mochi-docs@workspace:packages/docs"],
 
     "mochi-framework": ["mochi-framework@workspace:packages/mochi"],
+
+    "mochi-fuzz": ["mochi-fuzz@workspace:packages/fuzz"],
 
     "mochi-minimal": ["mochi-minimal@workspace:packages/minimal"],
 
