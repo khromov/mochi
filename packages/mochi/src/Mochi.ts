@@ -805,13 +805,17 @@ export class Mochi {
       cookieDefaults,
     });
 
+    // Without the seed the debug tail builds `window.__mochi_debug` from headers and cookies alone, and the request panel faults on the missing `params`.
+    const renderFallbackShell = (result: RenderResult) =>
+      renderShell(result, { debugInfo: result.debugBarData ? { ...result.debugBarData, liveReloadEnabled, ...serverDebugInfo } : undefined });
+
     // The interstitial renders through the app shell like error pages do, so a custom `protection.page`
     // component inherits the site's styling for free.
     const protectionRuntime = protectionOptions
       ? createProtectionRuntime({
           options: development ? watchProtection(protectionOptions) : protectionOptions,
           registry,
-          renderShell: (result) => renderShell(result),
+          renderShell: renderFallbackShell,
           assetPrefix: registry.assetPrefix,
           newRequestId,
           proxy: options.proxy,
@@ -824,7 +828,7 @@ export class Mochi {
       development,
       registry,
       errorPagePath,
-      renderShell: (result) => renderShell(result),
+      renderShell: renderFallbackShell,
       cookieDefaults,
       newRequestId,
       proxy: options.proxy,

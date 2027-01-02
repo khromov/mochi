@@ -28,7 +28,8 @@ WORKDIR /usr/src/app
 FROM base AS install
 COPY package.json bun.lock /temp/dev/
 COPY packages /temp/dev/packages
-RUN cd /temp/dev && bun install --frozen-lockfile
+# The fuzz workspace only brings the 51 MB Bombadil binaries, which no image runs.
+RUN cd /temp/dev && bun install --frozen-lockfile --filter '!mochi-fuzz'
 
 # release image — same alpine base, no glibc shim
 FROM base AS release

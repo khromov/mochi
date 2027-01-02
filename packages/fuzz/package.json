@@ -1,0 +1,19 @@
+{
+  "name": "mochi-fuzz",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "bun": ">=1.4.0"
+  },
+  "scripts": {
+    "fuzz": "bun src/run.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "bun test",
+    "clean": "rm -rf out"
+  },
+  "devDependencies": {
+    "@antithesishq/bombadil": "^0.9.0",
+    "@types/bun": "1.5.0",
+    "typescript": "^6.0.3"
+  }
+}

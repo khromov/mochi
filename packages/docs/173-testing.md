@@ -2,7 +2,7 @@
 title: 'Testing'
 slug: testing
 ogTitle: 'Testing a Mochi app'
-description: 'Unit-test with bun:test and run full-app tests in isolated processes with the runTests helper.'
+description: 'Unit-test with bun:test, run full-app tests in isolated processes with the runTests helper, and fuzz the browser side with Bombadil.'
 ---
 
 <script>
@@ -95,6 +95,70 @@ await runTests({ sequential: ['src/liveReload.test.ts'] });
 ```
 
 `runTests` reprints a recap at the end — every failed file, the failing test names, and their error output — and exits with code `1` if any file failed.
+
+### Browser fuzzing
+
+The tests above check the cases you thought of. [Bombadil](https://antithesishq.github.io/bombadil/) drives a real Chromium through random clicks, typing, reloads and resizes, and after every step checks properties you state about the page. It reaches what a `fetch` cannot: hydration, island state, layout.
+
+<Callout type="info">
+
+Bombadil ships binaries for Linux and Apple-silicon macOS. There is no Windows build.
+
+</Callout>
+
+```sh
+bun add --development @antithesishq/bombadil
+```
+
+A specification is a TypeScript module that exports properties and action generators. This one is for the todo app that `create-mochi` scaffolds:
+
+```ts
+// fuzz/todo.ts
+import { always, eventually, next, now } from '@antithesishq/bombadil';
+import { extract } from '@antithesishq/bombadil/browser';
+import { lastAction } from '@antithesishq/bombadil/browser/defaults/actions';
+
+// Random actions, plus: no uncaught exception, no console.error, no page response of 400 or above.
+export * from '@antithesishq/bombadil/browser/defaults';
+
+const todo = extract(({ document, window }) => {
+  const left = document
+    .querySelector('.todo-app header > span')
+    ?.textContent?.trim()
+    .match(/^(\d+) left$/);
+  // The server renders "Loading…" here, so a match means the island has hydrated.
+  if (!left) {
+    return null;
+  }
+  const stored = JSON.parse(window.localStorage.getItem('mochi-todo') ?? '[]') as { done: boolean }[];
+  return { left: Number(left[1]), stored: stored.length, storedLeft: stored.filter((item) => !item.done).length };
+});
+
+// An invariant: the count on screen is the count that was saved.
+export const storageMatchesScreen = always(() => !todo.current || todo.current.storedLeft === todo.current.left);
+
+// A guarantee: after a reload, the saved tasks come back.
+export const tasksSurviveReload = always(() => {
+  const before = todo.current?.stored;
+  return now(() => before !== undefined)
+    .and(next(() => lastAction.current === 'Reload'))
+    .implies(next(eventually(() => todo.current?.stored === before).within(10, 'seconds')));
+});
+```
+
+Build and start the app, then point Bombadil at it:
+
+```sh
+bunx bombadil browser test --headless --time-limit 1m http://localhost:3334/todo/ fuzz/todo.ts
+```
+
+Exit code `2` means a property was violated. The command prints how to replay the run in `bombadil browser inspect`.
+
+- **Fuzz a production build.** In development the debug bar sits over the page and takes a large share of the clicks.
+- **Replace a default property where a page breaks it on purpose.** A route that answers `error(404)`, or an action that returns `fail(400)` to a plain form, fails `noHttpErrorCodes`. Export the other defaults by name and write your own check for that page.
+- **Run it on a schedule, not as a merge gate.** Runs are random and cannot be seeded, and a replay does not always reproduce. Turn each finding into a regular test.
+
+Mochi fuzzes its own sites this way. See [`packages/fuzz`](https://github.com/khromov/mochi/tree/main/packages/fuzz) for specs covering islands, `enhance` forms and the captcha.
 
 ### Bun workspaces: use the hoisted linker
 
