@@ -11,6 +11,7 @@ type LogEntryAdded = { entry: { level: string; text: string; url?: string } };
 type NavigateResult = { errorText?: string; loaderId?: string };
 type LifecycleEvent = { name: string; frameId: string; loaderId: string };
 type FrameTree = { frameTree: { frame: { id: string } } };
+type EvaluateResult = { result: { value?: unknown } };
 
 type Args = {
   base: string;
@@ -23,8 +24,9 @@ const usage = `Usage: bun run check-site [base] [--concurrency N] [--report PATH
 
 Reads <base>/sitemap.xml and loads every listed URL in a real headless Chrome.
 A page fails when its main document isn't 2xx (unless the path is allow-listed
-for an expected non-2xx status), or when it produces any console error/warning,
-uncaught exception, or browser-logged subresource failure. A page whose load
+for an expected non-2xx status), when it produces any console error/warning,
+uncaught exception, or browser-logged subresource failure, or when an island on
+it rendered its failure stub. A page whose load
 event doesn't fire within the budget is retried once; only a second timeout
 fails it, and the report then names every request still in flight. Redirect hops
 are reported but never fail a page. Catches the client-side regressions a plain
@@ -125,6 +127,23 @@ const EXPECTED_STATUS: { path: string; status: number; reason: string }[] = [
     reason: 'The protection demo gates access behind a proof-of-work clearance cookie; an un-cleared probe correctly receives 403.',
   },
 ];
+
+/**
+ * Pages whose islands fail on purpose. A failed island renders a `<mochi-island-failure>` stub in place of its content,
+ * and one that failed during SSR logs nothing in the browser, so without this check it passes as a healthy page.
+ */
+const EXPECTED_ISLAND_FAILURES: { path: string; reason: string }[] = [
+  {
+    path: '/demos/error-boundaries/',
+    reason: 'The error-boundaries demo throws in each render phase on purpose to show the stub that replaces the island.',
+  },
+  {
+    path: '/demos/island-depth/',
+    reason: 'The island-depth demo nests an island that always throws to show how far its failure reaches.',
+  },
+];
+
+const FAILED_ISLANDS_EXPRESSION = `[...document.querySelectorAll('mochi-island-failure')].map((stub) => stub.getAttribute('data-component') ?? '(unnamed)')`;
 
 const expectedStatusFor = (url: string) => EXPECTED_STATUS.find((e) => e.path === new URL(url).pathname)?.status;
 
@@ -246,6 +265,14 @@ const isIgnored = (url: string, text: string) => IGNORE_PATTERNS.some(({ message
  * `Network` events it triggers.
  */
 const isMainDocument = (params: { type?: string; requestId: string; loaderId: string }) => params.type === 'Document' && params.requestId === params.loaderId;
+
+async function failedIslands(view: Bun.WebView, url: string): Promise<string[]> {
+  if (EXPECTED_ISLAND_FAILURES.some((expected) => expected.path === new URL(url).pathname)) {
+    return [];
+  }
+  const stubs = await view.cdp<EvaluateResult>('Runtime.evaluate', { expression: FAILED_ISLANDS_EXPRESSION, returnByValue: true });
+  return (stubs.result.value as string[] | undefined) ?? [];
+}
 
 async function checkPage(url: string, timeout: number): Promise<PageResult> {
   const issues: Issue[] = [];
@@ -396,6 +423,7 @@ async function checkPage(url: string, timeout: number): Promise<PageResult> {
       );
     }
     await sleep(SETTLE_MS);
+    (await failedIslands(view, url)).forEach((name) => add('error', `Island "${name}" failed and rendered its failure stub`));
   } catch (err) {
     add('error', `Navigation failed: ${err instanceof Error ? err.message : String(err)}`);
   } finally {

@@ -55,3 +55,46 @@ describe.skipIf(process.platform === 'win32')('site-health Chrome flags', () => 
     expect(await chromeArgv('true')).toContain('--no-sandbox');
   });
 });
+
+const CHROME = process.env.BUN_CHROME_PATH ?? ['google-chrome', 'chromium', 'chromium-browser'].map((name) => Bun.which(name)).find(Boolean);
+
+// Reading the rendered DOM needs a real browser, so this runs wherever one is on the PATH.
+describe.skipIf(!CHROME || process.platform === 'win32')('site-health island failures', () => {
+  let dir: string;
+  let server: ReturnType<typeof Bun.serve>;
+
+  beforeAll(() => {
+    dir = mkdtempSync(path.join(os.tmpdir(), 'site-health-islands-'));
+    const stub = '<mochi-island-failure data-component="Broken"></mochi-island-failure>';
+    server = Bun.serve({
+      port: 0,
+      fetch: (req) => {
+        const { pathname } = new URL(req.url);
+        if (pathname === '/sitemap.xml') {
+          return new Response(['/broken/', '/fine/', '/demos/island-depth/'].map((page) => `<url><loc>https://mochi.fast${page}</loc></url>`).join(''));
+        }
+        return new Response(`<!doctype html><title>page</title><p>content</p>${pathname === '/fine/' ? '' : stub}`, { headers: { 'Content-Type': 'text/html' } });
+      },
+    });
+  });
+
+  afterAll(() => {
+    server.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('a page showing a failure stub fails, unless its islands fail on purpose', async () => {
+    const report = path.join(dir, 'REPORT.md');
+    const proc = Bun.spawn(['bun', SCRIPT, `http://127.0.0.1:${server.port}`, '--report', report], {
+      env: { ...process.env, BUN_CHROME_PATH: CHROME },
+      stdout: 'ignore',
+      stderr: 'ignore',
+    });
+    expect(await proc.exited).toBe(1);
+    const failures = (await Bun.file(report).text()).split('## ✅ Passed')[0]!;
+    expect(failures).toContain('/broken/');
+    expect(failures).toContain('Island "Broken" failed and rendered its failure stub');
+    expect(failures).not.toContain('/fine/');
+    expect(failures).not.toContain('/demos/island-depth/');
+  }, 120_000);
+});
