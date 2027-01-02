@@ -6,6 +6,8 @@ import { tolerantDefaults, type Expected } from './tolerant.ts';
  * Each entry is a check no longer made on that page, so it names the demo code that makes it correct.
  */
 const SITE_EXPECTED: Expected[] = [
+  // It answers 403 with its interstitial until the proof-of-work passes, and a reset within a second of that reads to the loop guard as a reload that failed.
+  { path: /^\/demos\/protection\/$/, status: [403], console: [/still blocked after the reload/] },
   // The error demo's links lead to routes that throw `error(404)` and `error(500)`.
   { path: /^\/demos\/error\/(404|500)\/$/, status: [404, 500] },
   // `ThrowOnClient` throws while hydrating, and the island logs the failure it then shows a stub for.

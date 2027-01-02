@@ -163,6 +163,20 @@ Add `:visible` to defer the browser mount until the placeholder scrolls into vie
 <AudioVisualizer mochi:clientOnly:visible={{ rootMargin: '200px' }} />
 ```
 
+### Island state
+
+<VersionNote since="0.10.0" message="The data-mochi-state attribute was added in 0.10.0." />
+
+The island wrapper carries `data-mochi-state` once it settles: `hydrated` when the component has taken over, `failed` when hydration threw. It is absent before that, so a `:visible` island that has not scrolled into view has none.
+
+```css
+mochi-hydratable-island:not([data-mochi-state]) button {
+  cursor: progress;
+}
+```
+
+A browser test can wait for `mochi-hydratable-island[data-mochi-state="hydrated"]` instead of guessing when hydration finished. Server islands set `loaded` and `failed` the same way. See [Server islands](/docs/server-islands/#island-state).
+
 ### `mochi:defer`
 
 Use `mochi:defer` to render the component in a separate request after the page ships. Combine it with `mochi:hydrate` to also hydrate the deferred markup. See [Server islands](/docs/server-islands/).

@@ -165,6 +165,18 @@ Size the fallback to match the loaded content, or the swap shifts the page. The 
 }
 ```
 
+### Island state
+
+<VersionNote since="0.10.0" message="The data-mochi-state attribute was added in 0.10.0." />
+
+`<mochi-server-island>` carries `data-mochi-state` once its first fetch settles: `loaded` when the content arrived, `failed` when every retry was used up and the fallback is all there is. It is absent while that fetch is open. A failed reload leaves it at `loaded`, because the earlier content is still on screen.
+
+```css
+mochi-server-island[data-mochi-state='failed'] > .skeleton {
+  animation: none;
+}
+```
+
 ### Nesting islands inside a server island
 
 A server island's content is a full render, so it can contain `mochi:hydrate` islands and further `mochi:defer` server islands. Hydratable children hydrate once the deferred HTML lands.

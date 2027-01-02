@@ -2,8 +2,6 @@ import { always, eventually } from '@antithesishq/bombadil';
 import { extract } from '@antithesishq/bombadil/browser';
 
 interface IslandElement extends HTMLElement {
-  _unmount?: () => void;
-  _everLoaded?: boolean;
   __fuzzId?: string;
 }
 
@@ -17,25 +15,28 @@ function idOf(element: IslandElement): string {
   return (element.__fuzzId ??= `${element.localName}:${element.getAttribute('component-name')}:${Math.random().toString(36).slice(2)}`);
 }
 
-const failedIslands = extract(({ document }) => [...document.querySelectorAll('mochi-island-failure')].map((stub) => stub.getAttribute('data-component') ?? ''));
+// A server island that gave up keeps its fallback on screen, so only its state says that it failed.
+const failedIslands = extract(({ document }) => [
+  ...[...document.querySelectorAll('mochi-island-failure')].map((stub) => stub.getAttribute('data-component') ?? ''),
+  ...[...document.querySelectorAll('mochi-server-island[data-mochi-state="failed"]')].map((island) => island.getAttribute('component-name') ?? ''),
+]);
 
 const unhydratedIslands = extract(({ document, window }) =>
-  [...document.querySelectorAll<IslandElement>('mochi-hydratable-island')]
-    .filter((island) => !island._unmount && !island.querySelector(':scope > mochi-island-failure'))
+  [...document.querySelectorAll<IslandElement>('mochi-hydratable-island:not([data-mochi-state])')]
+    .filter((island) => !island.querySelector(':scope > mochi-island-failure'))
     .filter((island) => island.getAttribute('hydrate-on') !== 'visible' || onScreen(island, window))
     .map(idOf),
 );
 
 const unloadedServerIslands = extract(({ document, window }) =>
-  [...document.querySelectorAll<IslandElement>('mochi-server-island')]
-    .filter((island) => !island._everLoaded)
+  [...document.querySelectorAll<IslandElement>('mochi-server-island:not([data-mochi-state])')]
     .filter((island) => island.getAttribute('defer-on') !== 'visible' || onScreen(island, window))
     .map(idOf),
 );
 
 const pathname = extract((state) => state.window.location.pathname);
 
-/** No island renders its failure stub, except on the pages that break one on purpose. */
+/** No island renders its failure stub or gives up loading, except on the pages that break one on purpose. */
 export function noIslandFailures(expectedOn: RegExp) {
   return always(() => failedIslands.current.length === 0 || expectedOn.test(pathname.current));
 }

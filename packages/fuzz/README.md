@@ -15,14 +15,15 @@ Results land in `out/`: `REPORT.md`, one trace per run, and the server logs. Exi
 
 ## Targets
 
-| Target      | App                | Checks                                                                            |
-| ----------- | ------------------ | --------------------------------------------------------------------------------- |
-| `todo`      | demos              | Counts, filters and `localStorage` agree; tasks survive a reload.                 |
-| `site`      | site               | Whole-site crawl: no unexpected errors, islands settle, theme and shared state.   |
-| `islands`   | site               | The `mochi:hydrate*` / `mochi:defer*` demos: every island hydrates or loads.      |
-| `captcha`   | site               | The slider stays on its track through drags, key presses and resizes; it settles. |
-| `enhance`   | site               | A pending `enhance` form always clears and says what happened.                    |
-| `debug-bar` | site (development) | No panel faults; panel and collapse state stay consistent.                        |
+| Target       | App                | Checks                                                                            |
+| ------------ | ------------------ | --------------------------------------------------------------------------------- |
+| `todo`       | demos              | Counts, filters and `localStorage` agree; tasks survive a reload.                 |
+| `site`       | site               | Whole-site crawl: no unexpected errors, islands settle, theme and shared state.   |
+| `islands`    | site               | The `mochi:hydrate*` / `mochi:defer*` demos: every island hydrates or loads.      |
+| `captcha`    | site               | The slider stays on its track through drags, key presses and resizes; it settles. |
+| `protection` | site               | The interstitial always leaves its working phases: cleared, or stopped.           |
+| `enhance`    | site               | A pending `enhance` form always clears and says what happened.                    |
+| `debug-bar`  | site (development) | No panel faults; panel and collapse state stay consistent.                        |
 
 ## When a run fails
 

@@ -7,6 +7,7 @@ description: 'Progressively enhance HTML forms to submit over fetch when JavaScr
 <script>
   import Callout from './_components/Callout.svelte';
   import SeeItInAction from './_components/SeeItInAction.svelte';
+  import VersionNote from './_components/VersionNote.svelte';
 </script>
 
 ## Progressively enhancing forms with enhance
@@ -129,6 +130,18 @@ Pass an options object with `onPending` instead of tracking a `pending` flag ins
 ```
 
 `onPending` fires `false` from a `finally` block, so it resets even if the fetch throws or the abort signal fires.
+
+#### `aria-busy`
+
+<VersionNote since="0.10.0" message="enhance sets aria-busy on the form from 0.10.0." />
+
+While a submission is in flight, `enhance` sets `aria-busy="true"` on the form. It removes the attribute when the last overlapping submission settles, so the wait can be styled with no state of your own:
+
+```css
+form[aria-busy='true'] {
+  opacity: 0.6;
+}
+```
 
 ### Cancelling
 

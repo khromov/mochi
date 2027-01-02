@@ -18,8 +18,8 @@ export interface Target {
 }
 
 export const APPS = {
-  // In production the blog otherwise iframes the live newsletter form.
-  site: { dir: 'packages/site', port: 3333, env: { NEWSLETTER_EMBED_URL: 'http://localhost:3336/newsletter/embed/' } },
+  // In production the blog otherwise iframes the live newsletter form, and the protection demo takes seconds to let a visitor through.
+  site: { dir: 'packages/site', port: 3333, env: { NEWSLETTER_EMBED_URL: 'http://localhost:3336/newsletter/embed/', PROTECTION_POW_BITS: '14' } },
   demos: { dir: 'packages/demos', port: 3334 },
 } satisfies Record<string, App>;
 
@@ -28,6 +28,7 @@ export const TARGETS: Target[] = [
   { name: 'site', app: 'site', mode: 'production', path: '/', spec: 'specs/site.ts' },
   { name: 'islands', app: 'site', mode: 'production', path: '/demos/hydration/', spec: 'specs/islands.ts' },
   { name: 'captcha', app: 'site', mode: 'production', path: '/demos/captcha/', spec: 'specs/captcha.ts', runTime: '60s' },
+  { name: 'protection', app: 'site', mode: 'production', path: '/demos/protection/', spec: 'specs/protection.ts', runTime: '60s' },
   { name: 'enhance', app: 'site', mode: 'production', path: '/demos/form-cancel/', spec: 'specs/enhance.ts' },
   { name: 'debug-bar', app: 'site', mode: 'development', path: '/demos/hydration/', spec: 'specs/debug-bar.ts' },
 ];

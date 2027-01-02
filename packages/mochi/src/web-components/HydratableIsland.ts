@@ -13,6 +13,9 @@ import { resolveComponentUrl } from './resolveComponentUrl';
 
 const componentRegistry: Record<string, Component> = {};
 
+// Absent until the island settles, so CSS and tests can tell a pending island from a hydrated or failed one.
+const STATE_ATTR = 'data-mochi-state';
+
 export function registerComponent(name: string, component: Component) {
   componentRegistry[name] = component;
 }
@@ -62,6 +65,7 @@ class HydratableIsland extends HTMLElement {
       const e = err instanceof Error ? err : new Error(String(err));
       logger.error(`Island "${name}" failed to hydrate:`, e);
       this.insertAdjacentHTML('beforeend', islandFailureStub(name ?? '', isDev ? e.message : undefined));
+      this.setAttribute(STATE_ATTR, 'failed');
     }
   }
 
@@ -165,8 +169,10 @@ class HydratableIsland extends HTMLElement {
     // disconnects too, and unmounting there would destroy state on every reparent.
     this._unmount = () => {
       this._unmount = undefined;
+      this.removeAttribute(STATE_ATTR);
       void unmount(instance);
     };
+    this.setAttribute(STATE_ATTR, 'hydrated');
     logger.log(clientOnly ? 'Mounted' : 'Hydrated', name);
   }
 }

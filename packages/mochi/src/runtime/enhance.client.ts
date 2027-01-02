@@ -72,6 +72,8 @@ export function enhance<Success extends MochiFormShape = MochiFormShape, Failure
       void action;
     };
 
+    let pending = 0;
+
     async function handleSubmit(event: SubmitEvent): Promise<void> {
       const submitter = event.submitter as HTMLButtonElement | HTMLInputElement | null;
       // One clone covers method/action/enctype reads — saves a couple of
@@ -105,6 +107,10 @@ export function enhance<Success extends MochiFormShape = MochiFormShape, Failure
         cancelled = true;
       };
 
+      // Counted, because a second submit can start before the first one settles.
+      if (++pending === 1) {
+        formElement.setAttribute('aria-busy', 'true');
+      }
       onPending?.(true);
       try {
         const userCallback = await submit({
@@ -172,6 +178,9 @@ export function enhance<Success extends MochiFormShape = MochiFormShape, Failure
           result,
         });
       } finally {
+        if (--pending === 0) {
+          formElement.removeAttribute('aria-busy');
+        }
         onPending?.(false);
       }
     }
