@@ -176,6 +176,31 @@ describe('<mochi-server-island> invalidation', () => {
 
     expect(el.innerHTML).toBe('<p>render 1</p>');
     expect(el.hasAttribute('data-reloading')).toBe(false);
+    expect(el.getAttribute('data-mochi-state')).toBe('loaded');
+  });
+
+  test('data-mochi-state is absent while the first fetch is open, then "loaded"', async () => {
+    holdNext = true;
+    const el = mount({ name: 'clock' });
+    await settle();
+    expect(el.hasAttribute('data-mochi-state')).toBe(false);
+
+    release!();
+    await settle();
+    expect(el.getAttribute('data-mochi-state')).toBe('loaded');
+  });
+
+  test('an island whose first fetch fails is "failed" until a reload delivers content', async () => {
+    const working = globalThis.fetch;
+    globalThis.fetch = (async () => new Response('nope', { status: 404 })) as unknown as typeof fetch;
+    const el = mount({ name: 'clock', retries: 0 }, '<div class="skeleton">Loading…</div>');
+    await settle();
+    expect(el.getAttribute('data-mochi-state')).toBe('failed');
+    expect(el.innerHTML).toBe('<div class="skeleton">Loading…</div>');
+
+    globalThis.fetch = working;
+    await reloadDeferredIsland('clock');
+    expect(el.getAttribute('data-mochi-state')).toBe('loaded');
   });
 
   // `DeferReloadState` is a rune module that plain `bun test` cannot import, so what is pinned

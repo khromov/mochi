@@ -229,6 +229,7 @@ class ServerIsland extends HTMLElement {
         this._unmountChildren();
         this.replaceChildren(fragment.content);
         this._everLoaded = true;
+        this.setAttribute('data-mochi-state', 'loaded');
         return true;
       } catch (err) {
         lastErr = err;
@@ -252,6 +253,10 @@ class ServerIsland extends HTMLElement {
       console.error(msg);
     }
     window.__mochi_warn?.(msg);
+    // A failed reload leaves the content it was meant to replace on screen, so the island is still loaded.
+    if (!this._everLoaded) {
+      this.setAttribute('data-mochi-state', 'failed');
+    }
     return false;
   }
 }
