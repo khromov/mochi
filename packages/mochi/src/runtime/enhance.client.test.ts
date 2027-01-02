@@ -175,6 +175,38 @@ describe('enhance attachment', () => {
     cleanup();
   });
 
+  test('the form is aria-busy from the first submit until the last overlapping one settles', async () => {
+    const form = makeForm();
+    const responses = [deferred<Response>(), deferred<Response>()];
+    let requests = 0;
+    setFetch(() => responses[requests++]!.promise);
+
+    const settled = [deferred(), deferred()];
+    let finished = 0;
+    const cleanup = attach(form, {
+      onPending: (v) => {
+        if (!v) {
+          settled[finished++]!.resolve();
+        }
+      },
+    });
+    const success = () => new Response(JSON.stringify({ type: 'success', status: 200 }));
+
+    expect(form.hasAttribute('aria-busy')).toBe(false);
+    dispatchSubmit(form);
+    dispatchSubmit(form);
+    expect(form.getAttribute('aria-busy')).toBe('true');
+
+    responses[0]!.resolve(success());
+    await settled[0]!.promise;
+    expect(form.getAttribute('aria-busy')).toBe('true');
+
+    responses[1]!.resolve(success());
+    await settled[1]!.promise;
+    expect(form.hasAttribute('aria-busy')).toBe(false);
+    cleanup();
+  });
+
   test('default fallback resets the form on success', async () => {
     const form = makeForm();
     const input = document.createElement('input');
