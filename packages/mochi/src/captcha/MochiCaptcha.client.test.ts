@@ -102,26 +102,47 @@ const MAX_OFFSET = TRACK_WIDTH - HANDLE;
 // happy-dom does no layout, so every element measures 0 — which the widget
 // correctly refuses to treat as a solvable track. Give the track (and only the
 // track) a width.
+let trackWidth = TRACK_WIDTH;
 Object.defineProperty(globalThis.HTMLElement.prototype, 'clientWidth', {
   configurable: true,
   get(this: HTMLElement) {
-    return this.classList.contains('track') ? TRACK_WIDTH : 0;
+    return this.classList.contains('track') ? trackWidth : 0;
   },
 });
 
 // happy-dom's ResizeObserver never invokes its callback, and the widget takes
 // its only measurement from one. Real browsers fire once on `observe()`, which
 // is the behaviour the widget's attachment is written against.
+const resizeObservers = new Set<ImmediateResizeObserver>();
 class ImmediateResizeObserver {
   #callback: ResizeObserverCallback;
+  #target: Element | null = null;
   constructor(callback: ResizeObserverCallback) {
     this.#callback = callback;
   }
   observe(target: Element): void {
-    this.#callback([{ target } as ResizeObserverEntry], this as unknown as ResizeObserver);
+    this.#target = target;
+    resizeObservers.add(this);
+    this.fire();
+  }
+  fire(): void {
+    if (this.#target) {
+      this.#callback([{ target: this.#target } as ResizeObserverEntry], this as unknown as ResizeObserver);
+    }
   }
   unobserve(): void {}
-  disconnect(): void {}
+  disconnect(): void {
+    resizeObservers.delete(this);
+  }
+}
+
+/** The layout change a viewport resize or an orientation flip makes. */
+function resizeTrack(width: number): void {
+  trackWidth = width;
+  for (const observer of resizeObservers) {
+    observer.fire();
+  }
+  flushSync();
 }
 globalThis.ResizeObserver = ImmediateResizeObserver as unknown as typeof ResizeObserver;
 
@@ -179,6 +200,11 @@ class Widget {
   offset(): number {
     const style = this.el('.handle')?.getAttribute('style') ?? '';
     return Number(/translateX\((-?[\d.]+)px\)/.exec(style)?.[1] ?? NaN);
+  }
+
+  /** The progress the slider announces, 0 to 100. */
+  value(): number {
+    return Number(this.el('.handle')?.getAttribute('aria-valuenow') ?? NaN);
   }
 
   private handle(): HTMLElement {
@@ -306,6 +332,7 @@ beforeEach(() => {
 
 afterEach(() => {
   unmountWidget();
+  trackWidth = TRACK_WIDTH;
   current.host?.remove();
   current.host = null;
   document.body.innerHTML = '';
@@ -504,6 +531,31 @@ describe('MochiCaptcha — idle → verifying → verified', () => {
     expect(widget.state()).toBe('verified');
     expect(widget.offset()).toBe(MAX_OFFSET);
     expect(widget.fields()).toEqual(fields);
+  });
+
+  test('a solved handle follows the end of the track when the layout resizes', async () => {
+    const widget = renderWidget(DevCaptcha, { token: 'token', bits: 4 });
+    widget.slideToEnd();
+    await widget.waitForState('verified');
+
+    resizeTrack(244);
+    expect(widget.offset()).toBe(244 - HANDLE);
+
+    resizeTrack(444);
+    expect(widget.offset()).toBe(444 - HANDLE);
+    expect(widget.state()).toBe('verified');
+  });
+
+  test('a partial slide keeps its share of the track when the layout resizes', () => {
+    const widget = renderWidget(DevCaptcha, { token: 'token', bits: 4 });
+    widget.key('ArrowRight', 5);
+    expect(widget.offset()).toBe(MAX_OFFSET / 2);
+
+    resizeTrack(244);
+
+    expect(widget.offset()).toBe((244 - HANDLE) / 2);
+    expect(widget.state()).toBe('idle');
+    expect(widget.value()).toBe(50);
   });
 });
 

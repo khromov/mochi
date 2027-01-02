@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import type { Attachment } from 'svelte/attachments';
   import { logger, isDev } from 'mochi-framework';
   import { CAPTCHA_STEPS, DEFAULT_CAPTCHA_SOLVE_BUDGET_MS, CAPTCHA_SOLVE_SLICE_MS, chainInput, sha256Hex, solvePowSlice } from './pow';
@@ -235,7 +235,14 @@
   // ResizeObserver fires once on observe, so this also seeds the initial measure.
   const measureTrack: Attachment<HTMLDivElement> = (node) => {
     const observer = new ResizeObserver(() => {
-      maxOffset = node.clientWidth - HANDLE;
+      const measured = node.clientWidth - HANDLE;
+      // The offset is in pixels of the old track, so without this a resize strands the handle short of the new end or outside it.
+      untrack(() => {
+        if (measured > 0) {
+          offset = solved ? measured : maxOffset > 0 ? (offset / maxOffset) * measured : offset;
+        }
+      });
+      maxOffset = measured;
     });
     observer.observe(node);
     return () => observer.disconnect();
