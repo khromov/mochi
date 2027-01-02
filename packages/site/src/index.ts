@@ -192,8 +192,8 @@ await Mochi.serve({
   protection: {
     enabled: true,
     protect: ({ route, url }) => [route, url.pathname].some((p) => p === '/demos/protection' || p === '/demos/protection/' || p?.startsWith('/demos/protection/api')),
-    // Above the default so visitors actually see the interstitial do its work.
-    bits: 20,
+    // Above the default so visitors actually see the interstitial do its work; the fuzz suite lowers it to keep its runs short.
+    bits: Number(process.env.PROTECTION_POW_BITS) || 20,
   },
   idleTimeout: 60,
   compressServerIslandProps: true,

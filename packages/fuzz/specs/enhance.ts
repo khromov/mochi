@@ -14,7 +14,7 @@ const PENDING_SECONDS = 10;
 const forms = extract(({ document, window }) => ({
   document: window.performance.timeOrigin,
   blocks: [...document.querySelectorAll('mochi-hydratable-island .demo-block')].map((block) => ({
-    pending: block.querySelector('button[type=submit]:disabled') !== null,
+    pending: block.querySelector('form[aria-busy="true"]') !== null,
     said: block.querySelector('.result, .message') !== null,
   })),
 }));
