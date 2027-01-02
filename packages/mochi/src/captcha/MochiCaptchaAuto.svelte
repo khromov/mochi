@@ -350,7 +350,7 @@
 </script>
 
 {#if mounted && !suppressed}
-  <div class="captcha-auto" class:errored={phase === 'error' || phase === 'exhausted' || phase === 'cookies'}>
+  <div class="captcha-auto" data-phase={phase} class:errored={phase === 'error' || phase === 'exhausted' || phase === 'cookies'}>
     {#if phase === 'exhausted'}
       <div class="box error-box">
         <span class="status" role="alert">{exhaustedLabel}</span>

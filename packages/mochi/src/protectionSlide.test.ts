@@ -73,6 +73,7 @@ describe("Mochi.serve({ protection: { mode: 'slide' } })", () => {
   }
 
   const attempts = (tab: Visitor) => tab.window.sessionStorage.getItem('mochi-protection-attempts');
+  const phase = (tab: Visitor) => tab.window.document.querySelector('.captcha-auto')?.getAttribute('data-phase');
   const token = (tab: Visitor) => /"token":1.*?\},"([^"]+)"/.exec(tab.html())?.[1];
 
   function mintAged(ageMs: number, bits = 8): MintedCaptcha {
@@ -96,6 +97,7 @@ describe("Mochi.serve({ protection: { mode: 'slide' } })", () => {
       expect(slider.getAttribute('aria-label')).toBe('Slide to confirm');
       expect(slider.getAttribute('aria-valuenow')).toBe('0');
       expect(slider.getAttribute('tabindex')).toBe('0');
+      expect(phase(tab)).toBe('idle');
 
       tab.slideWithPointer('mouse', 150);
       await Bun.sleep(PROTECTION_SLIDE_MIN_AGE_MS + 500);
@@ -129,9 +131,11 @@ describe("Mochi.serve({ protection: { mode: 'slide' } })", () => {
       tab.slideWithKeyboard();
       await tab.waitForText(STATUS, 'Try again');
       expect(verdicts.at(-1)!.reason).toBe('too-fast');
+      expect(phase(tab)).toBe('error');
 
       tab.clickRetry();
       await tab.waitForText(HINT, 'Slide to confirm');
+      expect(phase(tab)).toBe('idle');
       tab.slideWithKeyboard();
       await tab.waitForText('[data-testid="protected-page"]', 'cleared: members');
     });

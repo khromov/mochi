@@ -207,6 +207,14 @@ Point `page` at your own Svelte component. It renders through your app's HTML sh
 
 With `mode="slide"` the widget shows the slider, and `label` sets its hint and accessible name. A page that passes the props one by one must include `mode` and `tokenMaxAgeMs`: without `mode` the widget solves on its own, and the endpoint refuses a solution that takes less than a second. The slider reads the captcha's [CSS custom properties](/docs/captcha/#theming).
 
+The widget's root, `.captcha-auto`, names its progress in `data-phase`: `idle` while slide mode waits for the visitor, then `solving`, `submitting` and `verified`, or `error`, `exhausted` or `cookies` when it stopped. Style the page around it with `:has()`:
+
+```css
+main:has(.captcha-auto[data-phase='verified']) h1 {
+  opacity: 0.5;
+}
+```
+
 The built-in default below is a great natural starting point — copy it and restyle. This is the component's live source, read from the installed `mochi-framework`:
 
 <ProtectionShellSource />
